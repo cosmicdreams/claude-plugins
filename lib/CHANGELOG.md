@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.1.0 — 2026-11-27
+
+- `jira`: in T3 Code, a thread that starts work on an issue links it with `link_issue`, so `list_thread_issues` can say which ticket each thread worked on.
+
 ## 3.0.0 — 2026-11-10
 
 **Breaking: `slack` reads through the host's Slack connector.** It no longer uses or installs the `agent-slack` command-line tool and does not fall back to it. Operations map to `slack_search_channels`, `slack_read_channel`, `slack_read_thread` and `slack_search_public_and_private`. The connector reaches the one workspace of the account signed in to the host. The skill stays read-only.

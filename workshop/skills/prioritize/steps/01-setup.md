@@ -58,6 +58,16 @@ Slack is read through the host's Slack connector (see `${CLAUDE_PLUGIN_ROOT}/ref
 
 Each server in `integrations.jira.servers` has: `name`, `url`, `projects`, optional `config_file`. If `jira.servers` is empty or missing, Jira is skipped in step 3.
 
+### Add Jira projects bound in T3
+
+In T3 Code, a project can be bound to a Jira project, and those bindings change more often than the config file. When the session has T3's `t3_project_list` and `list_issues` tools (load them through tool search if they are deferred), add the bound Jira projects to the configured ones. Outside T3, skip this; the config list is used as it is.
+
+1. List every T3 project with `t3_project_list`, following `nextCursor` until it is absent. Skip archived projects.
+2. Call `list_issues` with each project's `id` and `limit: 1`, all in one parallel batch. An error saying the project has no issue tracker means it is not bound; skip it. Any other error goes in `errors` as `T3 project <title>: <message>`.
+3. A returned issue with `tracker: "jira"` gives the bound project key in `scope` and the site in the host of its `url`. A bound project with no open issues returns none; skip it, since it has no open work to rank.
+4. Find the server whose `url` has the same host and add the key to its `projects` if it is not already there. Change the list for this run only; never write the config file, and never remove a configured project.
+5. If no configured server has that host, do not invent one, because its authentication settings are unknown. Add `T3 project <title> is bound to Jira <KEY> on <host>, which has no server in workshop.json` to `errors`.
+
 ## Compute timestamps
 
 ```bash

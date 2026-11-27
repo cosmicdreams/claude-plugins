@@ -63,6 +63,10 @@ jq -r 'def text: [.. | objects | select(.type == "text") | .text] | join(" ");
     (.comments[-3:][]? | "  \(.created[:10]) \(.author.displayName): \(.body | text)")'
 ```
 
+## Link the T3 thread to the issue
+
+In T3 Code, when a thread starts work on an issue (implementing, fixing, investigating or reviewing it), call T3's `link_issue` with the issue's key and its URL (`{site}/browse/{KEY}`) before the first change. Load it through tool search if it is deferred. Then the thread's issues, which `list_thread_issues` returns, say which ticket each thread worked on, and status questions can be answered from the links instead of from branch names. Do not link an issue the thread only reads, and skip this step outside T3.
+
 ## Transition an issue status
 
 Transition names vary by project and cannot be assumed. List them first:
