@@ -2,7 +2,7 @@
 
 ## 5.1.0 — 2026-11-27
 
-- `create-worktree`: in T3 Code, a worktree for a Jira key links the thread to the issue with `link_issue`, as `lib:jira` describes.
+- `create-worktree`: in T3 Code, a worktree for a Jira key links the thread to the issue with `link_issue` once the input is validated.
 
 ## 5.0.6 — 2026-11-13
 

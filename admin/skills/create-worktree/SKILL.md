@@ -32,7 +32,7 @@ If not ignored, add `worktrees/` to `.gitignore`. Do not auto-commit this change
 
 ## Workflow
 
-1. **Validate inputs**: issue number is required
+1. **Validate inputs**: issue number is required. In T3 Code, when it is a Jira key, call T3's `link_issue` (load it through tool search if deferred) with the key and `https://<site>.atlassian.net/browse/<KEY>`; if the link fails, say so and carry on.
 2. **Generate paths**:
    - Worktree path: `worktrees/{issue_number}/` or `worktrees/{issue_number}-{description}/`
    - Branch name: `issue-{issue_number}` or `issue-{issue_number}-{description}`
@@ -67,10 +67,6 @@ Then set up DDEV per `/drupal-lab:process-lifecycle` Phase 1: INIT.
 - **Worktree path**: `worktrees/{issue_number}` or `worktrees/{issue_number}-{short-desc}`
 - **Branch name**: `issue-{issue_number}` or `issue-{issue_number}-{short-desc}`
 - **Base branch**: `main` (use version branches like `11.x` only for backports)
-
-## Link the T3 thread
-
-In T3 Code, when the issue is a Jira key, link it to the thread with T3's `link_issue` as `lib:jira` describes. Skip this outside T3.
 
 ## Report to User
 

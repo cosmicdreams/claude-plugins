@@ -2,7 +2,7 @@
 
 ## 3.1.0 — 2026-11-27
 
-- `jira`: in T3 Code, a thread that takes on an issue links it with `link_issue`, using the `url` twg returns, so `list_thread_issues` can say which ticket each thread worked on. A failed link is reported and does not stop the work.
+- `jira`: in T3 Code, a thread that takes on an issue links it with `link_issue`, using the `url` twg returns, so `list_thread_issues` can say which ticket each thread worked on. A failed link is reported and does not stop the work. The view-issue recipe prints the issue URL.
 
 ## 3.0.0 — 2026-11-10
 

@@ -59,7 +59,7 @@ This reads either shape and turns the document objects into text:
 ```bash
 jq -r 'def text: [.. | objects | select(.type == "text") | .text] | join(" ");
   .data | (if type == "array" then . else [.items[].data] end)[]
-  | "\(.key) [\(.status.name)] \(.summary)", "  \(.description | text)",
+  | "\(.key) [\(.status.name)] \(.summary) \(.url)", "  \(.description | text)",
     (.comments[-3:][]? | "  \(.created[:10]) \(.author.displayName): \(.body | text)")'
 ```
 
