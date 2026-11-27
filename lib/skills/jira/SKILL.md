@@ -65,7 +65,7 @@ jq -r 'def text: [.. | objects | select(.type == "text") | .text] | join(" ");
 
 ## Link the T3 thread to the issue
 
-In T3 Code, when a thread starts work on an issue (implementing, fixing, investigating or reviewing it), call T3's `link_issue` with the issue's key and its URL (`{site}/browse/{KEY}`) before the first change. Load it through tool search if it is deferred. Then the thread's issues, which `list_thread_issues` returns, say which ticket each thread worked on, and status questions can be answered from the links instead of from branch names. Do not link an issue the thread only reads, and skip this step outside T3.
+In T3 Code, when an issue becomes the thread's task (taken on to implement, fix, investigate or review), call T3's `link_issue` with the issue's `key` and the full `url` that twg returns for it (`https://<site>.atlassian.net/browse/<KEY>`). Load the tool through tool search if it is deferred. Then `list_thread_issues` says which ticket each thread worked on. Do not link an issue looked up only for context. If the link fails, say so and carry on with the ticket. Skip this outside T3.
 
 ## Transition an issue status
 

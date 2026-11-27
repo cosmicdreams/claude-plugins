@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.1.0 — 2026-11-27
+
+- `create-worktree`: in T3 Code, a worktree for a Jira key links the thread to the issue with `link_issue`, as `lib:jira` describes.
+
 ## 5.0.6 — 2026-11-13
 
 - `scaffold` templates say project decisions live in the repository's `docs/adr/`, and cross-project ones in the vault.

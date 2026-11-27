@@ -68,6 +68,10 @@ Then set up DDEV per `/drupal-lab:process-lifecycle` Phase 1: INIT.
 - **Branch name**: `issue-{issue_number}` or `issue-{issue_number}-{short-desc}`
 - **Base branch**: `main` (use version branches like `11.x` only for backports)
 
+## Link the T3 thread
+
+In T3 Code, when the issue is a Jira key, link it to the thread with T3's `link_issue` as `lib:jira` describes. Skip this outside T3.
+
 ## Report to User
 
 - Worktree path
