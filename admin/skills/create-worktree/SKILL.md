@@ -32,7 +32,7 @@ If not ignored, add `worktrees/` to `.gitignore`. Do not auto-commit this change
 
 ## Workflow
 
-1. **Validate inputs**: issue number is required. In T3 Code, when it is a Jira key, call T3's `link_issue` (load it through tool search if deferred) with the key and `https://<site>.atlassian.net/browse/<KEY>`; if the link fails, say so and carry on.
+1. **Validate inputs**: issue number is required. In T3 Code, when it is a Jira key, call T3's `link_issue` (load it through tool search if deferred) with the key and the issue's URL. Use the URL already in the conversation; otherwise take `.data[0].url` from `twg jira workitem get <KEY> -o json --output-summary none`. If neither gives one, or the link fails, say so and carry on.
 2. **Generate paths**:
    - Worktree path: `worktrees/{issue_number}/` or `worktrees/{issue_number}-{description}/`
    - Branch name: `issue-{issue_number}` or `issue-{issue_number}-{description}`

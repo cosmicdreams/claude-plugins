@@ -2,7 +2,7 @@
 
 ## 3.1.0 — 2026-11-27
 
-- `prioritize` in T3 Code adds the Jira projects that T3 projects are bound to, so a project bound in T3 but missing from `workshop.json` is no longer left out. ISCM, DHS and APBS were bound in T3 and never checked. Bindings are saved by Jira site to `workshop-t3-jira-bindings.json`; ambient runs, runs outside T3 and on-demand runs within 24 hours reuse that file instead of calling T3, and a failed discovery keeps the keys found before. The configured list is kept, and a failed discovery or a binding on a site with no configured server is reported in `errors` with Jira coverage marked partial.
+- `prioritize` in T3 Code adds the Jira projects that T3 projects are bound to, so a project bound in T3 but missing from `workshop.json` is no longer left out. ISCM, DHS and APBS were bound in T3 and never checked. Bindings are saved by Jira site to `workshop-t3-jira-bindings.json`; ambient runs, runs outside T3 and on-demand runs within 24 hours reuse that file instead of calling T3, and a failed discovery keeps the keys found before and retries on the next on-demand run. The configured list is kept, and a failed discovery or a binding on a site with no configured server is reported in `errors` with Jira coverage marked partial.
 
 ## 3.0.1 — 2026-11-16
 
