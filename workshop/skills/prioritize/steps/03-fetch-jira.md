@@ -176,4 +176,4 @@ If `twg` is not installed or auth fails, set `error` to the message and return e
 
 Collect all items from all servers into a flat list. Keep quiet_projects server-qualified. Sum scope_counts.sprint, .release and .backlog into the step 5 counts.committed_sprint, .committed_release and .unplanned_backlog respectively. Merge the returned unplanned_backlog_by_project maps unchanged into counts.unplanned_backlog_by_project; their values must sum to unplanned_backlog. These are full workload counts, not attention/display counts. Do not refetch or infer counts from attention-only candidates. A failed or unexamined project has no map entry, not a fabricated zero; propagate errors and partial/unavailable coverage so the aggregate describes only successfully counted workload.
 
-Proceed to `steps/04-fetch-availability.md` with: slack_items, jira_items, quiet_channels, quiet_projects, counts, errors.
+Proceed to `steps/04-fetch-availability.md` with: slack_items, jira_items, quiet_channels, quiet_projects, counts, errors, coverage.jira (a step 1 `partial` stays partial).
