@@ -85,4 +85,18 @@ fi
 - If `jira_ok=false` — skip `steps/03-fetch-jira.md`; note "Jira unavailable" in the header.
 - If **both** are unavailable — output "All integrations unavailable — prioritize cannot run." and stop.
 
-Proceed to `steps/02-fetch-slack.md` with: mode, the connected workspace and its channels, oldest_ts, user_id, jira servers list, last_run_date (skipping any source marked unavailable).
+## Add Jira projects bound in T3
+
+In T3 Code, a project can be bound to a Jira project, and those bindings change more often than the config file. Add the bound Jira projects to the configured ones. Skip this section when `jira_ok=false` or `jira.servers` is empty or missing.
+
+The bindings are kept in `${data_path}/workshop-t3-jira-bindings.json` as `{"checked_at": "<ISO timestamp>", "projects": {"<Jira hostname>": ["KEY", ...]}}`. Use the file as it is, without calling T3, in ambient mode, outside T3 (no `t3_project_list` and `list_issues` tools after a tool search), and in on-demand mode when `checked_at` is set and less than 24 hours old and the user did not ask to refresh. Merge it as in items 4 and 5 of the list below, using the key where the error names a project title. When `checked_at` is null, also make `coverage.jira` `partial`. Treat an unreadable file as missing. If the file is missing in ambient mode inside T3, add `T3 Jira bindings not yet discovered; run prioritize on demand` to `errors` and make `coverage.jira` `partial`. Otherwise discover the bindings:
+
+1. List every T3 project with `t3_project_list` and `limit: 100`, following `nextCursor` until it is null, and dedupe by `id`. The output is large; if the host saves it to a file, read the whole file with `jq` rather than the preview. Skip projects whose `archivedAt` or `deletedAt` is set. A failed page goes in `errors` as `T3 project list: <message>`.
+2. Call `list_issues` with `projectId` set to each project's `id`, `state: "all"` and `limit: 1`, in parallel batches of at most 10. An error saying the project has no issue tracker means it is not bound; skip it. Any other failed call, or a non-empty `errors` array in a response, goes in `errors` as `T3 project <title>: <message>`.
+3. A returned issue with `tracker: "jira"` gives the bound project key in `scope`. Take the site from the hostname of its `url` (`velir.atlassian.net`), not from its `host` field, which is only `atlassian.net`. A project with no issues returns none; skip it.
+4. Find the server whose `url` has the same hostname and add each key to its `projects` if it is not already there. Change the list for this run only; never write the config file, and never remove a configured project.
+5. If no configured server has that hostname, do not invent one, because its authentication settings are unknown. Add `T3 project <title> is bound to Jira <KEY> on <hostname>, which has no server in workshop.json` to `errors` and make `coverage.jira` `partial`.
+6. If the project list failed, or a project failed in item 2 whose `repositoryIdentity` is not a GitHub or GitLab repository (those are bound to their git host, not Jira), make `coverage.jira` `partial` and also merge the keys from the existing bindings file, so a project found before is not lost.
+7. Only after a clean discovery (item 6 did not apply), write every key found in item 3, grouped by hostname, to the bindings file with the current time. When item 6 applied, write the old and new keys together with `checked_at` set to null, so the next on-demand run tries again.
+
+Proceed to `steps/02-fetch-slack.md` with: mode, the connected workspace and its channels, oldest_ts, user_id, jira servers list (with the T3 bindings added), last_run_date, errors, coverage.jira, which later steps may lower but never raise back to connected (skipping any source marked unavailable).

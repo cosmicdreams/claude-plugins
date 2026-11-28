@@ -76,4 +76,4 @@ Then stop.
 
 Collect all items from all channels into a flat list. Track which channels had zero activity AND zero unanswered items (for the "Quiet" line).
 
-Proceed to `steps/03-fetch-jira.md` with: slack_items list, quiet_channels list.
+Proceed to `steps/03-fetch-jira.md` with: slack_items list, quiet_channels list, and the jira servers list, errors and coverage.jira from step 1.
