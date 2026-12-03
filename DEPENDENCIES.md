@@ -259,7 +259,7 @@ npm i -D playwright
 npx playwright install chromium
 ```
 
-**Used by:** test-lab (running generated suites); optionally design-lab (`capture`)
+**Used by:** test-lab (running generated suites); lib (`record-demo` narrated walkthroughs); optionally design-lab (`capture`)
 
 ---
 
@@ -300,13 +300,13 @@ nlm login
 
 ## ffmpeg
 
-Audio and video processing. Used by `lib:ffmpeg` for compression, format conversion, and media inspection.
+Audio and video processing. Used by `lib:ffmpeg` for compression, format conversion, and media inspection, and by `lib:record-demo` to cut and compose demo videos.
 
 ```bash
 brew install ffmpeg
 ```
 
-**Used by:** lib (`ffmpeg`)
+**Used by:** lib (`ffmpeg`, `record-demo`)
 
 ---
 

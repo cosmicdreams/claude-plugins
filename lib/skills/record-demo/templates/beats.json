@@ -1,0 +1,57 @@
+{
+ "site": "https://example.ddev.site",
+ "viewport": [1600, 900],
+ "browser": {"channel": "chrome"},
+ "login": {"path": "/user/login", "user": "#edit-name", "pass": "#edit-pass", "submit": "#edit-submit"},
+ "brand": {
+  "bg": "#0d1b46", "text": "#ffffff", "muted": "#dbe7ff", "accent": "#4fb8f0",
+  "bar": ["#29a8e0", "#c9c3f4"], "font": "\"Helvetica Neue\", Arial, sans-serif"
+ },
+ "voice": "af_heart",
+ "speed": 0.98,
+ "max_speed": 1.5,
+ "hold_cap": 5,
+ "output": "../demo.mp4",
+ "pronounce": [
+  ["[Dd]rupal\\.org", "Drupal dot org"],
+  ["MidCamp", "Mid Camp"]
+ ],
+ "shots": [
+  {"name": "home", "path": "/"},
+  {"name": "detail", "path": "/node/1", "scrollTo": "main"}
+ ],
+ "poster": {
+  "kicker": "Product · Walkthrough",
+  "title": "What the viewer gets, in six words",
+  "chips": ["First thing they will see", "Second thing they will see"],
+  "runtime": "2-minute",
+  "cards": [
+   {"shot": "home", "x": 0, "y": 0, "scale": 0.66},
+   {"shot": "detail", "x": 0, "y": 0, "scale": 0.8}
+  ]
+ },
+ "beats": [
+  {
+   "id": "s0", "kind": "slide",
+   "kicker": "Product · Walkthrough",
+   "title": "What the viewer gets, in six words",
+   "body": ["One line per thing they will see.", "Keep it to three lines."],
+   "say": "One or two sentences that tell the viewer what they are about to see."
+  },
+  {
+   "id": "c1", "kind": "clip",
+   "say": "Narration for the first live beat. Say what is on screen as it happens."
+  },
+  {
+   "id": "c2", "kind": "clip", "hold": true,
+   "say": "Narration for the second beat. hold: true allows a long still frame here, for a result the viewer must read."
+  },
+  {
+   "id": "s1", "kind": "slide",
+   "kicker": "Next",
+   "title": "What happens now",
+   "body": ["Open questions or the next step, only claims you have verified."],
+   "say": "Close on what happens next."
+  }
+ ]
+}

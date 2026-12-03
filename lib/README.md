@@ -16,7 +16,7 @@ CLI wrappers and tool integrations. Each skill teaches Claude how to correctly u
 | `lib:log-analyzer` | python | Analyze Acquia/Cloudflare web server logs |
 | `lib:image-optimize` | `imagemagick`/`ffmpeg` | Optimize, compress, and convert images |
 | `lib:ffmpeg` | `ffmpeg` | Audio/video compression, conversion, trimming, inspection |
-| `lib:record-demo` | `ffmpeg` + `imagemagick` | Turn a browser recording into a short proof video: intro slide, dead air cut, result frames held |
+| `lib:record-demo` | `ffmpeg`; `imagemagick` (silent clip); `uv`, Playwright, Apple Silicon for the Kokoro voice (narrated) | Narrated walkthrough videos from templates (scripted Playwright beats, local voice, poster, review gates), or short silent proof clips |
 | `lib:transcript` | `yt-dlp` + `mlx_whisper` | Timed transcript from a video, podcast or local recording; captions first, speech recognition with approval |
 | `lib:vault-search` | `rg` | Graph-aware search across the Obsidian vault |
 | `lib:vault-store` | Obsidian REST API | Route and store documents into the vault |
