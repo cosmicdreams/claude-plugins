@@ -123,8 +123,9 @@ Copy `${CLAUDE_PLUGIN_ROOT}/skills/record-demo/templates/` to `<video folder>/bu
 | `actions.mjs` | One function per clip beat: stage, call `go()`, then act |
 | `demo.mjs` | Shared config, Playwright loading and brand CSS |
 | `record.mjs` | Records each clip beat in its own browser context, with a visible cursor and a `.demo-ring` highlight. Writes `clips/<id>.webm`, `clips/offsets.json` (the trim at `go()`) and `clips/choices.json` |
-| `shots.mjs` | Takes clean screenshots for the poster, with no cursor or ring |
-| `slides.mjs` | Renders the slide beats and `slides/poster.png` (the title, chips and up to two screenshot cards) |
+| `shots.mjs` | Takes clean screenshots for the poster at `shot_scale` (2x by default), with no cursor or ring. Beside each PNG it writes `shots/<name>.json`: the box of each selector named in the shot's `boxes`, and every visible line of text with its box |
+| `slides.mjs` | Renders the slide beats and `slides/poster.png`, and writes `slides/poster.json`: the template used, any fallback warnings and the beats to check the poster against |
+| `poster.mjs` | The five poster templates and the rules that pick and refuse them |
 | `speak.py`, `scan_pron.py`, `tts_kokoro.py` | Apply the pronunciation rules, list the words Kokoro would guess, and write `audio/NN.wav` |
 | `compose.py` | Builds the video: a 1 s poster segment, then one segment per beat, each at least as long as `LEAD + voice + TAIL`. Short clips hold their last frame and long ones play up to `max_speed` faster. Every segment is mono at 48 kHz. The poster is also embedded as cover art. Writes `tmp/timeline.json` |
 | `README.template.md` | The README to fill in beside the video |
@@ -171,7 +172,30 @@ Fix each guessed word with a `pronounce` rule (`["MidCamp", "Mid Camp"]`, or `["
 node shots.mjs && node slides.mjs
 ```
 
-The poster is frame 0, which Slack and most players show as the thumbnail. Without a real thumbnail nobody has a reason to click. It shows the title, two or three chips and real screenshots of the product: `slides.mjs` refuses a poster with no screenshot cards. Crop each card to a result the viewer will see, such as the search result rather than the empty search form. Set `poster.runtime` to the length `compose.py` reports, and rebuild the poster if it changes. Take the screenshots with `shots.mjs`, never from recorded frames, because the demo cursor leaks into those. The poster layout is designed for 1600 × 900.
+The poster is frame 0, which Slack and most players show as the thumbnail. Pick the template from the video's main point, not by habit:
+
+| Template | When the video's main point is | Its block in `poster` |
+| --- | --- | --- |
+| `cards` (default) | A tour, or several separate results | `title`, up to 3 `chips` (40 characters each), 1–2 `cards` (`shot`, `x`, `y`, `scale`; `chip` puts that chip's number on the card, only where they match) |
+| `number` | One measured result | `value`, optional `before`, `label`, `sourceBeat`, `caption`, and a `card` (`shot`, `crop` as `[x, y, w, h]`) that adds a second fact |
+| `compare` | The same thing in two views | `mode` (`same-time` or `states`), and `left` and `right`, each with `label`, `shot`, `item` (a box name), `sourceBeat` and optional `crop` |
+| `release` | A version and what it adds | `name`, `version`, and `items` (`text`, `sourceBeat`) in the order the video shows them |
+| `zoom` | One new element on a familiar page | `shot`, `element` (a box name), `avoid` (box names such as the navigation), optional `context` crop, `sourceBeat` |
+
+Name it in `poster.template`. Without that, `slides.mjs` uses the only template whose block is present and valid. When several are, it uses `cards` and lists them, so name one.
+
+Every template except `release` shows real product screenshots. Take them with `shots.mjs`, never from recorded frames, because the demo cursor leaks into those. Name in each shot's `boxes` the elements a template points at: `{"feature": "main .event-card", "nav": "nav"}`.
+
+The rules keep each template honest, and a template that breaks one falls back to `cards` with a warning:
+
+- `number`: the value and `before` must appear on the verify shot (`verifyShot`, or the card's shot). The card's crop must not show the value again, and every number in the caption must be visible in the crop. The card tells the viewer something the headline does not, such as where the result lands.
+- `compare`: `same-time` means two views that exist together and takes neutral labels. "Before" and "After" need `mode: "states"` and a left beat earlier than the right. The rings come from the `item` boxes and never cut neighbouring lines.
+- `release`: at least 2 items, each shown in its `sourceBeat`, in video order. 2–3 items are columns, 4–6 a list, and 7 or more the first five plus "+ N more". It is the only template without a screenshot: the video shows each item.
+- `zoom`: the element is enlarged 1.5–2x. It falls back when it cannot be enlarged at least 1.5x, or when the enlarged view would cover the element or anything in `avoid`.
+- Text fits its box at 72 px for headlines and 40 px for body text and captions, or the template falls back. The kicker, the runtime, the release numerals and text inside screenshots are labels and are exempt.
+- `cards` with no usable screenshot, more than three chips or a chip over 40 characters stops with an error.
+
+Set `poster.runtime` to the length `compose.py` reports, as `m:ss`, and rebuild the poster if it changes. The poster layout is designed for 1600 × 900.
 
 ### 7. Compose
 
@@ -190,7 +214,8 @@ python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/record-demo/scripts/check_video.py" ../
 
 Every gate must pass before you report the video:
 
-- **Frame 0 is the poster.** The check fails a black first frame (mean luma) or one flat colour (luma range and edge density); the PNCB video opened on solid navy, which is bright enough to pass the black check alone. It also requires the embedded cover art and fails when frame 0 does not match it (SSIM below 0.9), so players and Slack show the same thumbnail. Open the first frame yourself (`ffmpeg -i ../demo.mp4 -map 0:v:0 -frames:v 1 frame0.png`) and check that it shows the product and states the right runtime.
+- **Frame 0 is the poster.** The check fails a black first frame (mean luma) or one flat colour (luma range and edge density); the PNCB video opened on solid navy, which is bright enough to pass the black check alone. It also requires the embedded cover art and fails when frame 0 does not match it (SSIM below 0.9), so players and Slack show the same thumbnail. Open the first frame yourself (`ffmpeg -i ../demo.mp4 -map 0:v:0 -frames:v 1 frame0.png`) and check that it shows the product (for `release`, the features) and states the right runtime.
+- **The poster says what the video shows.** Read `slides/poster.json`: a warning means the template you chose fell back. Fix the input or accept `cards`. Open the last frame of every beat in `check_beats` beside the poster and check that each value, item or element is there.
 - **All audio is mono.** A stereo silent segment joined to mono narration once put the voice in the left ear only.
 - **No freeze is longer than the hold cap** (`hold_cap`, 5 s by default), except on slides and beats marked `"hold": true`. A long freeze in a clip usually means the narration outruns the action. Add action, shorten the narration, or mark a deliberate hold.
 - **`scan_pron.py` prints `clean`.**
