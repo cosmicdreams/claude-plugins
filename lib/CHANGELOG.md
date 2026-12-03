@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.0
+
+- `record-demo` posters are no longer one layout for every video. `poster.mjs` adds four templates beside the existing `cards`: `number` (one measured result, with a card that adds a second fact), `compare` (the same item in two views, ringed in both), `release` (name, version and features in video order, as columns for 2–3 and a list for 4 or more) and `zoom` (one element enlarged from a dimmed page). `poster.template` names one; otherwise the only valid template is used, and several valid ones fall back to `cards` with a warning.
+- Each template checks what it claims. A number must be on screen and its card must not repeat it, caption numbers must be visible in the crop, release items must follow their beats, Before/After needs two real states, and a zoom must reach 1.5x without covering the element or the navigation. Text must fit at 72 px headlines and 40 px body. A failed check falls back to `cards`, and `slides.mjs` writes the warnings and the beats to check into `slides/poster.json`.
+- `shots.mjs` captures at 2x (`shot_scale`) and records named element boxes and every visible line of text in `shots/<name>.json`. The runtime reads `Walkthrough · m:ss`; `cards` chips are 40 px, and a card shows a chip number only when `chip` pairs them.
+
 ## 3.2.1
 
 - `record-demo`: `check_video.py` now fails a first frame that is one flat colour (luma range and edge density), not only a black one. The PNCB Schema.org video opened on solid navy at luma 26, which passed the black check. In a narrated video it also requires the embedded cover art and fails when frame 0 does not match it, so every player shows the poster as the thumbnail.

@@ -16,19 +16,22 @@
   ["[Dd]rupal\\.org", "Drupal dot org"],
   ["MidCamp", "Mid Camp"]
  ],
+ "shot_scale": 2,
  "shots": [
-  {"name": "home", "path": "/"},
-  {"name": "detail", "path": "/node/1", "scrollTo": "main"}
+  {"name": "home", "path": "/", "boxes": {"result": "main .result"}},
+  {"name": "detail", "path": "/node/1", "scrollTo": "main", "boxes": {"feature": "main .feature", "nav": "nav"}}
  ],
  "poster": {
+  "template": "cards",
   "kicker": "Product · Walkthrough",
   "title": "What the viewer gets, in six words",
+  "runtime": "2:30",
   "chips": ["First thing they will see", "Second thing they will see"],
-  "runtime": "2-minute",
   "cards": [
-   {"shot": "home", "x": 0, "y": 0, "scale": 0.66},
-   {"shot": "detail", "x": 0, "y": 0, "scale": 0.8}
-  ]
+   {"shot": "home", "x": 0, "y": 0, "scale": 0.66, "chip": 1},
+   {"shot": "detail", "x": 0, "y": 0, "scale": 0.8, "chip": 2}
+  ],
+  "zoom": {"shot": "detail", "element": "feature", "avoid": ["nav"], "sourceBeat": "c1"}
  },
  "beats": [
   {
