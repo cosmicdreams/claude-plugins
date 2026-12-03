@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.4.0
+
+- `record-demo`: a video with the `release` poster now follows its list. A slide beat with `"show": "list"` shows the list, so the intro matches the thumbnail. Each item opens on a 2 s card of the list with that item lit and the earlier ones ticked, and its clips carry a "k of n" badge. Items take an optional `fromBeat` when their demo starts an earlier beat.
+- `compose.py` embeds chapters from the same list (an intro, one per item, then the closing beats) and writes `<video>.chapters.txt` in YouTube's timestamp format. It warns about any chapter under 10 s, because YouTube then drops them all.
+- The release kicker shrinks to fit its column instead of running into the list.
+
 ## 3.3.0
 
 - `record-demo` posters are no longer one layout for every video. `poster.mjs` adds four templates beside the existing `cards`: `number` (one measured result, with a card that adds a second fact), `compare` (the same item in two views, ringed in both), `release` (name, version and features in video order, as columns for 2–3 and a list for 4 or more) and `zoom` (one element enlarged from a dimmed page). `poster.template` names one; otherwise the only valid template is used, and several valid ones fall back to `cards` with a warning.

@@ -182,5 +182,71 @@ class Compose(unittest.TestCase):
         self.assertGreater(cv.check(str(self.out), cap=5, allow=[(0, 100)])['cover_ssim'], 0.9)
 
 
+@media
+class ComposeReleaseList(unittest.TestCase):
+    """compose.py with the release poster: the intro shows the list, each item opens on its list
+    card and carries its badge, and the chapters follow the list."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        b = cls.build = cls.tmp / 'build'
+        for d in ('slides', 'clips', 'audio'):
+            (b / d).mkdir(parents=True)
+        shutil.copy(TEMPLATES / 'compose.py', b)
+        items = [{'text': 'First', 'sourceBeat': 'c1'}, {'text': 'Second', 'sourceBeat': 'c3', 'fromBeat': 'c2'}]
+        (b / 'beats.json').write_text(json.dumps({'output': '../out.mp4', 'viewport': [640, 360],
+            'poster': {'release': {'name': 'P', 'version': '1', 'items': items}}, 'beats': [
+                {'id': 's0', 'kind': 'slide', 'show': 'list', 'say': 'x'}, {'id': 'c1', 'kind': 'clip', 'say': 'y'},
+                {'id': 'c2', 'kind': 'clip', 'say': 'y'}, {'id': 'c3', 'kind': 'clip', 'say': 'y'},
+                {'id': 's1', 'kind': 'slide', 'title': 'Long slide title', 'chapter': 'Wrap-up', 'say': 'x'}]}))
+        (b / 'slides/poster.json').write_text(json.dumps({'template': 'release'}))
+        ff('-f', 'lavfi', '-i', 'testsrc2=s=640x360', '-frames:v', '1', str(b / 'slides/poster.png'))
+        for name, colour in (('s0', 'red'), ('s1', 'navy'), ('list-0', 'teal'), ('list-1', 'orange'), ('list-2', 'purple')):
+            ff('-f', 'lavfi', '-i', f'color={colour}:s=640x360', '-frames:v', '1', str(b / f'slides/{name}.png'))
+        for k in (1, 2):
+            ff('-f', 'lavfi', '-i', 'color=white:s=120x40', '-frames:v', '1', str(b / f'slides/badge-{k}.png'))
+        for c in ('c1', 'c2', 'c3'):
+            ff('-f', 'lavfi', '-i', 'testsrc=s=640x360:r=30:d=4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-f', 'mp4', str(b / f'clips/{c}.webm'))
+        for i in range(5):
+            ff('-f', 'lavfi', '-i', 'sine=f=300:d=3:sample_rate=24000', '-ac', '1', str(b / f'audio/{i:02d}.wav'))
+        cls.result = subprocess.run([sys.executable, '-I', str(b / 'compose.py')], capture_output=True, text=True)
+        cls.out = cls.tmp / 'out.mp4'
+        cls.timeline = json.loads((b / 'tmp/timeline.json').read_text()) if cls.result.returncode == 0 else {}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp)
+
+    def colour_at(self, t):
+        raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', str(t), '-i', str(self.out), '-map', '0:v:0', '-frames:v', '1',
+                              '-vf', 'crop=8:8:300:300,scale=1:1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True).stdout
+        return tuple(raw[:3])
+
+    def test_runs_and_passes_gates(self):
+        self.assertEqual(self.result.returncode, 0, self.result.stderr)
+        r = cv.check(str(self.out), cap=5, allow=[tuple(x) for x in self.timeline['allow']])
+        self.assertTrue(r['ok'], r['failures'])
+
+    def test_chapters_follow_the_list(self):
+        names = [c[1] for c in self.timeline['chapters']]
+        self.assertEqual(names, ['Introduction', '1. First', '2. Second', 'Wrap-up'])
+        embedded = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_chapters', '-of', 'json', str(self.out)],
+                                             capture_output=True, text=True).stdout)['chapters']
+        self.assertEqual([c['tags']['title'] for c in embedded], names)
+        youtube = (self.tmp / 'out.chapters.txt').read_text().splitlines()
+        self.assertEqual(youtube[0], '0:00 Introduction')
+        self.assertEqual(len(youtube), 4)
+        self.assertIn('YouTube ignores every chapter', self.result.stdout)
+
+    def test_intro_and_item_cards_show_the_list(self):
+        starts = dict((n, s) for s, n in self.timeline['chapters'])
+        self.assertGreater(self.colour_at(2.0)[1], 100)            # teal list-0, not the red s0 slide
+        self.assertGreater(self.colour_at(starts['1. First'] + 0.5)[0], 200)   # orange list-1
+        r, g, bl = self.colour_at(starts['2. Second'] + 0.5)      # purple list-2, at c2 (fromBeat)
+        self.assertTrue(r > 100 and bl > 100 and g < 60, (r, g, bl))
+        self.assertIn([round(starts['1. First'], 2), round(starts['1. First'] + 2.0, 2)], self.timeline['allow'])
+
+
 if __name__ == '__main__':
     unittest.main()

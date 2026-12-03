@@ -127,7 +127,7 @@ Copy `${CLAUDE_PLUGIN_ROOT}/skills/record-demo/templates/` to `<video folder>/bu
 | `slides.mjs` | Renders the slide beats and `slides/poster.png`, and writes `slides/poster.json`: the template used, any fallback warnings and the beats to check the poster against |
 | `poster.mjs` | The five poster templates and the rules that pick and refuse them |
 | `speak.py`, `scan_pron.py`, `tts_kokoro.py` | Apply the pronunciation rules, list the words Kokoro would guess, and write `audio/NN.wav` |
-| `compose.py` | Builds the video: a 1 s poster segment, then one segment per beat, each at least as long as `LEAD + voice + TAIL`. Short clips hold their last frame and long ones play up to `max_speed` faster. Every segment is mono at 48 kHz. The poster is also embedded as cover art. Writes `tmp/timeline.json` |
+| `compose.py` | Builds the video: a 1 s poster segment, then one segment per beat, each at least as long as `LEAD + voice + TAIL`. Short clips hold their last frame and long ones play up to `max_speed` faster. Every segment is mono at 48 kHz. The poster is also embedded as cover art. With the `release` poster it follows the list and writes chapters (see step 7). Writes `tmp/timeline.json` |
 | `README.template.md` | The README to fill in beside the video |
 
 The record helpers are `open`, `login`, `go`, `wait`, `point`, `scrollTo`, `ring`, `type` and `click`, plus three that prove a result: `choose(input, typed, exact)` for autocompletes, `select(sel, label)` and `expectText(sel, text)`. Each records what the site really did and fails the beat on a mismatch.
@@ -179,7 +179,7 @@ The poster is frame 0, which Slack and most players show as the thumbnail. Pick 
 | `cards` (default) | A tour, or several separate results | `title`, up to 3 `chips` (40 characters each), 1–2 `cards` (`shot`, `x`, `y`, `scale`; `chip` puts that chip's number on the card, only where they match) |
 | `number` | One measured result | `value`, optional `before`, `label`, `sourceBeat`, `caption`, and a `card` (`shot`, `crop` as `[x, y, w, h]`) that adds a second fact |
 | `compare` | The same thing in two views | `mode` (`same-time` or `states`), and `left` and `right`, each with `label`, `shot`, `item` (a box name), `sourceBeat` and optional `crop` |
-| `release` | A version and what it adds | `name`, `version`, and `items` (`text`, `sourceBeat`) in the order the video shows them |
+| `release` | A version and what it adds | `name`, `version`, and `items` (`text`, `sourceBeat`, optional `fromBeat` when the item's demo starts an earlier beat) in the order the video shows them |
 | `zoom` | One new element on a familiar page | `shot`, `element` (a box name), `avoid` (box names such as the navigation), optional `context` crop, `sourceBeat` |
 
 Name it in `poster.template`. Without that, `slides.mjs` uses the only template whose block is present and valid. When several are, it uses `cards` and lists them, so name one.
@@ -203,6 +203,15 @@ Set `poster.runtime` to the length `compose.py` reports, as `m:ss`, and rebuild 
 python3 -I compose.py
 ```
 
+When the poster is a `release` list, the video keeps coming back to that list, so the viewer always knows which item is playing and how many are left:
+
+- A slide beat with `"show": "list"` shows the list instead of its own slide. Use it for the intro, so the video opens on what the thumbnail promised.
+- Each item's first beat (`fromBeat`, or else `sourceBeat`) opens on a 2 s card of the list with that item lit, the earlier ones ticked and the later ones dimmed. The narration starts over the card, so open that beat's `say` with the item ("Second, contextual filters…").
+- Every clip from `fromBeat` to `sourceBeat` carries a corner badge: the item's number, "k of n" and its text.
+- Chapters come from the same list: "Introduction" (or the first beat's `chapter`), one per item numbered as on the poster, then one per beat after the last item (its `chapter`, else its `title`). They are embedded in the video and written beside it as `<video>.chapters.txt`, the timestamps to paste into a YouTube description. YouTube drops every chapter when one is shorter than 10 s, so `compose.py` warns about short chapters: lengthen that item's narration or action.
+
+`slides.mjs` renders these from the poster's list, as `slides/list-<k>.png` and `slides/badge-<k>.png`. The cards and badges appear only when the release poster actually rendered. When it fell back to `cards`, the video has no list and no chapters.
+
 ### 8. Review before claiming done
 
 Run the check command that `compose.py` prints:
@@ -216,6 +225,7 @@ Every gate must pass before you report the video:
 
 - **Frame 0 is the poster.** The check fails a black first frame (mean luma) or one flat colour (luma range and edge density); the PNCB video opened on solid navy, which is bright enough to pass the black check alone. It also requires the embedded cover art and fails when frame 0 does not match it (SSIM below 0.9), so players and Slack show the same thumbnail. Open the first frame yourself (`ffmpeg -i ../demo.mp4 -map 0:v:0 -frames:v 1 frame0.png`) and check that it shows the product (for `release`, the features) and states the right runtime.
 - **The poster says what the video shows.** Read `slides/poster.json`: a warning means the template you chose fell back. Fix the input or accept `cards`. Open the last frame of every beat in `check_beats` beside the poster and check that each value, item or element is there.
+- **The list and chapters match the video** (release poster only). Read `tmp/timeline.json` `chapters` or `<video>.chapters.txt`, and open one frame inside each chapter: it shows that item's badge, and the item's demo is what plays.
 - **All audio is mono.** A stereo silent segment joined to mono narration once put the voice in the left ear only.
 - **No freeze is longer than the hold cap** (`hold_cap`, 5 s by default), except on slides and beats marked `"hold": true`. A long freeze in a clip usually means the narration outruns the action. Add action, shorten the narration, or mark a deliberate hold.
 - **`scan_pron.py` prints `clean`.**

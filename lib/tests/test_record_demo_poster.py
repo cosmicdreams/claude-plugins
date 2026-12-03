@@ -110,6 +110,12 @@ class ChoosePoster(unittest.TestCase):
         r = self.choose(release={**RELEASE, 'items': list(reversed(RELEASE['items']))})
         self.warned(r, "follow the video's order")
 
+    def test_release_from_beat_must_not_follow_its_source(self):
+        items = [{'text': 'A', 'sourceBeat': 'c1', 'fromBeat': 'c2'}, {'text': 'B', 'sourceBeat': 'c3'}]
+        self.warned(self.choose(release={**RELEASE, 'items': items}), 'no later than its sourceBeat')
+        items = [{'text': 'A', 'sourceBeat': 'c1'}, {'text': 'B', 'sourceBeat': 'c3', 'fromBeat': 'c2'}]
+        self.assertEqual(self.choose(release={**RELEASE, 'items': items})['order'][0], 'release')
+
     def test_release_beat_must_exist(self):
         self.warned(self.choose(release={**RELEASE, 'items': [{'text': 'A', 'sourceBeat': 'c9'}, RELEASE['items'][1]]}), 'not a clip beat')
 
