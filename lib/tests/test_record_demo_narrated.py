@@ -91,6 +91,19 @@ class Gates(unittest.TestCase):
         self.assertEqual(len(r['long_freezes']), 1)
         self.assertAlmostEqual(r['long_freezes'][0][0], 1.0, delta=0.1)
 
+    def test_bad_video_has_no_cover_art(self):
+        self.assertIn('no cover art', ' '.join(cv.check(str(self.bad), cap=5)['failures']))
+
+    def test_flat_navy_first_frame_fails(self):
+        # The PNCB video opened on a solid navy frame (luma 26): bright enough to pass the black check.
+        flat = self.tmp / 'flat.mp4'
+        ff('-f', 'lavfi', '-i', 'color=0x111b33:s=320x180:r=30:d=1', '-f', 'lavfi', '-i', 'testsrc=s=320x180:r=30:d=2',
+           '-filter_complex', '[0:v][1:v]concat=n=2:v=1:a=0,format=yuv420p[v]', '-map', '[v]', '-c:v', 'libx264', str(flat))
+        r = cv.check(str(flat), cap=5, silent=True)
+        self.assertEqual(r['first_frame']['range'], 0)
+        self.assertNotIn('frame 0 is black', ' '.join(r['failures']))
+        self.assertIn('one flat colour', ' '.join(r['failures']))
+
     def test_allowed_span_excuses_a_freeze(self):
         r = cv.check(str(self.bad), cap=5, allow=[(1.0, 7.0)])
         self.assertEqual(r['long_freezes'], [])
@@ -156,6 +169,17 @@ class Compose(unittest.TestCase):
         err = subprocess.run(['ffmpeg', '-hide_banner', '-i', str(frame0), '-i', str(self.build / 'slides/poster.png'),
                               '-lavfi', 'ssim', '-f', 'null', '-'], capture_output=True, text=True).stderr
         self.assertGreater(float(re.search(r'All:([\d.]+)', err).group(1)), 0.9)
+
+
+    def test_cover_art_must_match_frame_zero(self):
+        other = self.tmp / 'other.png'
+        ff('-f', 'lavfi', '-i', 'color=red:s=640x360', '-frames:v', '1', str(other))
+        swapped = self.tmp / 'swapped.mp4'
+        ff('-i', str(self.out), '-i', str(other), '-map', '0:v:0', '-map', '0:a', '-map', '1', '-c', 'copy',
+           '-c:v:1', 'png', '-disposition:v:1', 'attached_pic', str(swapped))
+        r = cv.check(str(swapped), cap=5, allow=[(0, 100)])
+        self.assertIn('does not match the cover art', ' '.join(r['failures']))
+        self.assertGreater(cv.check(str(self.out), cap=5, allow=[(0, 100)])['cover_ssim'], 0.9)
 
 
 if __name__ == '__main__':

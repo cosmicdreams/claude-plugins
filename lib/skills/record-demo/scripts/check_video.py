@@ -4,7 +4,9 @@
     check_video.py demo.mp4 [--cap 5] [--allow 0:11.3 --allow 138:151]
                    [--timeline tmp/timeline.json] [--silent] [--sheet sheet.png]
 
-Checks that frame 0 is not black (mean luma), that every audio stream is mono
+Checks that frame 0 is not black (mean luma) and not one flat colour (luma range
+and edge density), that in a narrated video frame 0 matches the embedded cover art
+(the poster, so players and Slack show the same thumbnail), that every audio stream is mono
 (a stereo segment joined to mono narration plays in one ear), and that no
 freeze runs longer than --cap seconds outside an allowed span (slides and
 deliberate holds). --timeline reads the allowed spans compose.py writes.
@@ -21,7 +23,10 @@ import shutil
 import subprocess
 import sys
 
-MIN_LUMA = 24  # limited-range black is 16
+MIN_LUMA = 24       # limited-range black is 16
+MIN_RANGE = 16      # YMAX - YMIN: a solid-colour frame has almost none
+MIN_EDGES = 0.1     # mean edge-detect luma: a blank frame is 0, a white text slide about 0.4, a poster about 4.5
+MIN_COVER_SSIM = 0.9
 
 
 def run(cmd):
@@ -37,10 +42,29 @@ def probe(path):
     return json.loads(out.stdout)
 
 
-def first_luma(path):
+def stats(path, vf):
     err = run(['ffmpeg', '-hide_banner', '-nostats', '-i', path, '-map', '0:v:0', '-frames:v', '1',
-               '-vf', 'signalstats,metadata=print:key=lavfi.signalstats.YAVG', '-f', 'null', '-']).stderr
-    m = re.search(r'YAVG=([\d.]+)', err)
+               '-vf', f'{vf}signalstats,metadata=print', '-f', 'null', '-']).stderr
+    found = {}
+    for k, v in re.findall(r'signalstats\.(\w+)=([\d.]+)', err):
+        found.setdefault(k, float(v))  # the null muxer can print a second frame; keep frame 0
+    return found
+
+
+def first_frame(path):
+    """Mean luma, luma range and edge density of frame 0."""
+    s, e = stats(path, ''), stats(path, 'format=gray,edgedetect,')
+    if 'YAVG' not in s:
+        return None, None, None
+    return s['YAVG'], s['YMAX'] - s['YMIN'], e.get('YAVG', 0.0)
+
+
+def cover_ssim(path, cover_index):
+    """SSIM between frame 0 and the attached cover picture, scaled to the same size."""
+    err = run(['ffmpeg', '-hide_banner', '-nostats', '-i', path, '-filter_complex',
+               f'[0:v:0]trim=end_frame=1,format=yuv420p[f];[0:{cover_index}]format=yuv420p[c];'
+               '[c][f]scale2ref[c2][f2];[f2][c2]ssim', '-frames:v', '1', '-f', 'null', '-']).stderr
+    m = re.search(r'All:([\d.]+)', err)
     return float(m.group(1)) if m else None
 
 
@@ -78,10 +102,22 @@ def check(path, cap=5.0, allow=(), silent=False, sheet=None, every=1.0, toleranc
     audio = [s for s in streams if s['codec_type'] == 'audio']
     report = {'file': path, 'duration_s': round(duration, 2), 'failures': []}
 
-    luma = first_luma(path)
-    report['first_frame_luma'] = luma
+    luma, spread, edges = first_frame(path)
+    report['first_frame'] = {'luma': luma, 'range': spread, 'edges': edges}
     if luma is None or luma < MIN_LUMA:
         report['failures'].append(f'frame 0 is black (luma {luma}); open on the poster')
+    elif spread < MIN_RANGE or edges < MIN_EDGES:
+        report['failures'].append(f'frame 0 is one flat colour (range {spread:.0f}, edges {edges:.2f}); open on the poster')
+
+    covers = [s for s in info['streams'] if s.get('disposition', {}).get('attached_pic')]
+    if not silent:
+        if not covers:
+            report['failures'].append('no cover art; compose.py embeds the poster as attached_pic')
+        else:
+            sim = cover_ssim(path, covers[0]['index'])
+            report['cover_ssim'] = sim
+            if sim is None or sim < MIN_COVER_SSIM:
+                report['failures'].append(f'frame 0 does not match the cover art (SSIM {sim}); both must be the poster')
 
     report['audio'] = [{'index': s['index'], 'channels': s.get('channels'),
                         'layout': s.get('channel_layout')} for s in audio]
