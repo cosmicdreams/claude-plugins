@@ -92,7 +92,7 @@ Do not report the video as finished until you have looked at it:
 - **Freezes.** `dead_air` must be empty. If it is not, the usual cause is two freezes on the same screen separated by a frame that differs. Rerun with a lower `--cap`, or turn the spot into a deliberate `--hold-at` if the viewer needs it.
 - **Length.** The action part, `output_s` minus `slide_s`, is usually 10–30 seconds. If it is longer, look for a section the shot list did not ask for.
 - **Warnings.** The script warns when the slide runs over 60 words; shorten it.
-- **Frame 0.** `scripts/check_video.py demo.mp4 --silent --allow 0:<slide_s>` confirms the first frame is not black and no still stretch outside the slide runs past 5 s.
+- **Frame 0.** `scripts/check_video.py demo.mp4 --silent --allow 0:<slide_s>` confirms the first frame is neither black nor one flat colour, and that no still stretch outside the slide runs past 5 s.
 
 Then report the input and output lengths, the holds and any remaining freezes. If you changed the cut after review, say what you changed and why.
 
@@ -171,7 +171,7 @@ Fix each guessed word with a `pronounce` rule (`["MidCamp", "Mid Camp"]`, or `["
 node shots.mjs && node slides.mjs
 ```
 
-The poster is frame 0, which Slack and most players show as the thumbnail. Without a real thumbnail nobody has a reason to click. It shows the title, two or three chips and real screenshots of the product. Set `poster.runtime` once you know the length. Take the screenshots with `shots.mjs`, never from recorded frames, because the demo cursor leaks into those. The poster layout is designed for 1600 × 900.
+The poster is frame 0, which Slack and most players show as the thumbnail. Without a real thumbnail nobody has a reason to click. It shows the title, two or three chips and real screenshots of the product: `slides.mjs` refuses a poster with no screenshot cards. Crop each card to a result the viewer will see, such as the search result rather than the empty search form. Set `poster.runtime` to the length `compose.py` reports, and rebuild the poster if it changes. Take the screenshots with `shots.mjs`, never from recorded frames, because the demo cursor leaks into those. The poster layout is designed for 1600 × 900.
 
 ### 7. Compose
 
@@ -190,7 +190,7 @@ python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/record-demo/scripts/check_video.py" ../
 
 Every gate must pass before you report the video:
 
-- **Frame 0 is not black.** The check measures the mean luma of the first frame. It must also be the poster: the first tile of the contact sheet.
+- **Frame 0 is the poster.** The check fails a black first frame (mean luma) or one flat colour (luma range and edge density); the PNCB video opened on solid navy, which is bright enough to pass the black check alone. It also requires the embedded cover art and fails when frame 0 does not match it (SSIM below 0.9), so players and Slack show the same thumbnail. Open the first frame yourself (`ffmpeg -i ../demo.mp4 -map 0:v:0 -frames:v 1 frame0.png`) and check that it shows the product and states the right runtime.
 - **All audio is mono.** A stereo silent segment joined to mono narration once put the voice in the left ear only.
 - **No freeze is longer than the hold cap** (`hold_cap`, 5 s by default), except on slides and beats marked `"hold": true`. A long freeze in a clip usually means the narration outruns the action. Add action, shorten the narration, or mark a deliberate hold.
 - **`scan_pron.py` prints `clean`.**

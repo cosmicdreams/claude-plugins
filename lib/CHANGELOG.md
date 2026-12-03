@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.2.1
+
+- `record-demo`: `check_video.py` now fails a first frame that is one flat colour (luma range and edge density), not only a black one. The PNCB Schema.org video opened on solid navy at luma 26, which passed the black check. In a narrated video it also requires the embedded cover art and fails when frame 0 does not match it, so every player shows the poster as the thumbnail.
+- `slides.mjs` refuses to render a poster without screenshot cards or with a missing shot, and the top card is shorter so the second card's number no longer overlaps it.
+
 ## 3.2.0
 
 - `record-demo` gains a narrated walkthrough mode, built from the groups.drupal.org alpha demo. `templates/` holds the reusable build: `beats.json` carries the site, viewport, brand, voice, pronunciation rules, poster and beats; `record.mjs` records one Playwright context per beat with a visible cursor, trims the staging at `go()`, and records what each `choose`, `select` and `expectText` really picked in `clips/choices.json`, failing the beat on a mismatch; `slides.mjs` renders the slides and a poster built from clean screenshots; `tts_kokoro.py` voices each beat with local Kokoro-82M; `compose.py` puts the poster at frame 0, gives every segment mono audio and embeds the poster as cover art.
