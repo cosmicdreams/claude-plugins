@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.0
+
+- `record-demo` gains a narrated walkthrough mode, built from the groups.drupal.org alpha demo. `templates/` holds the reusable build: `beats.json` carries the site, viewport, brand, voice, pronunciation rules, poster and beats; `record.mjs` records one Playwright context per beat with a visible cursor, trims the staging at `go()`, and records what each `choose`, `select` and `expectText` really picked in `clips/choices.json`, failing the beat on a mismatch; `slides.mjs` renders the slides and a poster built from clean screenshots; `tts_kokoro.py` voices each beat with local Kokoro-82M; `compose.py` puts the poster at frame 0, gives every segment mono audio and embeds the poster as cover art.
+- New `scripts/check_video.py` runs the review gates: frame 0 not black, every audio stream mono, no still stretch past the hold cap outside slides and deliberate holds, and a contact sheet that starts at frame 0.
+- The skill description routes "make a demo video" to the narrated mode and "show me it works" to the silent proof clip. The "Future option" section is replaced by the narrated workflow and its gates.
+
 ## 3.1.0 — 2026-11-27
 
 - `jira`: in T3 Code, a thread that takes on an issue links it with `link_issue`, using the `url` twg returns, so `list_thread_issues` can say which ticket each thread worked on. A failed link is reported and does not stop the work. The view-issue recipe prints the issue URL.
