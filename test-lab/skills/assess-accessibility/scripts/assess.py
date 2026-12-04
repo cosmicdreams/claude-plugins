@@ -657,7 +657,8 @@ def validate(report, findings, proposals, precision):
     fp = sum(s["verdict"] == "false_positive" for s in sample)
     by_source = defaultdict(int)
     for s in sample:
-        by_source[s.get("source") or s["id"].split("-", 1)[0].replace("check", "browser").replace("bp", "axe")] += 1
+        src = s.get("source") or {"check": "browser", "bp": "axe"}.get(s["id"].split("-", 1)[0], s["id"].split("-", 1)[0])
+        by_source[src if src in SOURCE_SHORT else "other"] += 1
     new = [c for c in causes if c["new"] and c["severity"] in RATED]
     return {
         "answer_key": "open, relevant Jira issues",
@@ -948,6 +949,14 @@ def render(report, template):
         out.append("</ol>\n")
     if third:
         out.append(f'      <p class="muted">{n(len(third), "further root cause")} sit inside third-party widgets; report.json lists them.</p>\n')
+    if aside:
+        # Set-aside causes stay visible with who set them aside, so a model's classification never
+        # silently removes evidence.
+        lis = "".join(f"<li>{E(a['title'])} ({E(', '.join(a.get('criteria') or []))}): {E(a['reason'])} "
+                      f"<span class=\"muted\">Set aside by {E(a['by'])}"
+                      + ("; not confirmed by a person" if "model" in str(a["by"]).lower() else "") + ".</span></li>"
+                      for a in aside)
+        out.append(f'      <h3 class="subhead">Set aside as false positives</h3>\n      <ul>{lis}</ul>\n')
     out.append("    </section>\n\n")
 
     # Reviewers: proposals to confirm, then what nobody has decided.
@@ -1051,7 +1060,7 @@ def render(report, template):
             who = ps.get("classified_by") or []
             label = ("A model classified" if who == ["model"] else "A person classified" if "model" not in who and "unrecorded" not in who
                      else "A reviewer classified")
-            mix = ", ".join(f"{k} {SOURCE_SHORT.get(s, s)}" for s, k in sorted((ps.get("by_source") or {}).items(), key=lambda x: -x[1]))
+            mix = ", ".join(f"{k} {SOURCE_SHORT.get(s, 'other')}" for s, k in sorted((ps.get("by_source") or {}).items(), key=lambda x: -x[1]))
             prec = (f"{label} a sample of {n(ps['size'], 'reported root cause')}" + (f", stratified by source ({mix})" if mix else "")
                     + f": {ps['true_positive']} real defects, {ps['false_positive']} false positives"
                     + (f" and {ps['uncertain']} uncertain" if ps["uncertain"] else "")
@@ -1067,7 +1076,7 @@ def render(report, template):
             for cid, v in val["per_criterion"].items())
         missed = ", ".join(i["key"] for i in val["issues"] if not i["found"]) or "none"
         out.append(f"""      <h3 class="subhead" id="validation-h">Checked against known issues</h3>
-      <p>This run matched {val["found"]} of {val["known"]} open Jira accessibility issues.{scoped} The issues decided no criterion, but the reviewers who proposed verdicts could see them, so this is a match count, not the recall of an independent test. {prec} {n(len(val["new_findings"]), "rated root cause")} of Medium severity or higher match no open Jira issue; they carry the New badge above.</p>
+      <p>This run matched {val["found"]} of {val["known"]} open Jira accessibility issues.{scoped} The issues decided no criterion, but the reviewers who proposed verdicts could see them, so this is a match count, not the recall of an independent test. {E(prec)} {n(len(val["new_findings"]), "rated root cause")} of Medium severity or higher match no open Jira issue; they carry the New badge above.</p>
       <div class="tablewrap" role="region" aria-label="Known issues by criterion, scrollable" tabindex="0">
         <table class="criteria vt">
           <caption>Known issues found and missed, and new root causes, by criterion</caption>

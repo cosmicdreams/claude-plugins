@@ -231,6 +231,10 @@ class CouncilFixes(Proposals):
         precision = [{"id": cid, "verdict": "false_positive", "note": "ellipsis", "classified_by": "model"}]
         report, out = self.axe_report(v, precision=precision)
         self.assertEqual(out["4.1.2"]["status"], "needs_manual_check")
+        report.update(site="x", run_date="2026-12-04", baseline="local DDEV demo", meta={})
+        page = assess.render(report, (Path(assess.__file__).parent.parent / "template" / "accessibility-report.html").read_text())
+        self.assertIn("Set aside as false positives", page)
+        self.assertIn("not confirmed by a person", page)
         report, _ = self.axe_report(v, manual={"suppress": [{"id": "axe-gone-1", "reason": "x"}]})
         self.assertEqual(report["suppress_unmatched"], ["axe-gone-1"])
 
@@ -271,7 +275,8 @@ class CouncilFixes(Proposals):
 
     def test_validation_is_a_match_count_and_skips_parsing(self):
         f = jira_findings.convert([jira("MWS-505", ["1.3.1", "4.1.1"], ["/about"], "Markup")])
-        precision = [{"id": "x", "verdict": "true_positive", "classified_by": "model", "source": "axe"}]
+        precision = [{"id": "x", "verdict": "true_positive", "classified_by": "model", "source": "axe"},
+                     {"id": "y", "verdict": "uncertain", "classified_by": "model", "source": "<img src=x>"}]
         report, _ = self.reduce(findings=f, precision=precision)
         v = report["validation"]
         self.assertNotIn("recall", v)
@@ -283,7 +288,8 @@ class CouncilFixes(Proposals):
         page = assess.render(report, (Path(assess.__file__).parent.parent / "template" / "accessibility-report.html").read_text())
         self.assertIn("matched 0 of 1 open Jira", page)
         self.assertIn("not the recall of an independent test", page)
-        self.assertIn("A model classified a sample of 1", page)
+        self.assertIn("A model classified a sample of 2", page)
+        self.assertNotIn("<img src=x>", page)
         self.assertIn("not confirmed by a person", page)
         self.assertNotIn("recall)", page)
 
