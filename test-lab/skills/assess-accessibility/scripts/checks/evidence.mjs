@@ -41,6 +41,9 @@ export async function liveStatus(page) {
       text: node.textContent.trim(),
     })),
     changes: window.__assessEvidence.liveChanges,
+    selects: [...document.querySelectorAll('select')].map(node => ({
+      id: node.id, name: node.name, value: node.value, option: node.selectedOptions[0]?.textContent.trim(),
+    })),
     active: document.activeElement?.outerHTML.split('>')[0] + '>',
   }));
 }

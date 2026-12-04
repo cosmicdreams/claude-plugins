@@ -29,8 +29,11 @@ export async function replay(page, state, trace) {
       if (typeof input === 'number') await page.waitForTimeout(input);
       else await page.locator(input).first().waitFor({ state: 'visible', timeout: 10000 });
     } else if (action === 'click') await page.locator(input).first().click();
-    else if (action === 'fill') await page.locator(input.selector).first().fill(input.value);
-    else await page.locator(input.selector).first().press(input.key);
+    else if (action === 'fill') {
+      const control = page.locator(input.selector).first();
+      if (await control.evaluate(node => node instanceof HTMLSelectElement)) await control.selectOption(input.value);
+      else await control.fill(input.value);
+    } else await page.locator(input.selector).first().press(input.key);
     if (trace) trace.push({ step, status: await liveStatus(page) });
   }
 }
