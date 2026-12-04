@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.4.0
+
+- `slack` picks its route by workspace. The host connector reaches only its own account's workspace, so links to any other workspace (such as drupal.slack.com) returned `channel_not_found`, and the skill told agents to stop and ask for pasted text. Over one week that happened seven times, each time on a link `agent-slack` read on the first try. Links outside the connector's workspace now go straight to the `agent-slack` CLI, a connector `channel_not_found` is retried with it, and the user is asked to paste only when neither route can read the workspace. This reverses the 3.0.0 rule against any command-line fallback.
+- The skill lists the `agent-slack` read commands it may use (message get and list, search, user, channel list) and forbids its write commands. Before reporting that a Slack message went unanswered, it reads the live thread instead of trusting draft files.
+
 ## 3.3.0
 
 - `record-demo` posters are no longer one layout for every video. `poster.mjs` adds four templates beside the existing `cards`: `number` (one measured result, with a card that adds a second fact), `compare` (the same item in two views, ringed in both), `release` (name, version and features in video order, as columns for 2–3 and a list for 4 or more) and `zoom` (one element enlarged from a dimmed page). `poster.template` names one; otherwise the only valid template is used, and several valid ones fall back to `cards` with a warning.
