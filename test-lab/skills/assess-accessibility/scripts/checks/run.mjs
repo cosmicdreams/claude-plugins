@@ -306,13 +306,15 @@ if (selfTest) {
     const sampleFailures = contrast.filter(row => row.browser === browser && row.result === 'fail');
     const missingContrast = ['text', 'control-border', 'focus-outline'].filter(kind =>
       !sampleFailures.some(row => (row.kind ?? 'text') === kind));
+    const stableText = contrast.some(row => row.browser === browser && row.criterion === '1.4.3' &&
+      row.text === 'Negative control' && row.result === 'pass');
     const normalizedLabel = rows.some(row => row.browser === browser && row.check === 'visible-label-in-name' &&
       row.result === 'pass' && row.evidence.includes('Search, Massport'));
     const crashRetry = browser !== 'chromium' ||
       crashes.some(row => row.state === 'Synthetic renderer crash' && row.attempt === 1 && row.result === 'retry') &&
       crashes.some(row => row.state === 'Synthetic renderer crash' && row.attempt === 2 && row.result === 'inconclusive');
     return [...missingCriteria, ...missingChecks, ...missingContrast, ...(normalizedLabel ? [] : ['normalized-label']),
-      ...(crashRetry ? [] : ['renderer-crash-retry'])]
+      ...(crashRetry ? [] : ['renderer-crash-retry']), ...(stableText ? [] : ['stable-text-contrast'])]
       .map(item => `${browser}:${item}`);
   });
   await write('negative-control.json', { expected, negativeChecks, missing, passed: !missing.length });

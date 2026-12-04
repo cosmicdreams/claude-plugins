@@ -6,11 +6,13 @@ const screenshot = { fullPage: true, scale: 'css', animations: 'disabled', caret
 
 function measureText(foreground, background, mask, rects, color, opacity) {
   let samples = 0;
-  let changedBackground = 0;
-  let untouched = 0;
+  let area = 0;
+  const glyphs = new Set();
+  const mismatches = [];
   let worst;
   const marker = [17, 239, 97];
   for (const rect of rects) {
+    area += rect.width * rect.height;
     for (let y = rect.y; y < rect.y + rect.height; y++) {
       for (let x = rect.x; x < rect.x + rect.width; x++) {
         const behind = pixel(background, x, y);
@@ -24,24 +26,39 @@ function measureText(foreground, background, mask, rects, color, opacity) {
         const denominator = markerDelta.reduce((sum, value) => sum + value ** 2, 0);
         const coverage = denominator ? paintDelta.reduce((sum, value, i) => sum + value * markerDelta[i], 0) / denominator : 0;
         const expectedMark = behind.map((channel, i) => channel + markerDelta[i] * coverage);
-        if (coverage < 0.10 || coverage > 1.04 || distance(marked, expectedMark) > 10) {
-          untouched++;
-          if (distance(drawn, behind) > 10 || distance(marked, behind) > 10) changedBackground++;
-          continue;
-        }
         const solid = color.map((channel, i) => Math.round(channel * opacity + behind[i] * (1 - opacity)));
-        const expectedDrawn = behind.map((channel, i) => channel + (solid[i] - channel) * coverage / opacity);
-        if (distance(drawn, expectedDrawn) > 16) {
-          changedBackground++;
+        const strength = Math.max(0, Math.min(1, coverage / opacity));
+        const expectedDrawn = behind.map((channel, i) => channel + (solid[i] - channel) * strength);
+        const maskMatches = coverage >= -0.02 && coverage <= 1.04 && distance(marked, expectedMark) <= 10;
+        if (!maskMatches || coverage < 0.10) {
+          if ((!maskMatches && distance(marked, behind) > 10) || distance(drawn, expectedDrawn) > 10) {
+            mismatches.push([x, y]);
+          }
           continue;
         }
+        if (distance(drawn, expectedDrawn) > 18) {
+          mismatches.push([x, y]);
+          continue;
+        }
+        if (coverage >= 0.20) glyphs.add(y * foreground.width + x);
         samples++;
         const contrast = ratio(solid, behind);
         if (!worst || contrast < worst.ratio) worst = { ratio: contrast, foreground: solid, background: behind, x, y };
       }
     }
   }
-  return { samples, changedBackground, unstable: changedBackground > Math.max(12, (samples + untouched) * 0.035), ...worst };
+  // Browsers may blend some glyph fringes in a different colour space. Pixels
+  // adjacent to a confirmed glyph are poor evidence of background motion.
+  const adjacentToGlyph = ([x, y]) => {
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        if (x + dx >= 0 && x + dx < foreground.width && glyphs.has((y + dy) * foreground.width + x + dx)) return true;
+      }
+    }
+    return false;
+  };
+  const changedBackground = mismatches.filter(point => !adjacentToGlyph(point)).length;
+  return { samples, changedBackground, unstable: changedBackground > Math.max(8, area * 0.02), ...worst };
 }
 
 function measureBorder(image, box, color, widths) {
