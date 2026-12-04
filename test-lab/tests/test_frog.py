@@ -2,6 +2,7 @@
 
 Fixtures copy the shape of real Screaming Frog 25.1 output with made-up URLs.
 """
+import http.client
 import importlib.util
 import json
 import os
@@ -65,6 +66,37 @@ def fake_run(responses):
 
     run.calls = calls
     return run
+
+
+class OriginProxyTest(unittest.TestCase):
+    def test_forwards_only_to_the_pinned_endpoint(self):
+        import local_proxy
+
+        origin_requests = []
+        upstream = frog._server(origin_requests, "<h1>Local</h1>")
+        origin = f"http://127.0.0.1:{upstream.server_port}"
+        try:
+            with local_proxy.only_origin(origin) as (port, proxy_requests):
+                proxy = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                try:
+                    proxy.request("GET", origin + "/")
+                    response = proxy.getresponse()
+                    self.assertEqual((response.status, response.read()), (200, b"<h1>Local</h1>"))
+                    proxy.request("GET", "http://production.invalid/")
+                    response = proxy.getresponse()
+                    self.assertEqual(response.status, 403)
+                    response.read()
+                    proxy.request("CONNECT", f"127.0.0.1:{upstream.server_port + 1}")
+                    response = proxy.getresponse()
+                    self.assertEqual(response.status, 403)
+                    response.read()
+                finally:
+                    proxy.close()
+            self.assertEqual(origin_requests, ["GET /"])
+            self.assertEqual(proxy_requests, {origin + "/"})
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
 
 
 class DdevGuardTest(unittest.TestCase):
@@ -138,6 +170,14 @@ class FrogParsingTest(unittest.TestCase):
         self.assertEqual(frog.check_required(cfg, {"mCrawlSitemaps": "true"}), [])
         problems = frog.check_required(cfg, {"mCrawlerMode": "RENDER", "mInspectAccessibility": "true"})
         self.assertEqual(len(problems), 2)
+
+    def test_optional_render_retry_requires_matching_timeout_and_retry(self):
+        timeout = "Failed to render https://example.invalid/page, java.util.concurrent.TimeoutException"
+        failure = "Failed to render https://example.invalid/page, renderer unavailable"
+        retry = "Retrying 'https://example.invalid/page' after backpressure, attempt 0"
+        log = "\n".join((timeout, retry, timeout, failure))
+        self.assertEqual(frog.rendering_errors(log), ([timeout, timeout, failure], []))
+        self.assertEqual(frog.rendering_errors(log, verify_after_retry=True), ([timeout, failure], ["https://example.invalid/page"]))
 
     def test_external_links_on_is_always_refused(self):
         cfg = frog.effective_config(LOG.replace("mCrawlExternalLinks=false", "mCrawlExternalLinks=true"))

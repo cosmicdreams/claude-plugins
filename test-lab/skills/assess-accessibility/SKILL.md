@@ -13,9 +13,9 @@ Produces a per-criterion verdict for all 50 WCAG 2.1 Level A and AA success crit
 
 ## Rules
 
-- **Local DDEV sites only.** The target comes from `ddev describe -j` in the project root. There is no URL argument. The shared guard (`test-lab/scripts/ddev_guard.py`) refuses any host that isn't the project's DDEV host, and starts a stopped project.
-- **Crawling stays on the site.** External links are never crawled. Rendering may fetch the page's own off-site stylesheets and fonts so axe sees real styles. This was approved on 2026-11-24: "within reason, whatever we need to get the best analysis".
-- **A missing export is an error, never zero issues.** So are blank accessibility counts (axe didn't run), a crawl that didn't finish, and any `Failed to render` line.
+- **Local DDEV sites only.** The target comes from `ddev describe -j` in the running project root. Discovery checks the origin and validates redirect destinations. Screaming Frog uses an isolated profile and a proxy that connects only to the local DDEV origin. The render self-test verifies that JavaScript uses the proxy before starting the crawl.
+- **Discovery runs by default.** It uses the home page, same-origin links, sitemap URLs rewritten to the DDEV origin, and published public pages and routes from Drupal when available. It skips administrative and account paths, keeps up to 48 query states per path, and keeps only `page=1` for pager parameters. It records discovered documents separately and submits only public HTML pages to Screaming Frog. Embedded documents and other rendered resources do not count as pages.
+- **Incomplete evidence fails the run.** Required exports must exist, the crawl must finish, every HTML page must have an axe count, and every rendered page must reference at least one stylesheet Screaming Frog fetched successfully. Zero stylesheet fetches or missing inventory columns also fail the run. A render timeout counts as recovered only when Screaming Frog logs an automatic retry and the final exports prove axe and stylesheet coverage for that page.
 - **Never mark a criterion compliant because automation found nothing.** See Scoring.
 
 ## Setup (once per machine)
@@ -29,9 +29,9 @@ Produces a per-criterion verdict for all 50 WCAG 2.1 Level A and AA success crit
    npx playwright install chromium firefox webkit
    ```
 
-3. Python 3.11 or later and DDEV. Nothing runs inside DDEV; the site only has to be up.
+3. Python 3.11 or later and a running DDEV project. For Drupal, the inventory runs as an anonymous Drupal account via `ddev drush php:script -`. The script is sent on standard input.
 
-The crawl config is `config/accessibility-local.json`, a partial Screaming Frog config in the schema its MCP server documents (`sf_get_config_sub_schema`). It turns on JavaScript rendering at 1280×800, accessibility (axe-core), and the custom extractions behind not-applicable decisions. External crawling is off, and `/user/logout`, `/admin/` and query strings are excluded. Change it there, never in the app.
+The crawl config is `config/accessibility-local.json`. It enables JavaScript rendering at 1280 × 800, axe-core and rendered XPath extractions. Discovery supplies the list, and Screaming Frog skips its own sitemap discovery. Query strings stay enabled for page states and cache-busted stylesheets and scripts. The config excludes administrative paths, account paths and Drupal media embed endpoints.
 
 ## Run
 
@@ -39,7 +39,7 @@ The crawl config is `config/accessibility-local.json`, a partial Screaming Frog 
 python3 test-lab/skills/assess-accessibility/scripts/run_assessment.py \
   --project ~/Sites/<PROJECT>/worktrees/<worktree> \
   [--site www.example.org] [--findings findings.json] [--manual manual.json] \
-  [--compare-to <earlier run folder>] [--max-templates 25]
+  [--compare-to <earlier run folder>] [--max-templates 25] [--out <run folder>]
 ```
 
 The run folder defaults to `<project>/analysis-reports/accessibility-<date-time>/` and contains:
@@ -50,16 +50,20 @@ The run folder defaults to `<project>/analysis-reports/accessibility-<date-time>
 | `report.json` | Everything the report says, for comparison and other tools |
 | `manual-worksheet.md` | Criteria a person must decide, with steps, automated leads and one page per template |
 | `frog/` | Screaming Frog exports and log; `frog-result.json` holds the wrapper result |
-| `pages.json` | Templates and the representative page checked for each |
+| `discovery/` | `crawl-list.txt`, `discovery.json` with page sources and exclusions, and `documents.json` with local non-HTML URLs |
+| `pages.json` | Sampled templates and reasons for choosing their representative pages |
+| `inventory.json` | Per-page rendered counts for media, autoplay, motion tags, refresh, search, forms, input types, autocomplete, personal-data inputs, language attributes, access keys, PDF links and navigation landmarks |
+| `issues.json` | Axe violations and incomplete leads grouped separately by rule and normalized target, with raw and distinct counts, criteria, affected pages and templates, and a third-party indicator |
+| `run-meta.json` | Counts of fetched stylesheets and scripts, rendered pages with a fetched stylesheet, axe coverage and inventory coverage |
 | `checks/`, `checks-selftest/` | Playwright results; the self-test must fail every detector first |
 | `comparison.md` | With `--compare-to`: status changes, pages affected and coverage, before and after |
 
-`--skip-crawl <frog export folder>` reuses an earlier crawl.
+`--crawl-list <file>` bypasses discovery and accepts only URLs on the primary DDEV origin. Use `--search-sample <term>` to override the discovery keyword (`parking` by default), or `--no-drupal-inventory` for sitemap and link discovery alone. `--skip-crawl <frog export folder>` reuses exports that contain the required stylesheet and inventory evidence.
 
 ## What decides each criterion
 
-- **Screaming Frog, every page:** axe-core violations of rules tagged with a WCAG 2.0/2.1 A or AA criterion. The rule-to-criterion map is `scripts/criteria.py`, because the export's Guidelines column names only a level, never criterion numbers. Best-practice rules and axe "incomplete" results become leads, never failures. WCAG 2.2-only and AAA rules are out of scope. The custom-extraction inventory counts video, audio, media iframes, autoplay, forms, inputs and personal-data inputs on every page.
-- **Playwright, one page per template, Chromium, Firefox and WebKit:**
+- **Screaming Frog, every page:** axe-core violations of rules tagged with a WCAG 2.0/2.1 A or AA criterion. The rule-to-criterion map is `scripts/criteria.py`, because the export's Guidelines column names only a level, never criterion numbers. Best-practice rules and axe "incomplete" results become leads, never failures. WCAG 2.2-only and AAA rules are out of scope. The bulk violation and incomplete exports supply the evidence. Grouping removes target IDs and numeric variations. A grouped sample retains the original target or HTML snippet. Third-party detection uses widget markers and external frame sources when present.
+- **Playwright, representative pages in Chromium, Firefox and WebKit:** Templates of 50 pages or fewer use one typical page. Larger templates add the remaining page with the highest rendered word count. Error paths, error titles and access-denied headings are ineligible.
   - keyboard: Tab traversal, traps versus focus loops, skip link, focus visibility by pixel difference;
   - layout: 200% text, 320 px reflow, WCAG text spacing;
   - interaction: hover/focus content, orientation, single-key shortcuts, context changes on focus and input;
@@ -98,6 +102,7 @@ Run once on the unfixed site and once on the fixed one, passing the first run fo
 
 ## Known limits
 
-- Off-site CSS and fonts that fail to load locally can shift contrast results slightly from production.
+- External stylesheets, fonts and embeds are blocked. Compare contrast and third-party content with the production design during manual review.
+- Auto-discovery follows server-rendered links. JavaScript-only navigation without a sitemap or Drupal inventory entry may require an explicit crawl list.
 - Templates come from Drupal body classes, falling back to the first path segment. The `--max-templates` largest templates are sampled; the rest are listed as not sampled.
 - Browser checks can misfire on deliberate positive tab order, animated focus styles, cross-origin iframes and background updates. Review each failure before ticketing it, and dismiss false positives in `manual.json`.

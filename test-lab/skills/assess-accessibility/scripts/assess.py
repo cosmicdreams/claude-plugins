@@ -236,7 +236,7 @@ def reduce(frog, pages_doc, checks, findings, manual):
             "pages_crawled": npages,
             "axe_ran_on": len(frog["axe_ran"]),
             "inventory_available": frog["inventory_available"],
-            "templates_sampled": len(reps),
+            "templates_sampled": len({rep["template"] for rep in reps}),
             "pages_covered_by_sampled_templates": pages_doc.get("pages_covered_by_sampled_templates"),
             "templates_not_sampled": pages_doc.get("templates_not_sampled", []),
             "browsers": sorted(browsers_run),
@@ -444,7 +444,7 @@ def render(report, template):
     return "".join(out)
 
 
-def main(argv=None):
+def main(argv=None, *, frog=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--frog", required=True)
     ap.add_argument("--pages", required=True)
@@ -459,10 +459,11 @@ def main(argv=None):
     ap.add_argument("--template", default=str(Path(__file__).resolve().parent.parent / "template" / "accessibility-report.html"))
     a = ap.parse_args(argv)
 
-    try:
-        frog = frog_inputs.load(a.frog)
-    except frog_inputs.ExportError as e:
-        sys.exit(f"assess: {e}")
+    if frog is None:
+        try:
+            frog = frog_inputs.load(a.frog)
+        except frog_inputs.ExportError as e:
+            sys.exit(f"assess: {e}")
     checks_dir = Path(a.checks)
     if not (checks_dir / "checks.json").is_file():
         sys.exit(f"assess: no checks.json in {checks_dir}; run the browser checks first")
