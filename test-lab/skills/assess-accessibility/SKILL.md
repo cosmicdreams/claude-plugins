@@ -10,7 +10,7 @@ description: >
 
 # Assess accessibility (WCAG 2.1 AA)
 
-Produces a verdict for all 50 WCAG 2.1 Level A and AA success criteria on a local DDEV site. Automation decides what it can prove. A judgment step reviews the captured evidence for the rest and proposes verdicts, which stay "proposed" until a person confirms them. Nothing becomes compliant because automation found nothing.
+Produces a verdict for all 50 WCAG 2.1 Level A and AA success criteria on a local DDEV site. Only confirmed evidence fails a criterion. A browser-check failure on its own proposes a fail, and a judgment step reviews the captured evidence for the rest and proposes verdicts; both stay "proposed" until a person confirms them. Nothing becomes compliant because automation found nothing.
 
 ## Rules
 
@@ -75,19 +75,24 @@ The run folder defaults to `<project>/analysis-reports/accessibility-<date-time>
 
 - **Screaming Frog, every page:** axe-core violations of rules tagged with a WCAG 2.0/2.1 A or AA criterion. The rule-to-criterion map is `scripts/criteria.py`, because the export's Guidelines column names only a level, never criterion numbers. Best-practice rules and axe "incomplete" results become leads, never failures. WCAG 2.2-only and AAA rules are out of scope. The bulk violation and incomplete exports supply the evidence. Grouping removes target IDs and numeric variations. A grouped sample retains the original target or HTML snippet. Third-party detection uses widget markers and external frame sources when present.
 - **Playwright, representative pages in Chromium, Firefox and WebKit:** Templates of 50 pages or fewer use one typical page. Larger templates add the remaining page with the highest rendered word count. Error paths, error titles and access-denied headings are ineligible.
-  - keyboard: Tab traversal, traps versus focus loops, skip link, focus visibility by pixel difference;
+  - keyboard: Tab traversal, traps versus focus loops, skip link, focus visibility by pixel difference. WebKit traverses with Alt+Tab, which includes links; a complete WebKit traversal that reached no link on a page with visible links cannot pass. A trap needs both Tab and Shift+Tab to fail to leave the element when retried, so a headless browser stopping once at the top of the document is not a trap. Focus that moves during the fast traversal counts as a change of context only when focusing that element alone moves focus again after the page has settled, and the destination is visible; a delayed script from an earlier stop, or a move to a hidden or off-screen field, is a lead;
   - layout: 200% text, 320 px reflow, WCAG text spacing;
   - interaction: hover/focus content, orientation, single-key shortcuts, context changes on focus and input;
   - semantics: label in name, form labels, name/role/state. No screen reader runs; the accessibility tree stands in for one.
+  - Space on a button that Enter operates is a lead under 4.1.2 (`keyboard-button-space`), never a failure: Enter satisfies 2.1.1.
+  - The self-test also loads a clean page that must raise no trap or change-of-context failure and whose links WebKit must reach.
 - **Pixel contrast:** text below 4.5:1 (3:1 large) in the rendered pixels fails 1.4.3. Border and focus-outline readings below 3:1 are leads for 1.4.11, because only a person can say whether a boundary is needed.
+- **Browser checks** propose a fail for their criterion; a person confirms it with `{"confirms": "<criterion>"}` in `manual.json`, overrides it with a review, or dismisses rows.
 - **Judgment step:** every criterion still undecided gets a packet (see below).
 - **People:** confirm or override proposals and decide the rest, through `manual.json`.
 
 ## Root causes
 
-The developer list groups defects by cause, never by criterion. axe violations group by rule and normalized target across pages; browser-check failures by check and element (role and visible text, without run-specific counters) across templates, states and browsers, with elements a check flags on one template merged into one cause there; text contrast by selector and foreground colour. Best-practice axe rules are one Low entry per rule. Each cause carries a plain consequence, severity, pages and templates affected, an example page, evidence paths, and the matching Jira keys or a New badge.
+The developer list groups defects by cause, never by criterion: one defect is one cause, even when it touches several criteria. axe violations group by rule and normalized target across pages; targets of one rule that name the same element on the same pages merge (a row-state class does not split a cause), and widget-structure rules (`aria-required-children`, `aria-required-parent`, `aria-roles`, `aria-allowed-role`) on exactly the same pages are one cause. Browser-check failures group by check and element (role and visible text, without run-specific counters) across templates, states and browsers, with elements a check flags on one template merged into one cause there; text contrast by selector and foreground colour. Best-practice axe rules are one Low entry per rule. Each cause carries a plain consequence, severity, pages and scripted states affected (counted separately: a page counts from its unscripted assessment), templates, an example page, evidence paths, and the matching Jira keys or a New badge.
 
-Severity uses the Velir scale: axe critical is Critical, serious is High, moderate and minor are Medium, best practice is Low. Browser-check, contrast and review causes have no axe impact; they are High and marked provisional.
+Severity uses the Velir scale: axe critical is Critical, serious is High, moderate and minor are Medium, best practice is Low. Pixel-contrast text below 3:1 is High; from 3:1 up to the threshold it is Medium. Browser-check and review causes are "Unrated until confirmed"; a person's fail, with an optional `severity`, rates them.
+
+The first screen gives the verdict and the assessment state ("Does not conform · assessment incomplete: X confirmed failing, Y proposed failing, Z unassessed"), the counts with proposed fail, pass and not applicable apart, the top five confirmed barriers with pages affected, and the next step.
 
 A recorded finding matches an axe cause when it names the rule and shares a page or template, or names no page. It matches a browser or contrast cause when it shares a criterion and a keyword for the check, and either names the same page and something the cause names, or describes a shared header or footer that the cause shows on at least half the sampled templates.
 
@@ -109,23 +114,25 @@ The agent running this skill decides every packet. Where the host allows, use re
 
 A proposal becomes the status "proposed", never compliant on its own. An `undecided` proposal leaves the criterion to check by hand, with the reviewer's note as a lead. A proposed fail with high confidence, pages and an element is also listed as a root cause labelled "Found by review, awaiting confirmation".
 
-`judge.py prepare` also writes `precision-sample.md`: up to 20 reported causes, the widest from each source and then new ones. Classify each from its evidence in `judgment/precision.json` as `[{"id", "verdict": "true_positive | false_positive | uncertain", "note", "evidence"}]`.
+Criteria whose only evidence is a browser-check failure get no packet: their proposed fail waits for a person, and `judge.py apply` rejects a review proposal for them.
+
+`judge.py prepare` also writes `precision-sample.md`: up to 20 reported causes, stratified by source (axe, contrast, browser check, review) in proportion to the causes each reported, at least one per source, in a fixed pseudo-random order within each. Classify each from its evidence in `judgment/precision.json` as `[{"id", "source", "verdict": "true_positive | false_positive | uncertain", "note", "evidence", "classified_by": "model | <person>"}]`. A cause classified `false_positive` is set aside on the next apply; record lasting decisions in `manual.json` `suppress`.
 
 ## Validation against known issues
 
-With findings marked `"source": "jira"`, the report compares its results with them as an answer key. `jira_findings.py` keeps open, relevant issues only and marks them `"decides": false`, so a ticket is matched and shown but never decides a criterion. `report.json` `validation` and the Method section give: per criterion, known and found, known and missed, and new causes; recall over all open issues and over those that name a criterion; precision on the classified sample; and the new causes of Medium severity or higher with their evidence. A known issue counts as found when a root cause matches it or a proposed fail cites it.
+With findings marked `"source": "jira"`, the report compares its results with them. `jira_findings.py` keeps open, relevant issues only and marks them `"decides": false`, so a ticket is matched and shown but never decides a criterion. The reviewers who propose verdicts can see these issues, so the result is a match count ("matched 18 of 48 open Jira issues"), never the recall of an independent test. `report.json` `validation` and the Method section give: per criterion, known and found, known and missed, and new causes (4.1.1 is met by definition, so a ticket naming it is never a miss against it); matches over all open issues and over those that name a criterion; the precision sample, labelled with who classified it and its makeup by source; and the new rated causes of Medium severity or higher with their evidence. A known issue counts as found when a root cause matches it or a proposed fail cites it.
 
 ## Scoring
 
 | Status | Only when |
 | --- | --- |
-| Not compliant | An axe violation, a browser-check failure not dismissed, text below threshold in pixel contrast, an open recorded finding that decides (not Jira answer-key findings), or a manual fail |
+| Not compliant | Confirmed evidence: an axe violation not set aside as a false positive, text below threshold in pixel contrast, an open recorded finding that decides (not Jira answer-key findings), or a manual fail, including a confirmed proposal |
 | Compliant | 4.1.1 (always met under the 2023 errata); 3.1.1 with lang rules passing on every crawled page; 1.3.4, 1.4.12, 2.1.2 or 2.1.4 with the decisive browser check passing on every sampled page in all three browsers; or a manual pass, including a confirmed proposal |
 | Not applicable | The full-crawl inventory shows the content type on no page (media for 1.2.x and 1.4.2, inputs for 1.3.5, 3.3.1, 3.3.3), or a manual review says so |
-| Proposed | The judgment step proposed fail, pass or not applicable; a person must confirm it |
+| Proposed | A browser-check failure not dismissed ("proposed fail (automated, awaiting confirmation)"), or the judgment step proposed fail, pass or not applicable; a person must confirm it |
 | Needs manual check | Everything else, with its automated leads |
 
-The verdict is "Does not conform" with any failure, "Conformance not established" while anything is proposed or still needs a manual check, and "Conforms" only at 50 of 50. The report shows counts, never a percentage grade. 2.4.2 never passes automatically, because only a person can judge whether a title describes its page.
+The verdict is "Does not conform" with any confirmed failure, "Conformance not established" while anything is proposed or still needs a manual check, and "Conforms" only at 50 of 50. Proposed verdicts are counted apart as proposed fail, proposed pass and proposed not applicable. The report shows counts, never a percentage grade. 2.4.2 never passes automatically, because only a person can judge whether a title describes its page.
 
 ## Recording people's results
 
@@ -136,10 +143,12 @@ The verdict is "Does not conform" with any failure, "Conformance not established
               "scope": "all templates", "note": "titles name the page and site"},
              {"confirms": "1.4.13", "reviewer": "Name", "date": "2026-11-24", "note": "reproduced in Safari"}],
  "dismissals": [{"criterion": "2.4.7", "check": "focus-pixel-difference", "page": "/path",
-                 "browser": "firefox", "reason": "cross-origin iframe", "reviewer": "Name", "date": "2026-11-24"}]}
+                 "browser": "firefox", "reason": "cross-origin iframe", "reviewer": "Name", "date": "2026-11-24"}],
+ "suppress": [{"id": "axe-aria-roles-3c6e73a9", "reason": "static pagination ellipsis, no control to operate",
+               "reviewer": "Name", "date": "2026-11-24"}]}
 ```
 
-`{"confirms": "<criterion>"}` adopts that criterion's proposed verdict. A review with its own `verdict` overrides the proposal. An automated failure beats a manual pass; the run prints the conflict. A dismissal turns a browser-check failure into a lead. Write a reason a client could read.
+`{"confirms": "<criterion>"}` adopts that criterion's proposed verdict, including an automated proposed fail; add `"severity"` to rate the causes it confirms. A review with its own `verdict` overrides the proposal. A confirmed failure beats a manual pass; the run prints the conflict. A dismissal turns a browser-check failure into a lead. `suppress` sets aside a root cause by id, with a reason; it decides nothing and is listed in `report.json` `suppressed_causes`. Seed it from the precision sample's false positives. Write a reason a client could read.
 
 `findings.json` holds recorded findings such as tickets or an earlier audit: `[{"key": "PROJ-123", "summary": "...", "criteria": ["2.4.3"], "severity": "High", "status": "Open", "url": "https://...", "pages": ["/path"], "axe_rules": ["link-name"], "decides": true}]`. Closed, done, resolved, fixed and archived findings are ignored. `"decides": false` keeps a finding out of the verdict; `jira_findings.py` sets it, with `"source": "jira"`, so the run can be validated against the tickets.
 

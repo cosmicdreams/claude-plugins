@@ -65,6 +65,33 @@ export const fixture = `<!doctype html>
   });
 </script></html>`;
 
+// Positive control for the keyboard detectors: nothing here is a keyboard trap or a change of
+// context. A button pulls focus into an off-screen field after a delay, as an expanding search
+// field does, so a fast traversal sees focus move while it is several stops further on. Another
+// button swallows the first Tab only, as headless Firefox does at the top of the document; one
+// unchanged stop is not a trap when Tab and Shift+Tab then leave it.
+export const cleanFixture = `<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Accessibility positive control</title>
+<main>
+  <h1>Positive control</h1>
+  <a id="top-link" href="#one">First link</a>
+  <button id="deferred">Delayed focus</button>
+  <input id="deferred-target" aria-label="Off-screen field" style="position:absolute;left:-9999px">
+  <a href="#two">Second link</a>
+  <button type="button">Plain button</button>
+  <button type="button" id="once">Holds focus once</button>
+  <a href="#three">Third link</a>
+  <p id="one">One</p><p id="two">Two</p><p id="three">Three</p>
+</main>
+<script>
+  document.getElementById('once').addEventListener('keydown', event => {
+    if (event.key === 'Tab') event.preventDefault();
+  }, { once: true });
+  document.getElementById('deferred').addEventListener('focus', () => {
+    setTimeout(() => document.getElementById('deferred-target').focus(), 250);
+  });
+</script></html>`;
+
 // Chromium exposes a renderer crash command without requiring a network request.
 export async function crashFixture(context, page) {
   const devtools = await context.newCDPSession(page);

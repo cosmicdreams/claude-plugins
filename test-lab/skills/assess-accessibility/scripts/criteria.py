@@ -198,10 +198,25 @@ STEPS = {
 assert set(STEPS) | set(STANDARD_PASS) == set(IDS), sorted(set(IDS) - set(STEPS) - set(STANDARD_PASS))
 
 # Velir severity: axe critical -> Critical, serious -> High, moderate and minor -> Medium,
-# best practice -> Low. Browser-check and pixel-contrast failures have no axe impact; they
-# are rated High and marked provisional until a person confirms them.
+# best practice -> Low. Pixel-contrast text follows its margin below the threshold.
 AXE_SEVERITY = {"critical": "Critical", "serious": "High", "moderate": "Medium", "minor": "Medium"}
-SEVERITY_ORDER = ["Critical", "High", "Medium", "Low"]
+# Browser-check and review findings carry no rating until a person confirms them.
+UNRATED = "Unrated"
+SEVERITY_ORDER = ["Critical", "High", "Medium", "Low", UNRATED]
+
+
+def contrast_severity(ratio):
+    """Pixel-contrast text: below 3:1 is High; from 3:1 up to the threshold is Medium."""
+    return "High" if ratio is not None and ratio < 3 else "Medium"
+
+
+# Checks whose result is only ever a lead. Missing Space on a control Enter operates satisfies
+# 2.1.1 and is at most a role-expectation note under 4.1.2.
+LEAD_CHECKS = {"keyboard-button-space"}
+
+# axe rules that describe one widget's role structure. On exactly the same pages they are one
+# defect (for example a tab list built from list markup), so they are one root cause.
+WIDGET_STRUCTURE_RULES = {"aria-required-children", "aria-required-parent", "aria-roles", "aria-allowed-role"}
 
 # Plain-language consequences for the developer list, by axe rule and browser check.
 CONSEQUENCE_AXE = {

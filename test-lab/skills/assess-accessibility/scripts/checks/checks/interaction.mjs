@@ -51,13 +51,17 @@ async function menus({ page, check, reset, selfTest, popupSample }) {
         changed: JSON.stringify(before) !== JSON.stringify(after) || count !== visibleAfter };
     };
     if (isButton) {
-      await check('2.1.1', 'keyboard-button-space', async () => {
+      // A lead, never a failure. Enter operating the control satisfies 2.1.1; a button role that
+      // ignores Space is at most a role-expectation note under 4.1.2.
+      await check('4.1.2', 'keyboard-button-space', async () => {
         const space = await activate('Space');
         if (space.changed) return [true, { element, space }];
         await reset();
         const enter = await activate('Enter');
-        return [space.focused && enter.changed ? false : null, { element, space, enter,
-          reason: 'Space and Enter should activate a button that demonstrably responds to Enter' }];
+        return [null, { element, space, enter, spaceOnly: Boolean(space.focused && enter.changed),
+          reason: space.focused && enter.changed
+            ? 'Enter operates this button but Space does not; review whether its role promises Space'
+            : 'Neither Space nor Enter changed this button' }];
       });
       await reset();
     }

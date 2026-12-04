@@ -152,11 +152,11 @@ class Proposals(T.Base):
         self.assertEqual(report["validation"]["found"], 1)
 
     def test_header_check_matches_global_ticket_and_unrelated_ticket_stays_unmatched(self):
-        rows = [check("2.1.1", "keyboard-button-space", p, b, {"element": "Our Properties"},
+        rows = [check("2.1.1", "keyboard-widget-activation", p, b, {"element": "Our Properties"},
                       template=t) for p, t in (("/", "front"), ("/news/a", "node:article"), ("/about", "node:page"))
                 for b in ("chromium", "firefox", "webkit")]
         f = jira_findings.convert([
-            jira("MWS-503", ["2.1.1"], ["/elsewhere"], "[Global Header] Nav dropdown toggles ignore Space"),
+            jira("MWS-503", ["2.1.1"], ["/elsewhere"], "[Global Header] Nav dropdown toggles ignore Enter"),
             jira("MWS-600", ["2.1.1"], ["/about"], "[Map] Hotspots ignore arrow keys")])
         report, _ = self.reduce(checks=rows, findings=f)
         cause = [c for c in report["root_causes"] if c["source"] == "browser"][0]
@@ -191,6 +191,144 @@ class Proposals(T.Base):
         self.assertNotIn("one page from each", page)
 
 
+class CouncilFixes(Proposals):
+    """Round-1 council blockers: only confirmed evidence fails, false positives are set aside,
+    severity follows the evidence, and validation states its limits."""
+
+    def axe_report(self, violations, **kw):
+        T.make_export(T.TMP.name, violations)
+        frog = T.frog_inputs.load(T.TMP.name)
+        report = assess.reduce(frog, T.pages_doc(), kw.pop("checks", []), kw.pop("findings", []),
+                               kw.pop("manual", {}), **kw)
+        return report, {r["id"]: r for r in report["criteria"]}
+
+    def test_space_only_button_is_a_lead_never_a_failure(self):
+        rows = [check("4.1.2", "keyboard-button-space", "/", b, {"element": "Contact", "spaceOnly": True},
+                      result="inconclusive") for b in ("chromium", "webkit")]
+        rows += [check("2.1.1", "keyboard-button-space", "/about", "firefox", {"element": "Old row"})]
+        report, out = self.reduce(checks=rows)
+        self.assertFalse([c for c in report["root_causes"] if c["rule"] == "keyboard-button-space"])
+        self.assertEqual(out["2.1.1"]["status"], "needs_manual_check")
+        self.assertIn("respond to Enter but not Space", out["4.1.2"]["evidence"])
+
+    def test_one_trap_is_one_cause_under_one_criterion(self):
+        rows = [check("2.1.2", "tab-traversal-exit", "/", "firefox", {"direction": "backward", "trap": {"tag": "INPUT"}})]
+        report, out = self.reduce(checks=rows)
+        causes = [c for c in report["root_causes"] if c["source"] == "browser"]
+        self.assertEqual([c["criteria"] for c in causes], [["2.1.2"]])
+        self.assertEqual(out["2.1.1"]["status"], "needs_manual_check")
+
+    def test_false_positives_are_suppressed_from_causes_and_criteria(self):
+        v = [T.violation("aria-roles", "/about", guidelines="WCAG 2.0 A 4.1.2", impact="Critical")]
+        report, out = self.axe_report(v)
+        cid = next(c["id"] for c in report["root_causes"] if c["rule"] == "aria-roles")
+        self.assertEqual(out["4.1.2"]["status"], "not_compliant")
+        manual = {"suppress": [{"id": cid, "reason": "Pagination ellipsis is not a widget", "reviewer": "R"}]}
+        report, out = self.axe_report(v, manual=manual)
+        self.assertNotIn(cid, [c["id"] for c in report["root_causes"]])
+        self.assertEqual(report["suppressed_causes"][0]["reason"], "Pagination ellipsis is not a widget")
+        self.assertEqual(out["4.1.2"]["status"], "needs_manual_check")
+        precision = [{"id": cid, "verdict": "false_positive", "note": "ellipsis", "classified_by": "model"}]
+        report, out = self.axe_report(v, precision=precision)
+        self.assertEqual(out["4.1.2"]["status"], "needs_manual_check")
+        report, _ = self.axe_report(v, manual={"suppress": [{"id": "axe-gone-1", "reason": "x"}]})
+        self.assertEqual(report["suppress_unmatched"], ["axe-gone-1"])
+
+    def test_severity_follows_axe_impact_contrast_margin_and_confirmation(self):
+        report, _ = self.axe_report([T.violation("color-contrast", "/", impact="Serious"),
+                                     T.violation("image-alt", "/about", impact="Critical"),
+                                     T.violation("list", "/news/a", impact="Moderate")])
+        sev = {c["rule"]: c["severity"] for c in report["root_causes"]}
+        self.assertEqual((sev["color-contrast"], sev["image-alt"], sev["list"]), ("High", "Critical", "Medium"))
+        doc = self.contrast()
+        doc["groups"][0]["samples"][0]["ratio"] = 2.4
+        doc["groups"].append({**doc["groups"][0], "selector": "h5", "samples": [{**doc["groups"][0]["samples"][0], "ratio": 4.1}]})
+        props = [{"criterion": "1.4.13", "proposed": "fail", "confidence": "high", "rationale": "Menu stays.",
+                  "pages": ["/"], "element": "Menu", "confirm_steps": ["x"], "severity": "High"}]
+        rows = [check("2.4.7", "focus-pixel-difference", "/", "chromium", {"tag": "A", "text": "Home"})]
+        report, out = self.reduce(contrast=doc, proposals=props, checks=rows)
+        sev = [(c["source"], c["severity"]) for c in report["root_causes"]]
+        self.assertEqual(sorted(v for src, v in sev if src == "contrast"), ["High", "Medium"])
+        self.assertEqual({v for src, v in sev if src in ("browser", "review")}, {"Unrated"})
+        self.assertEqual(out["1.4.3"]["severity"], "High")
+
+    def test_same_element_targets_and_widget_rules_are_one_cause(self):
+        v = [T.violation("color-contrast", "/about"), T.violation("color-contrast", "/about"),
+             T.violation("aria-required-children", "/"), T.violation("aria-required-children", "/about"),
+             T.violation("aria-required-parent", "/"), T.violation("aria-required-parent", "/about")]
+        v[0]["Location"] = ".flight-status-delayed > .col-scheduled > .scheduled-time"
+        v[1]["Location"] = ".flight-status-early > .col-scheduled > .scheduled-time"
+        report, _ = self.axe_report(v)
+        rules = sorted(tuple(c.get("rules") or [c["rule"]]) for c in report["root_causes"] if c["source"] == "axe")
+        self.assertEqual(rules, [("aria-required-children", "aria-required-parent"), ("color-contrast",)])
+
+    def test_pages_and_states_are_counted_separately(self):
+        rows = [check("2.4.7", "focus-pixel-difference", p, "chromium", {"tag": "A", "text": "Home"}, template="t", state=st)
+                for p, st in (("/", None), ("/", "menu open"), ("/shops", "filter applied"))]
+        rows += [check("2.4.7", "focus-pixel-difference", "/news/a", "chromium", {"tag": "A", "text": "Home"}, template="u")]
+        g = issues.group_checks(rows)[0]
+        self.assertEqual((g["pages_affected"], g["states_affected"]), (2, 2))
+
+    def test_validation_is_a_match_count_and_skips_parsing(self):
+        f = jira_findings.convert([jira("MWS-505", ["1.3.1", "4.1.1"], ["/about"], "Markup")])
+        precision = [{"id": "x", "verdict": "true_positive", "classified_by": "model", "source": "axe"}]
+        report, _ = self.reduce(findings=f, precision=precision)
+        v = report["validation"]
+        self.assertNotIn("recall", v)
+        self.assertFalse(v["independent"])
+        self.assertNotIn("4.1.1", v["per_criterion"])
+        self.assertIn("1.3.1", v["per_criterion"])
+        self.assertEqual(v["precision_sample"]["classified_by"], ["model"])
+        report.update(site="x", run_date="2026-12-04", baseline="local DDEV demo", meta={})
+        page = assess.render(report, (Path(assess.__file__).parent.parent / "template" / "accessibility-report.html").read_text())
+        self.assertIn("matched 0 of 1 open Jira", page)
+        self.assertIn("not the recall of an independent test", page)
+        self.assertIn("A model classified a sample of 1", page)
+        self.assertIn("not confirmed by a person", page)
+        self.assertNotIn("recall)", page)
+
+    def test_first_screen_states_the_assessment_and_top_barriers(self):
+        rows = [check("2.4.7", "focus-pixel-difference", "/", "chromium", {"tag": "A", "text": "Home"})]
+        props = [{"criterion": "2.4.2", "proposed": "pass", "confidence": "high", "rationale": "Titles name pages.",
+                  "confirm_steps": ["Read titles"]}]
+        report, _ = self.reduce(contrast=self.contrast(), checks=rows, proposals=props)
+        report.update(site="x", run_date="2026-12-04", baseline="local DDEV demo", meta={})
+        report["coverage"]["timeouts"] = [{"browser": "chromium", "count": 2, "items": [],
+                                           "completed_in": ["firefox", "webkit"]}]
+        report["coverage"]["crashes"] = 0
+        page = assess.render(report, (Path(assess.__file__).parent.parent / "template" / "accessibility-report.html").read_text())
+        self.assertIn("Assessment incomplete: 1 confirmed failing, 1 proposed failing, 36 unassessed", page)
+        self.assertIn("<strong>1</strong> proposed pass", page)
+        self.assertNotIn(" of 50 met", page)
+        self.assertIn("Top confirmed barriers", page)
+        self.assertLess(page.index("Top confirmed barriers"), page.index("All 50 criteria at a glance"))
+        self.assertIn("Next: a person confirms or overrides", page)
+        self.assertIn("proposed fail", page)
+        self.assertIn("met by definition under the 2023 errata", page)
+        self.assertIn("Unrated until", page)
+        self.assertIn("0 browser crashes; 2 Chromium timeouts (the same pages completed in Firefox and WebKit)", page)
+
+    def test_timeouts_are_counted_with_the_browsers_that_completed_them(self):
+        T.make_export(T.TMP.name)
+        frog = T.frog_inputs.load(T.TMP.name)
+        meta = {"coverage": [{"page": "/", "state": None, "browser": "chromium", "evidence": "page.goto: Timeout 12000ms exceeded."},
+                             {"page": "/", "state": None, "browser": "firefox", "evidence": "captured"},
+                             {"page": "/", "state": None, "browser": "webkit", "evidence": "captured"}], "crashes": []}
+        extra = assess.coverage_extras(frog, {}, meta)
+        self.assertEqual(extra["timeouts"], [{"browser": "chromium", "count": 1, "items": [{"page": "/", "state": None}],
+                                              "completed_in": ["firefox", "webkit"]}])
+
+    def test_precision_sample_is_stratified_by_source(self):
+        causes = ([{"id": f"axe-{i}", "source": "axe", "severity": "High"} for i in range(30)]
+                  + [{"id": f"check-{i}", "source": "browser", "severity": "Unrated"} for i in range(60)]
+                  + [{"id": f"contrast-{i}", "source": "contrast", "severity": "Medium"} for i in range(9)]
+                  + [{"id": "review-1.1.1", "source": "review", "severity": "Unrated"}])
+        picked = judge.precision_sample({"root_causes": causes})
+        mix = {s: sum(c["source"] == s for c in picked) for s in judge.SOURCES}
+        self.assertEqual(len(picked), 20)
+        self.assertEqual(mix, {"axe": 6, "contrast": 1, "browser": 12, "review": 1})
+
+
 class JudgeSteps(T.Base):
     def setUp(self):
         super().setUp()
@@ -214,6 +352,19 @@ class JudgeSteps(T.Base):
                 "--site", "demo", "--run-date", "2026-12-04", "--findings", str(findings)]
         (self.run_dir / "assess-args.json").write_text(json.dumps(args))
         assess.main(args)
+
+    def test_automated_proposals_get_no_packet_and_reject_review_proposals(self):
+        checks = self.run_dir / "checks" / "checks.json"
+        checks.write_text(json.dumps(T.check_rows("1.3.4") + [check("2.4.7", "focus-pixel-difference", "/", "chromium",
+                                                                     {"tag": "A", "text": "Home"})]))
+        assess.main(json.loads((self.run_dir / "assess-args.json").read_text()))
+        todo = judge.prepare(self.run_dir)
+        self.assertNotIn("2.4.7", [r["id"] for r in todo])
+        self.assertFalse((self.run_dir / "judgment" / "2.4.7.md").exists())
+        (self.run_dir / "judgment" / "proposals.json").write_text(json.dumps([
+            {"criterion": "2.4.7", "proposed": "pass", "confidence": "high", "rationale": "x", "confirm_steps": ["x"]}]))
+        with self.assertRaises(SystemExit):
+            judge.apply(self.run_dir)
 
     def test_prepare_writes_a_packet_per_undecided_criterion(self):
         todo = judge.prepare(self.run_dir)

@@ -5,15 +5,66 @@ export const criteria = ['2.1.1', '2.1.2', '2.4.3', '2.4.7', '2.4.1', '3.2.1'];
 const focus = page => page.evaluate(() => {
   const element = document.activeElement;
   const rect = element.getBoundingClientRect();
+  const style = getComputedStyle(element);
   return {
     tag: element.tagName,
     id: element.getAttribute('data-assess-focus'),
     text: element.textContent.trim().slice(0, 70),
     hidden: rect.width <= 1 || rect.height <= 1 ||
-      getComputedStyle(element).opacity === '0' || Boolean(element.closest('[aria-hidden="true"]')),
+      style.opacity === '0' || Boolean(element.closest('[aria-hidden="true"]')),
     positive: element.tabIndex > 0,
+    // Outside the document or clipped away: a field a person cannot see even after scrolling.
+    offscreen: rect.right + scrollX <= 0 || rect.bottom + scrollY <= 0 || style.visibility === 'hidden' ||
+      /rect\(0(px)?,? *0(px)?,? *0(px)?,? *0(px)?\)|inset\(50%\)/.test(`${style.clip} ${style.clipPath}`),
   };
 });
+
+// Scripts that run after a delay (an expanding search field, a carousel) can move focus while a
+// fast automated traversal is already several stops further on. Before blaming an element, wait for
+// the page to settle, focus that element alone and watch it as long as a person would.
+const SETTLE = 700;
+async function retest(page, target, windows) {
+  await page.waitForTimeout(SETTLE);
+  const element = page.locator(`[data-assess-focus="${target.id}"]`);
+  if (!await element.count()) return { reproduced: false, reason: 'Element no longer present' };
+  const url = page.url();
+  const open = windows();
+  await element.evaluate(node => node.focus());
+  await page.waitForTimeout(SETTLE);
+  const after = await focus(page);
+  const navigated = url !== page.url() || open !== windows();
+  return { reproduced: navigated || after.id !== target.id, navigated, after };
+}
+
+// Focus that moved without a page or window change. Only a move that repeats when the element is
+// focused alone, and lands somewhere a person can see, counts as a change of context.
+async function contextVerdict(page, target, windows, base) {
+  const again = await retest(page, target, windows);
+  if (again.navigated) return [false, { ...base, retest: again }];
+  if (!again.reproduced) {
+    return [null, { ...base, retest: again, reason: 'Focus moved only during rapid traversal; focusing this element alone did not move it' }];
+  }
+  if (again.after.hidden || again.after.offscreen) {
+    return [null, { ...base, retest: again, reason: 'Focus moved to a hidden or off-screen field; a focus-order lead (2.4.3), not a change of context' }];
+  }
+  return [false, { ...base, retest: again }];
+}
+
+// A keyboard trap holds focus against both Tab and Shift+Tab. One unchanged stop is not enough:
+// headless browsers can stop at the top of the document, and delayed scripts can pull focus back.
+async function trapped(page, target, tab) {
+  await page.waitForTimeout(SETTLE);
+  const element = page.locator(`[data-assess-focus="${target.id}"]`);
+  if (!await element.count()) return { trapped: false, reason: 'Element no longer present' };
+  const left = {};
+  for (const [name, key] of [['forward', tab], ['backward', `Shift+${tab}`]]) {
+    await element.evaluate(node => node.focus());
+    await page.keyboard.press(key);
+    await page.waitForTimeout(150);
+    left[name] = (await focus(page)).id !== target.id;
+  }
+  return { trapped: !left.forward && !left.backward, left };
+}
 
 async function pixels(page, element, focusSample) {
   await element.scrollIntoViewIfNeeded();
@@ -90,13 +141,16 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
     return [await page.evaluate(id => document.activeElement.id === id, target), { target }];
   });
 
+  let firstForward;
   for (const direction of ['forward', 'backward']) {
     await reset();
     await mark();
     const seen = new Set();
     let complete = false;
     let trap;
+    let stuck;
     let loop;
+    let links = 0;
     const key = direction === 'forward' ? tab : `Shift+${tab}`;
     for (let step = 0; step < 100; step++) {
       const before = await focus(page);
@@ -105,10 +159,17 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
       await page.keyboard.press(key);
       const expected = await focus(page);
       await page.waitForTimeout(40);
-      const active = await focus(page);
-      const changed = url !== page.url() || openWindows !== windows() || expected.id !== active.id;
-      if (expected.id !== null || changed) {
-        await check('3.2.1', 'tab-focus-preserves-context', async () => [!changed, { direction, expected, active }]);
+      let active = await focus(page);
+      const navigated = url !== page.url() || openWindows !== windows();
+      if (expected.id !== null || navigated || expected.id !== active.id) {
+        await check('3.2.1', 'tab-focus-preserves-context', async () => {
+          if (navigated) return [false, { direction, expected, active }];
+          if (expected.id === active.id) return [true, { direction, expected, active }];
+          if (expected.id === null) return [null, { direction, expected, active, reason: 'The element Tab reached cannot be identified' }];
+          return contextVerdict(page, expected, windows, { direction, expected, active });
+        });
+        // Continue from wherever focus is now: the retest refocuses the element it checked.
+        if (!navigated && expected.id !== active.id) active = await focus(page);
       }
       if (url !== page.url()) break;
       if (['BODY', 'HTML'].includes(active.tag)) {
@@ -116,7 +177,14 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
         break;
       }
       if (before.id === active.id && active.id !== null) {
-        trap = active;
+        const held = await trapped(page, active, tab);
+        if (held.trapped) trap = active;
+        else {
+          stuck = { ...active, ...held };
+          // Headless Firefox and WebKit can stop at the first element when Shift+Tab reaches the
+          // top of the document. Focus leaves it with Tab, so backward traversal is complete.
+          if (direction === 'backward' && active.id === firstForward && held.left.forward) complete = true;
+        }
         break;
       }
       if (seen.has(active.id)) {
@@ -127,6 +195,8 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
         break;
       }
       seen.add(active.id);
+      if (direction === 'forward' && firstForward === undefined) firstForward = active.id;
+      if (active.tag === 'A') links++;
       await check('2.4.3', 'tab-stop-order', async () => [
         active.hidden ? false : active.positive ? null : true,
         { direction, ...active, ...(active.positive && { reason: 'Review positive tab order in context' }) },
@@ -146,18 +216,27 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
           await element.focus();
           await page.waitForTimeout(40);
           const after = await focus(page);
-          return [after.id === active.id && previousUrl === page.url() &&
-            previousWindows === windows(), { element: active, after }];
+          if (previousUrl !== page.url() || previousWindows !== windows()) return [false, { element: active, after }];
+          if (after.id === active.id) return [true, { element: active, after }];
+          return contextVerdict(page, active, windows, { element: active, after });
         });
         await check('2.4.7', 'focus-pixel-difference', async () => [await pixels(page, element, focusSample), active]);
       }
     }
-    // trap: focus did not move at all -> 2.1.2 fail. loop: focus cycled -> 2.4.3 fail, and
-    // 2.1.1/2.1.2 undecided (null) because later content may still be reachable another way.
-    const result = trap ? false : complete ? true : null;
-    await check('2.1.2', 'tab-traversal-exit', async () => [result, { direction, stops: seen.size, trap, loop }]);
-    await check('2.1.1', 'native-tab-traversal', async () => [trap ? false : complete ? true : null,
-      { direction, stops: seen.size, trap, loop }]);
+    // trap: neither Tab nor Shift+Tab leaves the element -> 2.1.2 fail, and only 2.1.2: one
+    // defect is one finding. loop: focus cycled -> a 2.4.3 lead, and 2.1.1/2.1.2 undecided
+    // (null) because later content may still be reachable another way.
+    // WebKit's plain Tab skips links; Alt+Tab includes them. If a complete WebKit traversal
+    // reached no link on a page with visible links, it proves nothing about links, so it cannot
+    // pass. A trap held against both keys stands either way.
+    const missedLinks = browser === 'webkit' && complete && !links && await page.locator('a[href]').evaluateAll(nodes =>
+      nodes.some(node => node.checkVisibility({ visibilityProperty: true, opacityProperty: true })));
+    const linkNote = missedLinks ? { reason: 'WebKit traversal reached no links on a page with visible links' } : {};
+    const passed = complete && !missedLinks;
+    await check('2.1.2', 'tab-traversal-exit', async () => [trap ? false : passed ? true : null,
+      { direction, stops: seen.size, trap, stuck, loop, ...linkNote }]);
+    await check('2.1.1', 'native-tab-traversal', async () => [passed ? true : null,
+      { direction, stops: seen.size, trap, stuck, loop, ...linkNote }]);
     if (loop) await check('2.4.3', 'tab-cycle-before-end', async () => [null,
       { direction, stops: seen.size, loop, reason: 'Native traversal may wrap without focusing the body' }]);
   }

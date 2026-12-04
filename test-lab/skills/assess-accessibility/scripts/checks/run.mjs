@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { localProxy } from './network.mjs';
-import { crashFixture, fixture } from './fixture.mjs';
+import { cleanFixture, crashFixture, fixture } from './fixture.mjs';
 import * as keyboard from './checks/keyboard.mjs';
 import * as interaction from './checks/interaction.mjs';
 import * as layout from './checks/layout.mjs';
@@ -17,6 +17,7 @@ const engines = { chromium, firefox, webkit };
 const families = { semantics, keyboard, interaction, layout };
 const desktop = { width: 1280, height: 800 };
 const fixturePath = '/__a11y_fixture__';
+const cleanPath = '/__a11y_fixture_clean__';
 const args = process.argv.slice(2);
 const { values: options } = parseArgs({ args, options: {
   pages: { type: 'string' },
@@ -47,7 +48,8 @@ function readPages(entries) {
 }
 
 const selfTest = Boolean(options['self-test']);
-const pages = selfTest ? [{ path: fixturePath, template: 'fixture', count: 1, states: [] }] : readPages(manifest.pages);
+const pages = selfTest ? [{ path: fixturePath, template: 'fixture', count: 1, states: [] },
+  { path: cleanPath, template: 'fixture-clean', count: 1, states: [] }] : readPages(manifest.pages);
 if (!pages.length) throw new Error('Expected at least one representative page');
 const extraStates = !selfTest && options.states ? readPages(JSON.parse(await readFile(options.states, 'utf8')).pages) : [];
 const assessments = pages.flatMap((entry, index) => [null, ...entry.states].map((state, stateIndex) => ({
@@ -120,6 +122,9 @@ async function assess(browser, identity, item) {
       if (!selfTest) return route.continue();
       if (url.href === origin.origin + fixturePath && request.resourceType() === 'document') {
         return route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture });
+      }
+      if (url.href === origin.origin + cleanPath && request.resourceType() === 'document') {
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: cleanFixture });
       }
       return route.abort();
     });
@@ -296,11 +301,21 @@ await write('run-meta.json', {
   endedAt: new Date().toISOString(), args,
 });
 if (selfTest) {
-  const negativeChecks = ['keyboard-button-space', 'keyboard-widget-activation', 'double-root-font-size',
+  const negativeChecks = ['keyboard-widget-activation', 'double-root-font-size',
     'narrow-reflow', 'visible-label-in-name', 'printable-key-context', 'tab-stop-order',
     'tab-traversal-exit', 'form-control-label', 'focus-pixel-difference', 'hover-popup-behavior'];
   const missing = requested.flatMap(browser => {
-    const failures = rows.filter(row => row.browser === browser && row.result === 'fail');
+    const failures = rows.filter(row => row.browser === browser && row.result === 'fail' && row.page === fixturePath);
+    // Positive controls on the clean page: a delayed focus move, an off-screen field reached by
+    // Shift+Tab and the top of the document are not traps or changes of context.
+    const clean = rows.filter(row => row.browser === browser && row.page === cleanPath);
+    const falseAlarms = clean.filter(row => row.result === 'fail' && ['tab-focus-preserves-context',
+      'direct-focus-preserves-context', 'tab-traversal-exit', 'native-tab-traversal'].includes(row.check));
+    const linksReached = clean.some(row => row.check === 'tab-stop-order' && JSON.parse(row.evidence).tag === 'A');
+    // Missing Space is a lead under 4.1.2, never a failure.
+    const spaceLead = rows.some(row => row.browser === browser && row.check === 'keyboard-button-space' &&
+      row.result === 'inconclusive' && JSON.parse(row.evidence).spaceOnly) &&
+      !rows.some(row => row.check === 'keyboard-button-space' && row.result === 'fail');
     const missingCriteria = expected.filter(criterion => !failures.some(row => row.criterion === criterion));
     const missingChecks = negativeChecks.filter(check => !failures.some(row => row.check === check));
     const sampleFailures = contrast.filter(row => row.browser === browser && row.result === 'fail');
@@ -314,6 +329,8 @@ if (selfTest) {
       crashes.some(row => row.state === 'Synthetic renderer crash' && row.attempt === 1 && row.result === 'retry') &&
       crashes.some(row => row.state === 'Synthetic renderer crash' && row.attempt === 2 && row.result === 'inconclusive');
     return [...missingCriteria, ...missingChecks, ...missingContrast, ...(normalizedLabel ? [] : ['normalized-label']),
+      ...falseAlarms.map(row => `false-alarm-${row.check}`), ...(linksReached ? [] : ['links-in-tab-order']),
+      ...(spaceLead ? [] : ['space-lead']),
       ...(crashRetry ? [] : ['renderer-crash-retry']), ...(stableText ? [] : ['stable-text-contrast'])]
       .map(item => `${browser}:${item}`);
   });

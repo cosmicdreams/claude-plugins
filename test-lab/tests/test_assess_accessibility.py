@@ -200,11 +200,19 @@ class Reducer(Base):
         self.assertEqual(rows["2.4.7"]["status"], "needs_manual_check")
         self.assertIn("Browser checks passed", rows["2.4.7"]["evidence"])
 
-    def test_browser_check_failure_fails_unless_dismissed(self):
+    def test_browser_check_failure_proposes_a_fail_until_confirmed_or_dismissed(self):
         fail = check_rows("2.4.7", "fail", ("firefox",), ["/about"])
-        _, rows = run(checks=fail)
+        report, rows = run(checks=fail)
+        self.assertEqual(rows["2.4.7"]["status"], "proposed")
+        self.assertEqual(rows["2.4.7"]["proposal"]["source"], "automated")
+        self.assertEqual(rows["2.4.7"]["pages_affected"], 1)
+        self.assertNotIn("severity", rows["2.4.7"])
+        self.assertEqual(report["summary"]["proposed_fail"], 1)
+        self.assertNotEqual(report["score"]["verdict"], "Does not conform")
+        _, rows = run(checks=fail, manual={"reviews": [{"confirms": "2.4.7", "reviewer": "R", "date": "2026-12-04",
+                                                        "severity": "Medium"}]})
         self.assertEqual(rows["2.4.7"]["status"], "not_compliant")
-        self.assertEqual(rows["2.4.7"]["templates_affected"], 1)
+        self.assertEqual(rows["2.4.7"]["severity"], "Medium")
         manual = {"dismissals": [{"criterion": "2.4.7", "page": "/about", "reason": "iframe"}]}
         _, rows = run(checks=fail, manual=manual)
         self.assertEqual(rows["2.4.7"]["status"], "needs_manual_check")

@@ -12,6 +12,7 @@ person confirms it in manual.json with {"confirms": "<criterion>", "reviewer": .
 or records their own verdict.
 """
 import argparse
+import hashlib
 import json
 import sys
 from collections import Counter, defaultdict
@@ -203,19 +204,45 @@ def packet(row, guide, report, findings, captured, check_rows, contrast, frog=No
     return "\n".join(lines)
 
 
+SOURCES = ("axe", "contrast", "browser", "review")
+
+
+def _order(cause):
+    return hashlib.sha1(cause["id"].encode()).hexdigest()
+
+
 def precision_sample(report, size=20):
-    """A fixed sample of reported root causes for a reviewer to classify: the widest few from
-    each source, then new (unticketed) causes, so precision is not measured on known issues only."""
+    """A sample of reported root causes for a reviewer to classify, stratified by source in
+    proportion to how many causes each source reported (at least one from each non-empty source),
+    and within a source in a fixed pseudo-random order, so wide or known causes are not favoured."""
     causes = [c for c in report.get("root_causes", []) if c["severity"] != "Low" and not c.get("third_party")]
-    picked, seen = [], set()
-    for source in ("axe", "browser", "contrast", "review"):
-        for c in [c for c in causes if c["source"] == source][:4]:
-            picked.append(c); seen.add(c["id"])
-    for c in sorted((c for c in causes if c["new"] and c["id"] not in seen), key=lambda c: c["id"]):
-        if len(picked) >= size:
+    strata = {src: sorted((c for c in causes if c["source"] == src), key=_order) for src in SOURCES}
+    strata = {k: v for k, v in strata.items() if v}
+    total = sum(map(len, strata.values()))
+    if not total:
+        return []
+    size = min(size, total)
+    quota = {k: max(1, int(size * len(v) / total)) for k, v in strata.items()}
+    # Largest remainder for what is left; never more than a stratum holds.
+    rest = sorted(strata, key=lambda k: -(size * len(strata[k]) / total - int(size * len(strata[k]) / total)))
+    while sum(quota.values()) < size:
+        grew = False
+        for k in rest:
+            if sum(quota.values()) < size and quota[k] < len(strata[k]):
+                quota[k] += 1; grew = True
+        if not grew:
             break
-        picked.append(c); seen.add(c["id"])
-    return picked[:size]
+    while sum(quota.values()) > size:
+        k = max(quota, key=lambda k: quota[k])
+        quota[k] -= 1
+    return [c for k in SOURCES if k in strata for c in strata[k][:quota[k]]]
+
+
+def awaiting_review(report):
+    """Criteria the review step decides: unassessed ones and its own earlier proposals. A
+    browser-check failure's proposed fail is confirmed by a person in manual.json instead."""
+    return [r for r in report["criteria"] if r["status"] == "needs_manual_check"
+            or r["status"] == "proposed" and r["proposal"].get("source") != "automated"]
 
 
 def prepare(run):
@@ -230,18 +257,25 @@ def prepare(run):
         frog = assess.frog_inputs.load(_arg(args, "--frog"), page_urls=listed)
     out = run / "judgment"
     out.mkdir(exist_ok=True)
-    todo = [r for r in report["criteria"] if r["status"] in ("needs_manual_check", "proposed")]
+    todo = awaiting_review(report)
     by_principle = defaultdict(list)
     for r in todo:
         (out / f"{r['id']}.md").write_text(packet(r, GUIDE[r["id"]], report, findings, captured, check_rows, contrast, frog))
         by_principle[r["principle"]].append(r["id"])
     sample = precision_sample(report)
+    mix = Counter(c["source"] for c in sample)
     lines = ["# Precision sample", "",
+             f"{len(sample)} root causes, stratified by source in proportion to the causes reported: "
+             + ", ".join(f"{k} {mix[k]}" for k in SOURCES if mix[k]) + ".", "",
              "Classify each root cause from its evidence. Write judgment/precision.json as a list of "
-             '{"id", "verdict": "true_positive | false_positive | uncertain", "note", "evidence": [paths]}.', ""]
+             '{"id", "source", "verdict": "true_positive | false_positive | uncertain", "note", "evidence": [paths], '
+             '"classified_by": "model | <person>"}. A false positive is set aside from the report on the next apply.', ""]
     for c in sample:
+        shown = c["pages"][:5]
+        more = f" and {len(c['pages']) - len(shown)} more" if len(c["pages"]) > len(shown) else ""
+        reach = f"{c['pages_affected']} pages" + (f", {c['states_affected']} scripted states" if c.get("states_affected") else "")
         lines += [f"## {c['id']}", "", f"- {c['severity']} {c['source']} {c['rule']}: {c['title']}",
-                  f"- {c['consequence']}", f"- pages ({c['pages_affected']}): {', '.join(c['pages'][:5])}",
+                  f"- {c['consequence']}", f"- affects {reach}; paths: {', '.join(shown)}{more}",
                   f"- Jira: {', '.join(c['jira']) or 'none (new)'}",
                   f"- evidence: {', '.join(c.get('evidence') or []) or 'see the axe exports in frog/'}",
                   f"- sample: {str(c.get('sample', ''))[:300]}", ""]
@@ -268,7 +302,7 @@ def check_proposals(proposals, run, todo_ids):
             problems.append(f"{where}: duplicate criterion")
         seen.add(p["criterion"])
         if todo_ids is not None and p["criterion"] not in todo_ids:
-            problems.append(f"{where}: the evidence already decided this criterion; no proposal is needed")
+            problems.append(f"{where}: the evidence already decided or proposed this criterion; no proposal is needed")
         for path in p.get("evidence") or []:
             if not (run / path).exists():
                 problems.append(f"{where}: evidence {path} does not exist in the run folder")
@@ -284,7 +318,7 @@ def apply(run):
     proposals = assess.load_json(run / "judgment" / "proposals.json", None)
     if proposals is None:
         sys.exit(f"judge: no {run / 'judgment' / 'proposals.json'}")
-    todo = {r["id"] for r in report["criteria"] if r["status"] in ("needs_manual_check", "proposed")}
+    todo = {r["id"] for r in awaiting_review(report)}
     if problems := check_proposals(proposals, run, todo):
         sys.exit("judge: proposals rejected:\n  " + "\n  ".join(problems))
     cli = [a for a in args]

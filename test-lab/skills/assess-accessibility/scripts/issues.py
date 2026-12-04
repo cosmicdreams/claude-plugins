@@ -98,7 +98,7 @@ def subject(row):
     return text[:120] or "(page level)"
 
 
-SETS = ("criteria", "pages", "templates", "browsers", "states", "evidence_folders")
+SETS = ("criteria", "pages", "templates", "browsers", "states", "evidence_folders", "base_pages", "state_pages")
 
 
 def group_checks(rows, folders=None):
@@ -116,6 +116,7 @@ def group_checks(rows, folders=None):
             "browsers": set(), "states": set(), "instances": 0, "sample_page": row.get("page"),
             "sample_browser": row.get("browser"), "sample_state": row.get("state"),
             "sample_evidence": str(row.get("evidence", ""))[:300], "evidence_folders": set(),
+            "base_pages": set(), "state_pages": set(),
         })
         g["instances"] += 1
         g["criteria"].update(re.findall(r"\d\.\d\.\d+", str(row.get("criterion", ""))))
@@ -124,6 +125,9 @@ def group_checks(rows, folders=None):
         g["browsers"].add(row.get("browser"))
         if row.get("state"):
             g["states"].add(row["state"])
+            g["state_pages"].add(f"{row.get('page')} ({row['state']})")
+        else:
+            g["base_pages"].add(row.get("page"))
         folder = folders.get((row.get("page"), row.get("state"), row.get("browser")))
         if folder:
             g["evidence_folders"].add(folder)
@@ -146,7 +150,9 @@ def group_checks(rows, folders=None):
             g["subject"] = (f"{len(g['examples'])} elements on {next(iter(g['templates']))}"
                             if len(g["examples"]) > 1 else g["examples"][0])
             g["examples"] = g["examples"][:4]
-        g["pages_affected"], g["templates_affected"] = len(g["pages"]), len(g["templates"])
+        # A page counts once, from its unscripted assessment; scripted states count separately.
+        g["pages_affected"], g["states_affected"] = len(g["base_pages"]), len(g["state_pages"])
+        g["templates_affected"] = len(g["templates"])
         for field in SETS:
             g[field] = sorted(g[field])
         g["evidence_folders"] = g["evidence_folders"][:6]
@@ -169,7 +175,7 @@ def group_contrast(doc, criterion="1.4.3", kinds=("text",)):
                 "criterion": criterion, "kind": key[0], "selector": key[1], "foreground": list(key[2]),
                 "backgrounds": set(), "texts": set(), "pages": set(), "templates": set(),
                 "browsers": set(), "states": set(), "instances": 0, "min_ratio": None,
-                "threshold": s.get("threshold"), "crops": [],
+                "threshold": s.get("threshold"), "crops": [], "base_pages": set(), "state_pages": set(),
             })
             g["instances"] += 1
             g["backgrounds"].add(tuple(grp.get("background") or ()))
@@ -177,6 +183,9 @@ def group_contrast(doc, criterion="1.4.3", kinds=("text",)):
             g["browsers"].add(s.get("browser"))
             if s.get("state"):
                 g["states"].add(s["state"])
+                g["state_pages"].add(f"{s.get('page')} ({s['state']})")
+            else:
+                g["base_pages"].add(s.get("page"))
             if s.get("text"):
                 g["texts"].add(" ".join(str(s["text"]).split())[:60])
             if s.get("ratio") is not None and (g["min_ratio"] is None or s["ratio"] < g["min_ratio"]):
@@ -185,8 +194,9 @@ def group_contrast(doc, criterion="1.4.3", kinds=("text",)):
                 g["crops"] += [c for c in s.get("crops", []) if c not in g["crops"]][:2]
     out = []
     for g in groups.values():
-        g["pages_affected"], g["templates_affected"] = len(g["pages"]), len(g["templates"])
-        for field in ("texts", "pages", "templates", "browsers", "states"):
+        g["pages_affected"], g["states_affected"] = len(g["base_pages"]), len(g["state_pages"])
+        g["templates_affected"] = len(g["templates"])
+        for field in ("texts", "pages", "templates", "browsers", "states", "base_pages", "state_pages"):
             g[field] = sorted(g[field])
         g["texts"] = g["texts"][:5]
         g["backgrounds"] = [list(b) for b in sorted(g["backgrounds"])][:5]
