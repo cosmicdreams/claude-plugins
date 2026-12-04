@@ -2,7 +2,7 @@
 """Run a WCAG 2.1 AA assessment of a local DDEV site, end to end.
 
   run_assessment.py --project <ddev project root> [--out <dir>] [--site <name>]
-                    [--findings findings.json] [--manual manual.json]
+                    [--findings findings.json] [--manual manual.json] [--states states.json]
                     [--compare-to <earlier run dir>] [--max-templates 25]
                     [--crawl-list urls.txt] [--skip-crawl <existing frog export dir>]
 
@@ -11,9 +11,12 @@ Steps, each output kept in the run folder:
   2. frog/      Screaming Frog crawl, with stylesheet, inventory and axe coverage verified.
   3. pages.json representative pages per template; issues.json distinct roots and leads.
   4. checks/    Playwright keyboard, focus, zoom, reflow, spacing, hover, orientation and
-                shortcut checks in Chromium, Firefox and WebKit, after the detector self-test.
-  5. report.*   assess.py: 50 criteria, score, report.html, report.json, manual-worksheet.md.
-  6. comparison.md when --compare-to names an earlier run.
+                shortcut checks, pixel contrast and evidence capture in Chromium, Firefox and
+                WebKit on the representatives and any scripted states, after the detector self-test.
+  5. report.*   assess.py: 50 criteria, root causes, report.html, report.json, manual-worksheet.md.
+  6. judgment/  judge.py prepare: one review packet per undecided criterion. Decide them, then
+                run judge.py apply <run> to merge the proposals into the report.
+  7. comparison.md when --compare-to names an earlier run.
 
 The target always comes from DDEV; there is no URL argument.
 """
@@ -34,6 +37,7 @@ import compare  # noqa: E402
 import discover  # noqa: E402
 import issues  # noqa: E402
 import frog_inputs  # noqa: E402
+import judge  # noqa: E402
 import templates  # noqa: E402
 
 CONFIG = SKILL / "config" / "accessibility-local.json"
@@ -94,6 +98,8 @@ def main(argv=None):
     ap.add_argument("--no-drupal-inventory", action="store_true", help="discover from links and sitemap only")
     ap.add_argument("--skip-crawl", help="reuse an existing Screaming Frog export folder")
     ap.add_argument("--browsers", default="chromium,firefox,webkit")
+    ap.add_argument("--states", help="scripted page states (pages.json shape with states) to assess as well")
+    ap.add_argument("--jobs-per-browser", default="2", help="parallel pages per browser, 1 to 3")
     a = ap.parse_args(argv)
 
     project = Path(a.project).expanduser().resolve()
@@ -102,17 +108,27 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
 
     if a.skip_crawl:
-        frog_dir, meta = Path(a.skip_crawl).expanduser().resolve(), {}
-        existing_list = frog_dir.parent.parent / "discovery" / "crawl-list.txt"
+        frog_dir = Path(a.skip_crawl).expanduser().resolve()
+        earlier = frog_dir.parent.parent
+        existing_list = earlier / "discovery" / "crawl-list.txt"
         url_list = a.crawl_list or (existing_list if existing_list.is_file() else None)
+        previous = earlier / "frog-result.json"
+        meta = ({k: v for k, v in json.loads(previous.read_text()).items() if k in ("sf_version", "ddev_project", "target_url")}
+                if previous.is_file() else {})
+        discovery_dir = earlier / "discovery"
         step(f"reusing crawl exports in {frog_dir}")
     else:
         res, url_list = crawl(a, out)
         frog_dir = Path(res["output_dir"])
+        discovery_dir = out / "discovery"
         meta = {k: res.get(k) for k in ("sf_version", "crawl_db_id", "crawl_urls", "ddev_project", "target_url",
                                          "config_path", "sandboxed", "local_only_proxy", "render_selftest",
                                          "render_retry_count", "retried_render_urls", "warnings")}
     meta["commit"] = git_commit(project)
+    for key, name in (("discovered_pages", "discovery.json"), ("documents", "documents.json")):
+        if (discovery_dir / name).is_file():
+            doc = json.loads((discovery_dir / name).read_text())
+            meta[key] = len(doc["pages"]) if key == "discovered_pages" else len(doc)
 
     try:
         listed = [url.strip() for url in Path(url_list).read_text().splitlines() if url.strip()] if url_list else None
@@ -156,8 +172,10 @@ def main(argv=None):
     for label, extra in (("detector self-test", ["--self-test"]), ("browser checks", [])):
         step(f"running {label}")
         target = out / ("checks-selftest" if extra else "checks")
+        states = ["--states", str(Path(a.states).expanduser().resolve())] if a.states and not extra else []
         p = subprocess.run(["node", "run.mjs", "--pages", str(out / "pages.json"), "--out", str(target),
-                            "--browsers", a.browsers, *extra], cwd=checks)
+                            "--browsers", a.browsers, "--jobs-per-browser", a.jobs_per_browser, *states, *extra],
+                           cwd=checks)
         if p.returncode != 0:
             sys.exit(f"{label} failed (exit {p.returncode}); see {target}")
 
@@ -165,10 +183,12 @@ def main(argv=None):
     baseline = f"local DDEV {meta.get('ddev_project') or project.name}" + (f", commit {meta['commit']}" if meta.get("commit") else "")
     cli = ["--frog", str(frog_dir), "--pages", str(out / "pages.json"), "--checks", str(out / "checks"),
            "--out", str(out), "--site", site, "--baseline", baseline, "--meta", str(out / "run-meta.json")]
-    for flag, val in (("--findings", a.findings), ("--manual", a.manual)):
+    for flag, val in (("--findings", a.findings), ("--manual", a.manual), ("--crawl-list", url_list)):
         if val:
-            cli += [flag, val]
+            cli += [flag, str(Path(val).expanduser().resolve())]
+    (out / "assess-args.json").write_text(json.dumps(cli, indent=1))
     assess.main(cli, frog=data)
+    judge.prepare(out)
 
     if a.compare_to:
         before = Path(a.compare_to).expanduser() / "report.json"

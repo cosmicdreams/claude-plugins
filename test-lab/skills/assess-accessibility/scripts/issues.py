@@ -1,4 +1,6 @@
-"""Group recurring axe targets, preserving separate violations and review leads."""
+"""Group recurring axe targets, browser-check failures and pixel-contrast failures into root
+causes, preserving separate violations and review leads."""
+import json
 import re
 from urllib.parse import urlsplit
 
@@ -57,6 +59,139 @@ def group(rows, pages):
         for field in ("criteria", "urls", "templates"):
             issue[field] = sorted(issue[field])
     return sorted(groups.values(), key=lambda item: (-item["instances"], item["rule"], item["target"]))
+
+
+def _describe(node):
+    if isinstance(node, dict):
+        tag = str(node.get("tag") or node.get("element") or "").lower()
+        text = " ".join(str(node.get("text") or node.get("label") or "").split())
+        return f"{tag} '{text}'" if text else f"unnamed {tag}".strip()
+    return " ".join(str(node).split())
+
+
+def subject(row):
+    """What a browser-check row is about, without run-specific counters: the element's
+    role and visible text, so the same header button groups across templates."""
+    try:
+        ev = json.loads(row.get("evidence") or "{}")
+    except (TypeError, ValueError):
+        ev = {}
+    if not isinstance(ev, dict):
+        ev = {}
+    if "expected" in ev and "active" in ev:
+        text = f"{_describe(ev['expected'])} moves focus to {_describe(ev['active'])}"
+    elif "element" in ev and "after" in ev:
+        text = f"{_describe(ev['element'])} moves focus to {_describe(ev['after'])}"
+    elif "trap" in ev:
+        text = f"{ev.get('direction', '')} Tab stops at {_describe(ev['trap'])}".strip()
+    elif isinstance(ev.get("targets"), list):
+        ids = sorted({NUMBER.sub("", str(t.get("id", ""))) for t in ev["targets"]})
+        text = f"expanded={ev.get('expanded')} controls #{', #'.join(ids)}"
+    elif "element" in ev:
+        text = _describe(ev["element"]) if isinstance(ev["element"], dict) else (
+            f"{str(ev['element']).lower()} '{' '.join(str(ev.get('label') or '').split())}'"
+            if row.get("check") == "control-name-role-state" else _describe(ev["element"]))
+    elif "tag" in ev:
+        text = _describe(ev)
+    else:
+        text = "(page level)"
+    return text[:120] or "(page level)"
+
+
+SETS = ("criteria", "pages", "templates", "browsers", "states", "evidence_folders")
+
+
+def group_checks(rows, folders=None):
+    """Failing browser-check rows grouped like axe issues: by check and normalised subject,
+    across templates, states and browsers. `folders` maps (page, state, browser) to the
+    evidence folder the runner wrote for that assessment."""
+    folders = folders or {}
+    groups = {}
+    for row in rows:
+        if row.get("result") != "fail":
+            continue
+        key = (row.get("check", ""), subject(row))
+        g = groups.setdefault(key, {
+            "check": key[0], "subject": key[1], "criteria": set(), "pages": set(), "templates": set(),
+            "browsers": set(), "states": set(), "instances": 0, "sample_page": row.get("page"),
+            "sample_browser": row.get("browser"), "sample_state": row.get("state"),
+            "sample_evidence": str(row.get("evidence", ""))[:300], "evidence_folders": set(),
+        })
+        g["instances"] += 1
+        g["criteria"].update(re.findall(r"\d\.\d\.\d+", str(row.get("criterion", ""))))
+        g["pages"].add(row.get("page"))
+        g["templates"].add(row.get("template") or row.get("page"))
+        g["browsers"].add(row.get("browser"))
+        if row.get("state"):
+            g["states"].add(row["state"])
+        folder = folders.get((row.get("page"), row.get("state"), row.get("browser")))
+        if folder:
+            g["evidence_folders"].add(folder)
+    # Content checks name every element differently (each news teaser, each tab). Elements a
+    # check flags on one template only are one cause on that template.
+    merged = {}
+    for key, g in groups.items():
+        if len(g["templates"]) == 1:
+            m = merged.setdefault((g["check"], next(iter(g["templates"]))),
+                                  {**g, "examples": [], "instances": 0, **{f: set() for f in SETS}})
+            m["examples"].append(g["subject"])
+            m["instances"] += g["instances"]
+            for f in SETS:
+                m[f] |= g[f]
+        else:
+            merged[key] = g
+    out = []
+    for g in merged.values():
+        if "examples" in g:
+            g["subject"] = (f"{len(g['examples'])} elements on {next(iter(g['templates']))}"
+                            if len(g["examples"]) > 1 else g["examples"][0])
+            g["examples"] = g["examples"][:4]
+        g["pages_affected"], g["templates_affected"] = len(g["pages"]), len(g["templates"])
+        for field in SETS:
+            g[field] = sorted(g[field])
+        g["evidence_folders"] = g["evidence_folders"][:6]
+        out.append(g)
+    return sorted(out, key=lambda g: (-g["templates_affected"], -g["instances"], g["check"], g["subject"]))
+
+
+def group_contrast(doc, criterion="1.4.3", kinds=("text",)):
+    """Pixel-contrast failures grouped by normalised selector and colour pair."""
+    groups = {}
+    for grp in (doc or {}).get("groups", []):
+        if grp.get("criterion") != criterion or grp.get("kind", "text") not in kinds:
+            continue
+        for s in grp.get("samples", []):
+            if s.get("result") != "fail":
+                continue
+            selector = " ".join(IDS.sub("", INDICES.sub("", grp.get("selector") or "")).split()) or "(no selector)"
+            key = (grp.get("kind", "text"), selector, tuple(grp.get("foreground") or ()))
+            g = groups.setdefault(key, {
+                "criterion": criterion, "kind": key[0], "selector": key[1], "foreground": list(key[2]),
+                "backgrounds": set(), "texts": set(), "pages": set(), "templates": set(),
+                "browsers": set(), "states": set(), "instances": 0, "min_ratio": None,
+                "threshold": s.get("threshold"), "crops": [],
+            })
+            g["instances"] += 1
+            g["backgrounds"].add(tuple(grp.get("background") or ()))
+            g["pages"].add(s.get("page")); g["templates"].add(s.get("template") or s.get("page"))
+            g["browsers"].add(s.get("browser"))
+            if s.get("state"):
+                g["states"].add(s["state"])
+            if s.get("text"):
+                g["texts"].add(" ".join(str(s["text"]).split())[:60])
+            if s.get("ratio") is not None and (g["min_ratio"] is None or s["ratio"] < g["min_ratio"]):
+                g["min_ratio"] = round(s["ratio"], 2)
+            if len(g["crops"]) < 4:
+                g["crops"] += [c for c in s.get("crops", []) if c not in g["crops"]][:2]
+    out = []
+    for g in groups.values():
+        g["pages_affected"], g["templates_affected"] = len(g["pages"]), len(g["templates"])
+        for field in ("texts", "pages", "templates", "browsers", "states"):
+            g[field] = sorted(g[field])
+        g["texts"] = g["texts"][:5]
+        g["backgrounds"] = [list(b) for b in sorted(g["backgrounds"])][:5]
+        out.append(g)
+    return sorted(out, key=lambda g: (-g["templates_affected"], -g["instances"], g["selector"]))
 
 
 def report(data):

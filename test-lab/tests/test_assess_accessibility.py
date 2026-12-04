@@ -232,7 +232,7 @@ class Reducer(Base):
         self.assertEqual(s["verdict"], "Conformance not established")
         self.assertEqual(s["failing"], 0)
         self.assertLess(s["proven"], 25)
-        self.assertEqual(s["assurance"], round(s["proven"] / 50, 2))
+        self.assertNotIn("assurance", s)
 
     def test_any_failure_means_does_not_conform(self):
         report, _ = run([violation("image-alt")])
