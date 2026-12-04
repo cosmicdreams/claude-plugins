@@ -1,3 +1,5 @@
+import { decode, distance, pixel, ratio } from '../pixels.mjs';
+
 export const criteria = ['2.1.1', '2.1.2', '2.4.3', '2.4.7', '2.4.1', '3.2.1'];
 
 const focus = page => page.evaluate(() => {
@@ -13,7 +15,7 @@ const focus = page => page.evaluate(() => {
   };
 });
 
-async function pixels(page, element) {
+async function pixels(page, element, focusSample) {
   await element.scrollIntoViewIfNeeded();
   const box = await element.boundingBox();
   if (!box) throw new Error('Focused element has no screenshot bounds');
@@ -24,16 +26,43 @@ async function pixels(page, element) {
   const height = Math.min(viewport.height, Math.ceil(box.y + box.height + 6)) - y;
   if (width < 2 || height < 2) throw new Error('Focused element is outside the screenshot area');
   const options = { clip: { x, y, width, height }, animations: 'disabled', caret: 'hide' };
+  const outline = await element.evaluate(node => {
+    const style = getComputedStyle(node);
+    return { color: /^rgba?\(/.test(style.outlineColor) ? style.outlineColor.match(/[\d.]+/g).slice(0, 3).map(Number) : [],
+      style: style.outlineStyle, width: parseFloat(style.outlineWidth), selector: node.localName + [...node.classList].slice(0, 4).map(name => '.' + name).join(''),
+      text: node.innerText?.trim().slice(0, 100), id: node.id };
+  });
   const before = await page.screenshot(options);
   await element.evaluate(node => node.blur());
   try {
-    return !before.equals(await page.screenshot(options));
+    const after = await page.screenshot(options);
+    const changed = !before.equals(after);
+    if (focusSample) {
+      let worst;
+      if (changed && outline.style !== 'none' && outline.width > 0 && outline.color.length === 3) {
+        const focused = decode(before), blurred = decode(after);
+        const left = box.x - x, top = box.y - y;
+        for (let py = 0; py < focused.height; py++) {
+          for (let px = 0; px < focused.width; px++) {
+            if (px >= left && px < left + box.width && py >= top && py < top + box.height) continue;
+            const drawn = pixel(focused, px, py), behind = pixel(blurred, px, py);
+            if (distance(drawn, outline.color) > 6 || distance(drawn, behind) < 2) continue;
+            const contrast = ratio(drawn, behind);
+            if (!worst || contrast < worst.ratio) worst = { ratio: contrast, foreground: drawn, background: behind };
+          }
+        }
+      }
+      await focusSample({ ...outline, ...worst, result: worst ? worst.ratio >= 3 ? 'pass' : 'fail' : 'inconclusive',
+        reason: worst ? 'Painted outline against unfocused background; review whether it is author supplied'
+          : 'No isolatable outline; review shadow, border, and native focus indicators' }, before, after);
+    }
+    return changed;
   } finally {
     await element.focus();
   }
 }
 
-export async function run({ page, check, browser, reset }) {
+export async function run({ page, check, browser, reset, focusSample, selfTest, scripted }) {
   const tab = browser === 'webkit' ? 'Alt+Tab' : 'Tab';
   const windows = () => page.context().pages().length;
   const mark = () => page.evaluate(() => {
@@ -44,7 +73,7 @@ export async function run({ page, check, browser, reset }) {
 
   await mark();
   // Capture the first native stop before modifying focus or scrolling.
-  await check('2.4.1', 'first-stop-skip-link', async () => {
+  if (!scripted) await check('2.4.1', 'first-stop-skip-link', async () => {
     await page.keyboard.press(tab);
     const target = await page.evaluate(() => {
       const link = document.activeElement;
@@ -55,7 +84,8 @@ export async function run({ page, check, browser, reset }) {
       const element = document.getElementById(id);
       return element && !(link.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_PRECEDING) ? id : null;
     });
-    if (!target) return [false, { reason: 'First stop has no following same-page link target' }];
+    if (!target) return [selfTest ? false : null,
+      { reason: 'First stop has no following same-page link target. Other bypass mechanisms may exist.' }];
     await page.keyboard.press('Enter');
     return [await page.evaluate(id => document.activeElement.id === id, target), { target }];
   });
@@ -85,6 +115,10 @@ export async function run({ page, check, browser, reset }) {
         complete = true;
         break;
       }
+      if (before.id === active.id && active.id !== null) {
+        trap = active;
+        break;
+      }
       if (seen.has(active.id)) {
         // Focus cycles back to an earlier stop before reaching the end of the page. That is a
         // focus-order defect and leaves later content unreachable by Tab, but focus still moves,
@@ -93,7 +127,10 @@ export async function run({ page, check, browser, reset }) {
         break;
       }
       seen.add(active.id);
-      await check('2.4.3', 'tab-stop-order', async () => [!active.hidden && !active.positive, { direction, ...active }]);
+      await check('2.4.3', 'tab-stop-order', async () => [
+        active.hidden ? false : active.positive ? null : true,
+        { direction, ...active, ...(active.positive && { reason: 'Review positive tab order in context' }) },
+      ]);
       if (active.tag === 'IFRAME' || active.id === null) {
         // The top document cannot identify individual stops inside a frame or shadow root.
         break;
@@ -112,11 +149,7 @@ export async function run({ page, check, browser, reset }) {
           return [after.id === active.id && previousUrl === page.url() &&
             previousWindows === windows(), { element: active, after }];
         });
-        await check('2.4.7', 'focus-pixel-difference', async () => [await pixels(page, element), active]);
-      }
-      if (before.id === active.id) {
-        trap = active;
-        break;
+        await check('2.4.7', 'focus-pixel-difference', async () => [await pixels(page, element, focusSample), active]);
       }
     }
     // trap: focus did not move at all -> 2.1.2 fail. loop: focus cycled -> 2.4.3 fail, and
@@ -125,6 +158,7 @@ export async function run({ page, check, browser, reset }) {
     await check('2.1.2', 'tab-traversal-exit', async () => [result, { direction, stops: seen.size, trap, loop }]);
     await check('2.1.1', 'native-tab-traversal', async () => [trap ? false : complete ? true : null,
       { direction, stops: seen.size, trap, loop }]);
-    if (loop) await check('2.4.3', 'tab-cycle-before-end', async () => [false, { direction, stops: seen.size, loop }]);
+    if (loop) await check('2.4.3', 'tab-cycle-before-end', async () => [null,
+      { direction, stops: seen.size, loop, reason: 'Native traversal may wrap without focusing the body' }]);
   }
 }

@@ -1,13 +1,13 @@
 export const criteria = ['2.1.1', '2.1.2', '2.4.3', '1.4.13', '2.1.4', '3.2.2'];
 
-const triggers = 'button[aria-expanded], [role=button][aria-expanded], [aria-haspopup], [aria-controls], summary, [popovertarget]';
+const triggers = '[aria-expanded], [aria-haspopup], [aria-controls], summary, [popovertarget], [aria-describedby], [data-bs-toggle=tooltip], [data-bs-toggle=popover]';
 const popups = 'dialog:visible, [role=dialog]:visible, [role=alertdialog]:visible, [role=menu]:visible, [role=tooltip]:visible, [popover]:visible';
 const visible = locator => locator.filter({ visible: true });
 const settle = page => page.waitForTimeout(100);
 
 async function popupTargets(page, trigger) {
   const selector = await trigger.evaluate(node => {
-    const references = [node.getAttribute('aria-controls'), node.getAttribute('popovertarget')];
+    const references = [node.getAttribute('aria-controls'), node.getAttribute('popovertarget'), node.getAttribute('aria-describedby')];
     return references.filter(Boolean).flatMap(value => value.trim().split(/\s+/))
       .filter(Boolean).map(id => '#' + CSS.escape(id)).join(', ');
   });
@@ -23,33 +23,60 @@ async function triggerState(trigger) {
   }));
 }
 
-async function menus({ page, check, reset }) {
+async function menus({ page, check, reset, selfTest, popupSample }) {
   const indexes = await page.locator(triggers).evaluateAll(nodes => nodes.flatMap((node, index) =>
-    node.getClientRects().length && getComputedStyle(node).visibility === 'visible' ? [index] : []));
+    node.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ? [index] : []));
   for (const index of indexes) {
     await reset();
     await page.mouse.move(0, 0);
     const trigger = page.locator(triggers).nth(index);
     const element = await trigger.evaluate(node => node.id || node.textContent.trim().slice(0, 70));
     const targets = await popupTargets(page, trigger);
-    const before = await triggerState(trigger);
     const visibleBefore = await visible(targets).count();
-    const activation = await check('2.1.1', 'keyboard-widget-activation', async () => {
-      const canActivate = await trigger.evaluate(node => node.matches(
-        'summary, [aria-expanded], [aria-haspopup], [popovertarget]',
-      ));
-      if (!canActivate) return [null, { element, reason: 'No keyboard-triggered state identified' }];
+    const hasActivation = await trigger.evaluate(node =>
+      node.matches('summary,[aria-expanded],[aria-haspopup],[aria-controls],[popovertarget]'));
+    const isButton = hasActivation && await trigger.evaluate(node => node.matches('button, [role~="button"], input[type=button], input[type=submit]'));
+    const activate = async key => {
       await trigger.focus();
-      await page.keyboard.press('Enter');
+      const before = await triggerState(trigger);
+      const count = await visible(targets).count();
+      if (!await trigger.evaluate(node => node === document.activeElement)) {
+        return { before, focused: false, changed: false };
+      }
+      await page.keyboard.press(key);
       await settle(page);
       const after = await triggerState(trigger);
       const visibleAfter = await visible(targets).count();
-      const changed = JSON.stringify(before) !== JSON.stringify(after) || visibleBefore !== visibleAfter;
-      // An already-open control (a selected tab, an expanded panel) may rightly ignore Enter, so
-      // no change there proves nothing; only a closed control that stays closed fails.
-      const alreadyOn = [before.expanded, before.pressed, before.selected].includes('true');
-      return [changed ? true : alreadyOn ? null : false,
-        { element, before, after, visibleBefore, visibleAfter, alreadyOn }];
+      return { before, after, visibleBefore: count, visibleAfter, focused: true,
+        changed: JSON.stringify(before) !== JSON.stringify(after) || count !== visibleAfter };
+    };
+    if (isButton) {
+      await check('2.1.1', 'keyboard-button-space', async () => {
+        const space = await activate('Space');
+        if (space.changed) return [true, { element, space }];
+        await reset();
+        const enter = await activate('Enter');
+        return [space.focused && enter.changed ? false : null, { element, space, enter,
+          reason: 'Space and Enter should activate a button that demonstrably responds to Enter' }];
+      });
+      await reset();
+    }
+    const activation = hasActivation && await check('2.1.1', 'keyboard-widget-activation', async () => {
+      const enter = await activate('Enter');
+      if (enter.changed) return [true, { element, enter }];
+      // A click is a control experiment: some aria-controls merely labels a relationship.
+      await reset();
+      if (!await trigger.evaluate(node => node.matches('summary,[aria-expanded],[aria-haspopup],[popovertarget]'))) {
+        return [null, { element, enter, reason: 'No activation behavior identified' }];
+      }
+      const before = await triggerState(trigger);
+      const count = await visible(targets).count();
+      const url = page.url();
+      await trigger.click();
+      await settle(page);
+      const clicked = page.url() === url &&
+        (JSON.stringify(before) !== JSON.stringify(await triggerState(trigger)) || count !== await visible(targets).count());
+      return [clicked ? false : null, { element, enter, clicked }];
     });
     if (activation && await visible(targets).count() > visibleBefore) {
       const opened = visible(targets).first();
@@ -60,45 +87,52 @@ async function menus({ page, check, reset }) {
           await page.keyboard.press('Escape');
           await settle(page);
           const remaining = await visible(targets).count();
-          return [remaining <= visibleBefore, { element, remaining }];
+          return [remaining <= visibleBefore ? true : null, { element, remaining, reason: 'Escape alone cannot establish a keyboard trap' }];
         });
         await check('2.4.3', 'escape-restores-trigger-focus', async () => [
-          close === null ? null : await trigger.evaluate(node => node === document.activeElement), { element },
+          close === null ? null : await trigger.evaluate(node => node === document.activeElement) ? true : null, { element },
         ]);
       }
     }
 
-    await page.mouse.move(0, 0);
-    await reset();
     const hover = page.locator(triggers).nth(index);
     const hoverTargets = await popupTargets(page, hover);
-    await check('1.4.13', 'hover-popup-behavior', async () => {
-      const initial = await visible(hoverTargets).count();
-      await hover.hover();
-      await settle(page);
-      if (await visible(hoverTargets).count() <= initial) return [null, { element, reason: 'No hover popup observed' }];
-      // Keep the pointer in place while testing persistence.
-      await page.waitForTimeout(650);
-      const persistent = await visible(hoverTargets).count() > initial;
-      let hoverable = false;
-      if (persistent) {
-        const box = await visible(hoverTargets).last().boundingBox();
-        if (!box) throw new Error('Visible popup has no bounds');
-        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (const technique of ['hover', 'focus']) {
+      await reset();
+      await page.mouse.move(0, 0);
+      await check('1.4.13', technique + '-popup-behavior', async () => {
+        const reveal = () => technique === 'hover' ? hover.hover() : hover.focus();
+        const initial = await visible(hoverTargets).count();
+        await reveal();
         await settle(page);
-        hoverable = await visible(hoverTargets).count() > initial;
-      }
-      // If pointer transfer dismissed the popup, reopen it before testing Escape.
-      if (!hoverable) {
-        await hover.hover();
+        if (await visible(hoverTargets).count() <= initial) return [null, { element, reason: 'No additional popup observed; browser-native title tooltips are outside DOM observation' }];
+        const popup = visible(hoverTargets).last();
+        const popupText = (await popup.innerText()).trim().slice(0, 500);
+        const crop = popupSample ? await popupSample(popup, technique, index) : null;
+        // Keep the pointer in place while testing persistence.
+        await page.waitForTimeout(650);
+        const persistent = await visible(hoverTargets).count() > initial;
+        let hoverable = false;
+        if (persistent) {
+          const box = await visible(hoverTargets).last().boundingBox();
+          if (!box) throw new Error('Visible popup has no bounds');
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+          await settle(page);
+          hoverable = await visible(hoverTargets).count() > initial;
+        }
+        // If pointer transfer dismissed the popup, reopen it before testing Escape.
+        if (!hoverable) {
+          await reveal();
+          await settle(page);
+        }
+        const open = await visible(hoverTargets).count() > initial;
+        await page.keyboard.press('Escape');
         await settle(page);
-      }
-      const open = await visible(hoverTargets).count() > initial;
-      await page.keyboard.press('Escape');
-      await settle(page);
-      const dismissed = open && await visible(hoverTargets).count() <= initial;
-      return [persistent && hoverable && dismissed, { element, persistent, hoverable, dismissed }];
-    });
+        const dismissed = open && await visible(hoverTargets).count() <= initial;
+        return [persistent && hoverable && dismissed ? true : selfTest ? false : null,
+          { element, technique, popupText, crop, persistent, hoverable, dismissed, reason: 'Review obstruction, exemptions and other dismissal mechanisms' }];
+      });
+    }
   }
 }
 
@@ -132,7 +166,20 @@ async function shortcuts(page, check, reset) {
       const after = await snapshot();
       const changes = differ(control, after).filter(field => !noisy.has(field));
       if (changes.length) {
-        findings.push({ key, changes });
+        await reset();
+        await page.evaluate(() => { document.body.tabIndex = -1; document.body.focus(); });
+        const repeatBefore = await snapshot();
+        await page.waitForTimeout(20);
+        const repeatControl = await snapshot();
+        await page.keyboard.press(key);
+        await page.waitForTimeout(20);
+        const repeatAfter = await snapshot();
+        const repeated = changes.filter(field =>
+          JSON.stringify(repeatBefore[field]) === JSON.stringify(repeatControl[field]) &&
+          JSON.stringify(control[field]) === JSON.stringify(repeatControl[field]) &&
+          JSON.stringify(after[field]) === JSON.stringify(repeatAfter[field]));
+        if (repeated.length) findings.push({ key, changes: repeated });
+        else changes.forEach(field => noisy.add(field));
         await reset();
       }
     }

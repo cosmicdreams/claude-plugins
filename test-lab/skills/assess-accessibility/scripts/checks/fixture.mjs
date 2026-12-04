@@ -3,6 +3,7 @@ export const fixture = `<!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Accessibility negative control</title>
 <style>
   body { margin: 12px; }
+  #hidden-stop { opacity: 0; }
   #first:focus { outline: none; }
   #zoom { overflow: hidden; width: 145px; height: 22px; white-space: nowrap; }
   #spacing { overflow: hidden; width: 104px; white-space: nowrap; }
@@ -13,9 +14,20 @@ export const fixture = `<!doctype html>
   <h1>Negative control</h1>
   <button id="first" tabindex="2" aria-label="Different name">First button</button>
   <p id="zoom">Text grows here</p>
-  <p id="spacing">Spacing sample</p>
+  <p id="spacing" tabindex="-1">Spacing sample</p>
   <div id="wide">Fixed width</div>
+  <button id="hidden-stop" aria-hidden="true" tabindex="3">Hidden from assistive technology</button>
   <input id="unlabeled">
+  <button aria-label="Search, Massport"> SEARCH   MASSPORT! </button>
+  <a id="space-broken" role="button" href="#space-panel" aria-expanded="false" aria-controls="space-panel">Enter-only button</a>
+  <div id="space-panel" hidden>Expandable content</div>
+  <div id="click-only" role="button" tabindex="0" aria-expanded="false" aria-controls="click-panel">Click-only button</div>
+  <div id="click-panel" hidden>Expandable content</div>
+  <p style="color:#aaa;background:#fff">Low contrast sample</p>
+  <button style="border:2px solid #eee; background:#fff">Low contrast border</button>
+  <button id="low-focus">Low contrast focus outline</button>
+  <style>#low-focus:focus { outline:2px solid #eee; outline-offset:2px; }</style>
+
   <button id="focus-move">Moves focus</button>
   <button id="trap">Traps Tab</button>
   <button id="broken" aria-expanded="false" aria-controls="always">Broken trigger</button>
@@ -30,7 +42,14 @@ export const fixture = `<!doctype html>
 </main>
 <script>
   const get = id => document.getElementById(id);
-  get('focus-move').addEventListener('focus', () => setTimeout(() => get('trap').focus(), 10));
+  get('focus-move').addEventListener('focus', () => { location.hash = 'spacing'; });
+  for (const [id, panel] of [['space-broken', 'space-panel'], ['click-only', 'click-panel']]) {
+    get(id).onclick = event => {
+      event.preventDefault();
+      get(id).setAttribute('aria-expanded', 'true');
+      get(panel).hidden = false;
+    };
+  }
   get('trap').addEventListener('keydown', event => {
     if (event.key === 'Tab') event.preventDefault();
   });
@@ -45,3 +64,11 @@ export const fixture = `<!doctype html>
     if (event.key === 'a' && event.target === document.body) get('shortcut').textContent = 'Changed';
   });
 </script></html>`;
+
+// Chromium exposes a renderer crash command without requiring a network request.
+export async function crashFixture(context, page) {
+  const devtools = await context.newCDPSession(page);
+  const crashed = page.waitForEvent('crash', { timeout: 5000 });
+  void devtools.send('Page.crash').catch(() => {});
+  await crashed;
+}
