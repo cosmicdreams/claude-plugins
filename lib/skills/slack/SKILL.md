@@ -26,11 +26,11 @@ There are two ways in. Pick by workspace, before the first call:
 
 Routing:
 
-1. A link whose workspace (`https://<workspace>.slack.com/...`) is not the connector's workspace: use agent-slack. Do not try the connector first.
+1. A link (`https://<workspace>.slack.com/...`) or a named workspace that is not the connector's workspace: use agent-slack. Do not try the connector first. If the request names a workspace and you do not know the connector's workspace, use agent-slack.
 2. No connector in the session: use agent-slack.
 3. Otherwise use the connector. If it returns `channel_not_found`, or the channels it returns are not the ones the user means, the target is in another workspace: retry with agent-slack.
 
-Only when agent-slack is not installed, or is not signed in to that workspace, tell the user the link cannot be read and why. Never ask the user to paste Slack content before both routes have been tried.
+Only when agent-slack is not installed, or is not signed in to that workspace, tell the user the link cannot be read and why. Never ask the user to paste Slack content while a route that can reach the workspace is still untried.
 
 Before reporting that someone is waiting on the user in Slack, or that a message went unanswered, read the live thread. Draft files and notes go stale.
 
@@ -42,13 +42,13 @@ Use only these read commands; never `message send`, `edit`, `delete`, `draft`, `
 |---|---|
 | A pasted message link | `agent-slack message get "<url>" --resolve-users --max-body-chars -1` |
 | A whole thread from a link | `agent-slack message list "<url>" --resolve-users --max-body-chars -1` |
-| Recent channel or DM history | `agent-slack message list <channel-id-or-url> --workspace <workspace-url> --limit 50 --resolve-users` |
+| Recent channel or DM history | `agent-slack message list <channel-id> --workspace <workspace-url> --limit 50 --resolve-users` (take the ID from a link's `/archives/<channel-id>`; a bare channel URL is rejected) |
 | Messages since a timestamp | add `--oldest <ts>` to the history command |
 | Search | `agent-slack search messages "<query>" --workspace <workspace-url>` |
 | A user | `agent-slack user get <user-id> --workspace <workspace-url>` |
 | Find a channel | `agent-slack channel list --workspace <workspace-url>` |
 
-If calls start failing with an auth error, tell the user to refresh it with `agent-slack auth import-desktop` or `agent-slack auth import-chrome`; do not run auth commands yourself.
+If calls start failing with an auth error, tell the user to refresh it with `agent-slack auth import-desktop` or `agent-slack auth import-chrome`; do not import, change or remove credentials yourself.
 
 ## Load config
 
@@ -95,7 +95,7 @@ Return what the connector or agent-slack returned. Do not summarize or interpret
 | Error | Action |
 |---|---|
 | No Slack connector in the session | Use agent-slack; if that is missing too, say both are unavailable and stop |
-| `channel_not_found` from the connector | The channel is usually in another workspace: retry with agent-slack. If agent-slack cannot find it either, look the name up with `slack_search_channels` in case the ID is wrong |
+| `channel_not_found` from the connector | The channel is usually in another workspace: retry with agent-slack, passing a message link itself, or the channel ID with `--workspace` for its workspace. With a bare channel ID and several workspaces in `agent-slack auth whoami`, ask the user which workspace. If agent-slack cannot find it either, look the name up with `slack_search_channels` in case the ID is wrong |
 | agent-slack not installed, or not signed in to the workspace | Say so, name the workspace, and stop |
 | Rate limit | Wait 10 seconds and retry once; if it fails again, report the error |
 | Any other error | Show it and stop — do not retry |
