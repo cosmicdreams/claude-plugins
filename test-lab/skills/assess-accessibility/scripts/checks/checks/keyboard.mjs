@@ -29,7 +29,12 @@ async function retest(page, target, windows) {
   if (!await element.count()) return { reproduced: false, reason: 'Element no longer present' };
   const url = page.url();
   const open = windows();
+  const held = (await focus(page)).id;
   await element.evaluate(node => node.focus());
+  // An element that cannot take focus (the document body at the end of a traversal) leaves focus
+  // where it was; that is not a move. A synchronous redirect lands somewhere new and still counts.
+  const now = (await focus(page)).id;
+  if (now !== target.id && now === held) return { reproduced: false, reason: 'Element does not take focus alone' };
   await page.waitForTimeout(SETTLE);
   const after = await focus(page);
   const navigated = url !== page.url() || open !== windows();
