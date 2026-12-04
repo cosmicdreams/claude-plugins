@@ -28,6 +28,10 @@ export const fixture = `<!doctype html>
   <button id="low-focus">Low contrast focus outline</button>
   <style>#low-focus:focus { outline:2px solid #eee; outline-offset:2px; }</style>
 
+  <button id="deferred-move">Delayed focus move</button>
+  <button>After delayed move</button>
+  <button>Second after delayed move</button>
+  <input id="deferred-landing" aria-label="Visible landing field">
   <button id="focus-move">Moves focus</button>
   <button id="trap">Traps Tab</button>
   <button id="broken" aria-expanded="false" aria-controls="always">Broken trigger</button>
@@ -43,6 +47,7 @@ export const fixture = `<!doctype html>
 <script>
   const get = id => document.getElementById(id);
   get('focus-move').addEventListener('focus', () => { location.hash = 'spacing'; });
+  get('deferred-move').addEventListener('focus', () => setTimeout(() => get('deferred-landing').focus(), 250));
   for (const [id, panel] of [['space-broken', 'space-panel'], ['click-only', 'click-panel']]) {
     get(id).onclick = event => {
       event.preventDefault();

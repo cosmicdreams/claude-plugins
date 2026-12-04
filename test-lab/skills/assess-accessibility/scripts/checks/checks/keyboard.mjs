@@ -50,6 +50,34 @@ async function contextVerdict(page, target, windows, base) {
   return [false, { ...base, retest: again }];
 }
 
+// A move that the later stop cannot reproduce was caused by an earlier one: a delayed script (an
+// expanding search field) moves focus while the traversal is already further on. Many such scripts
+// act once, so candidates are focused on a freshly loaded page and halved until one remains; that
+// one must then move focus to the same destination when focused alone.
+async function deferredCause(page, candidates, destination, windows, fresh) {
+  const lands = after => after.tag === destination.tag && after.text === destination.text;
+  const triggers = async group => {
+    await fresh();
+    const url = page.url(), open = windows();
+    for (const prior of group) {
+      const element = page.locator(`[data-assess-focus="${prior.id}"]`);
+      if (await element.evaluateAll((nodes, text) => nodes.length === 1 &&
+        nodes[0].textContent.trim().slice(0, 70) === text, prior.text)) await element.evaluate(node => node.focus());
+    }
+    await page.waitForTimeout(SETTLE);
+    return url !== page.url() || open !== windows() || lands(await focus(page));
+  };
+  let group = candidates;
+  if (!group.length || !await triggers(group)) return null;
+  while (group.length > 1) {
+    const half = group.slice(0, Math.ceil(group.length / 2));
+    group = await triggers(half) ? half : group.slice(half.length);
+  }
+  await fresh();
+  const again = await retest(page, group[0], windows);
+  return again.navigated || (again.reproduced && lands(again.after)) ? { prior: group[0], again } : null;
+}
+
 // A keyboard trap holds focus against both Tab and Shift+Tab. One unchanged stop is not enough:
 // headless browsers can stop at the top of the document, and delayed scripts can pull focus back.
 async function trapped(page, target, tab) {
@@ -142,6 +170,15 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
   });
 
   let firstForward;
+  let recent = [];
+  // Focus moves a later stop could not reproduce; traced to their cause after traversal.
+  const suspects = [];
+  const blame = (checked, moved, direction) => {
+    if (checked.id === null || moved.id === null || checked.id === moved.id) return;
+    const candidates = recent.filter(stop => stop.id !== checked.id).slice(-16);
+    const key = candidates.map(stop => stop.id).join() + '>' + moved.id;
+    if (candidates.length && !suspects.some(suspect => suspect.key === key)) suspects.push({ key, candidates, moved, direction });
+  };
   for (const direction of ['forward', 'backward']) {
     await reset();
     await mark();
@@ -151,6 +188,7 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
     let stuck;
     let loop;
     let links = 0;
+    recent = [];
     const key = direction === 'forward' ? tab : `Shift+${tab}`;
     for (let step = 0; step < 100; step++) {
       const before = await focus(page);
@@ -162,12 +200,14 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
       let active = await focus(page);
       const navigated = url !== page.url() || openWindows !== windows();
       if (expected.id !== null || navigated || expected.id !== active.id) {
-        await check('3.2.1', 'tab-focus-preserves-context', async () => {
+        const moved = active;
+        const verdict = await check('3.2.1', 'tab-focus-preserves-context', async () => {
           if (navigated) return [false, { direction, expected, active }];
           if (expected.id === active.id) return [true, { direction, expected, active }];
           if (expected.id === null) return [null, { direction, expected, active, reason: 'The element Tab reached cannot be identified' }];
           return contextVerdict(page, expected, windows, { direction, expected, active });
         });
+        if (verdict === null) blame(expected, moved, direction);
         // Continue from wherever focus is now: the retest refocuses the element it checked.
         if (!navigated && expected.id !== active.id) active = await focus(page);
       }
@@ -195,6 +235,7 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
         break;
       }
       seen.add(active.id);
+      recent.push(active);
       if (direction === 'forward' && firstForward === undefined) firstForward = active.id;
       if (active.tag === 'A') links++;
       await check('2.4.3', 'tab-stop-order', async () => [
@@ -208,7 +249,8 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
 
       const element = page.locator(`[data-assess-focus="${active.id}"]`);
       if (direction === 'forward') {
-        await check('3.2.1', 'direct-focus-preserves-context', async () => {
+        let redirected;
+        const direct = await check('3.2.1', 'direct-focus-preserves-context', async () => {
           // Re-focusing after a blur also detects synchronous focus redirection.
           await element.evaluate(node => node.blur());
           const previousUrl = page.url();
@@ -216,10 +258,12 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
           await element.focus();
           await page.waitForTimeout(40);
           const after = await focus(page);
+          redirected = after;
           if (previousUrl !== page.url() || previousWindows !== windows()) return [false, { element: active, after }];
           if (after.id === active.id) return [true, { element: active, after }];
           return contextVerdict(page, active, windows, { element: active, after });
         });
+        if (direct === null && redirected) blame(active, redirected, direction);
         await check('2.4.7', 'focus-pixel-difference', async () => [await pixels(page, element, focusSample), active]);
       }
     }
@@ -239,5 +283,24 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
       { direction, stops: seen.size, trap, stuck, loop, ...linkNote }]);
     if (loop) await check('2.4.3', 'tab-cycle-before-end', async () => [null,
       { direction, stops: seen.size, loop, reason: 'Native traversal may wrap without focusing the body' }]);
+  }
+  const fresh = async () => { await reset(); await mark(); };
+  const blamed = new Set(), explained = new Set();
+  for (const { candidates, moved, direction } of suspects.slice(0, 4)) {
+    if (explained.has(`${moved.tag}:${moved.text}`) || candidates.every(stop => blamed.has(stop.id))) continue;
+    const cause = await deferredCause(page, candidates.filter(stop => !blamed.has(stop.id)), moved, windows, fresh)
+      .catch(error => { if (selfTest) throw error; return null; });
+    if (!cause) continue;
+    blamed.add(cause.prior.id);
+    explained.add(`${moved.tag}:${moved.text}`);
+    const { prior, again } = cause;
+    const unseen = again.after.hidden || again.after.offscreen;
+    await check('3.2.1', 'tab-focus-preserves-context', async () => [
+      again.navigated ? false : unseen ? null : false,
+      { direction, expected: prior, active: again.after, deferred: true, retest: again,
+        reason: unseen
+          ? 'Focusing this element alone moved focus to a hidden or off-screen field after a delay; a focus-order lead (2.4.3)'
+          : 'Focusing this element alone on a fresh page moved focus after a delay; found while checking a later stop' },
+    ]);
   }
 }

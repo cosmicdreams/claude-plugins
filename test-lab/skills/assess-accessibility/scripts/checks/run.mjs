@@ -316,6 +316,9 @@ if (selfTest) {
     const spaceLead = rows.some(row => row.browser === browser && row.check === 'keyboard-button-space' &&
       row.result === 'inconclusive' && JSON.parse(row.evidence).spaceOnly) &&
       !rows.some(row => row.check === 'keyboard-button-space' && row.result === 'fail');
+    // A delayed focus move is traced back to the element that caused it.
+    const deferredCause = failures.some(row => row.check === 'tab-focus-preserves-context' &&
+      JSON.parse(row.evidence).deferred && JSON.parse(row.evidence).expected?.text === 'Delayed focus move');
     const missingCriteria = expected.filter(criterion => !failures.some(row => row.criterion === criterion));
     const missingChecks = negativeChecks.filter(check => !failures.some(row => row.check === check));
     const sampleFailures = contrast.filter(row => row.browser === browser && row.result === 'fail');
@@ -330,7 +333,7 @@ if (selfTest) {
       crashes.some(row => row.state === 'Synthetic renderer crash' && row.attempt === 2 && row.result === 'inconclusive');
     return [...missingCriteria, ...missingChecks, ...missingContrast, ...(normalizedLabel ? [] : ['normalized-label']),
       ...falseAlarms.map(row => `false-alarm-${row.check}`), ...(linksReached ? [] : ['links-in-tab-order']),
-      ...(spaceLead ? [] : ['space-lead']),
+      ...(spaceLead ? [] : ['space-lead']), ...(deferredCause ? [] : ['deferred-cause']),
       ...(crashRetry ? [] : ['renderer-crash-retry']), ...(stableText ? [] : ['stable-text-contrast'])]
       .map(item => `${browser}:${item}`);
   });
