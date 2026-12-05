@@ -583,6 +583,9 @@ def widget_exposure(cause, check_rows):
     text = f"Playwright's ARIA snapshot in {joined(full)} still lists all {names} {role}s on {page} by name"
     if single:
         text += f", with one selected {role} in {joined(single)}"
+        rest = sorted(set(per) - set(single))
+        if rest:
+            text += f"; the {joined(rest)} reads did not show a single selected {role}"
     return text + "."
 
 
@@ -808,8 +811,14 @@ def validate(report, findings, proposals, precision):
         found = [c["id"] for c in causes if f["key"] in c["jira"]]
         found += [f"proposal-{p['criterion']}" for p in proposals
                   if p["proposed"] == "fail" and f["key"] in (p.get("jira") or [])]
+        # A matched issue counts as found under a criterion only when the evidence that matched it
+        # supports that criterion, so a ticket naming 2.4.7 and 4.1.2 matched by a focus cause is
+        # found under 2.4.7 and not under 4.1.2.
+        supports = {sc for c in causes if f["key"] in c["jira"] for sc in c["criteria"]}
+        supports |= {p["criterion"] for p in proposals if p["proposed"] == "fail" and f["key"] in (p.get("jira") or [])}
         issues_out.append({"key": f["key"], "summary": f.get("summary", ""), "criteria": f.get("criteria", []),
                            "detectability": f.get("detectability", ""), "found": bool(found), "found_by": found,
+                           "found_criteria": sorted(supports & set(f.get("criteria", []))),
                            "criterion_status": {sc: status.get(sc) for sc in f.get("criteria", [])}})
     per = {}
     for cid in C.IDS:
@@ -819,8 +828,8 @@ def validate(report, findings, proposals, precision):
         known = [i for i in issues_out if cid in i["criteria"]]
         new = [c for c in causes if c["new"] and cid in c["criteria"] and c["severity"] in RATED]
         if known or new:
-            per[cid] = {"known": len(known), "found": sum(i["found"] for i in known),
-                        "missed": sum(not i["found"] for i in known), "new": len(new),
+            hit = sum(cid in i["found_criteria"] for i in known)
+            per[cid] = {"known": len(known), "found": hit, "missed": len(known) - hit, "new": len(new),
                         "status": status.get(cid)}
     scoped = [i for i in issues_out if i["criteria"]]
     sample = [s for s in (precision or []) if s.get("verdict") in ("true_positive", "false_positive", "uncertain")]
@@ -1147,6 +1156,7 @@ def render(report, template):
       <h2 class="section" id="dev-h">For developers: fix</h2>
       <p class="lede">{n(len(fixable) - waiting - advice, "confirmed WCAG root cause")}, {waiting} awaiting confirmation{f", and {n(advice, 'advice item')} from axe best-practice rules, which are not WCAG failures" if advice else ""}. Each is one defect, however many pages repeat it. {sum(c["new"] for c in fixable)} have no Jira issue yet and carry a <span class="tag tag--new">New</span> badge.{f" {n(len(aside), 'reported cause')} set aside as false positives are listed with their reasons in report.json." if aside else ""}</p>
       {sevkey[0].replace("</dl>", unrated_key) if sevkey else ""}
+      <p class="muted">An axe finding's rating is axe-core's impact level for that kind of defect, not a test of the affected feature; each entry says what was observed.</p>
 """)
     if not fixable:
         out.append("      <p>No root causes found.</p>\n")
@@ -1316,10 +1326,13 @@ def render(report, template):
             for cid, v in val["per_criterion"].items())
         missed = ", ".join(i["key"] for i in val["issues"] if not i["found"]) or "none"
         found_sum = sum(v["found"] for v in val["per_criterion"].values())
-        found_note = (f"One issue can name several criteria, so the Found column sums to {found_sum}, more than the "
-                      f"{n(val['found'], 'issue')} matched. " if found_sum > val["found"] else "")
+        found_note = (f"An issue counts as found under a criterion only when the evidence that matched it supports "
+                      f"that criterion, so an issue matched overall can still be missed under another criterion it "
+                      f"names. "
+                      + (f"One issue can name several criteria, so the Found column sums to {found_sum} "
+                         f"against {n(val['found'], 'issue')} matched. " if found_sum != val["found"] else ""))
         out.append(f"""      <h3 class="subhead" id="validation-h">Checked against known issues</h3>
-      <p>This run matched {val["found"]} of {val["known"]} open Jira accessibility issues.{scoped} The issues decided no criterion, but the reviewers who proposed verdicts could see them, so this is a match count, not the recall of an independent test. {E(prec)} {n(len(val["new_findings"]), "rated root cause")} of Medium severity or higher match no open Jira issue; they carry the New badge above.</p>
+      <p>This run matched {val["found"]} of {val["known"]} open Jira accessibility issues.{scoped} The issues decided no criterion, but the reviewers who proposed verdicts could see them, so this is a match count, not the recall of an independent test. {E(prec)} {n(len(val["new_findings"]), "rated root cause")} of Medium severity or higher match no open Jira issue: the rated subset of the {sum(c["new"] for c in report["root_causes"] if not c.get("third_party"))} root causes with a New badge above.</p>
       <div class="tablewrap" role="region" aria-label="Known issues by criterion, scrollable" tabindex="0">
         <table class="criteria vt">
           <caption>Known issues found and missed, and new root causes, by criterion</caption>

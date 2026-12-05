@@ -581,6 +581,10 @@ class RoundThreeWording(T.Base):
         self.assertEqual(causes["button 'Any Terminal'"]["jira"], ["MWS-520"])
         # A control seen across most templates is not identified with one page's named component.
         self.assertEqual(causes["unnamed button"]["jira"], [])
+        # Found only under the criterion the matched evidence supports.
+        per = assess.reduce(frog, pages, rows, jira_findings.convert([ticket]), {})["validation"]["per_criterion"]
+        self.assertEqual((per["2.4.7"]["found"], per["2.4.7"]["missed"]), (1, 0))
+        self.assertEqual((per["4.1.2"]["found"], per["4.1.2"]["missed"]), (0, 1))
 
     def test_pass_lead_counts_pages_states_and_templates(self):
         rows = [check("2.4.3", "tab-stop-order", p, "chromium", {}, result="pass", template=t, state=st)
@@ -630,7 +634,8 @@ class RoundThreeWording(T.Base):
         self.assertIn("1 of the 2 classifications carry over unchanged from run 1748.", page)
         self.assertIn('<a href="manual-worksheet.md">manual-worksheet.md</a>', page)
         self.assertIn(">Known Jira issues<", page)
-        self.assertIn("One issue can name several criteria, so the Found column sums to 2, more than the 1 issue matched.", page)
+        self.assertIn("An issue counts as found under a criterion only when the evidence that matched it supports that criterion", page)
+        self.assertNotIn("Found column sums to", page)
 
 
 if __name__ == "__main__":
