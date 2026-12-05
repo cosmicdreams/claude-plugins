@@ -551,7 +551,7 @@ class RoundThreeWording(T.Base):
                       result="pass", template="front") for b in ("chromium", "firefox") for name in "ABC"]
         cause = next(c for c in assess.reduce(frog, pages, rows, [], {})["root_causes"] if c["source"] == "axe")
         self.assertIn("may announce", cause["consequence"])
-        self.assertIn("The accessibility tree in Chromium and Firefox still lists all 3 tabs on / by name, "
+        self.assertIn("Playwright's ARIA snapshot in Chromium and Firefox still lists all 3 tabs on / by name, "
                       "with one selected tab in Chromium and Firefox.", cause["consequence"])
 
     def test_ticket_naming_another_element_type_is_not_matched(self):
@@ -569,6 +569,18 @@ class RoundThreeWording(T.Base):
                        {"expected": {"tag": "BUTTON", "text": ""}, "active": {"tag": "INPUT", "text": ""}})
         self.assertEqual(assess.cause_types({"title": "unnamed button", "sample": button["evidence"]}), {"button", "textbox"})
         self.assertEqual(assess.cause_types({"title": "3 elements on front", "sample": button["evidence"]}), set())
+
+    def test_ticket_naming_the_same_element_type_matches_a_local_cause(self):
+        rows = [check("2.4.7", "focus-pixel-difference", "/about", "chromium", {"tag": "BUTTON", "text": "Any Terminal"}),
+                *[check("2.4.7", "focus-pixel-difference", p, "chromium", {"tag": "BUTTON", "text": ""}, template=t)
+                  for p, t in (("/", "front"), ("/about", "page"), ("/news/a", "article"))]]
+        ticket = jira("MWS-520", ["2.4.7", "4.1.2"], ["/about"], "[Restaurants] Filter buttons have no focus indicator or selected state")
+        ticket["component"] = "Restaurant filter buttons"
+        frog, pages = self.frog()
+        causes = {c["title"]: c for c in assess.reduce(frog, pages, rows, jira_findings.convert([ticket]), {})["root_causes"]}
+        self.assertEqual(causes["button 'Any Terminal'"]["jira"], ["MWS-520"])
+        # A control seen across most templates is not identified with one page's named component.
+        self.assertEqual(causes["unnamed button"]["jira"], [])
 
     def test_pass_lead_counts_pages_states_and_templates(self):
         rows = [check("2.4.3", "tab-stop-order", p, "chromium", {}, result="pass", template=t, state=st)
@@ -631,13 +643,14 @@ class WidgetExposure(unittest.TestCase):
                  "evidence": json.dumps({"snapshot": f'- tab "{n}"' + (" [selected]" if sel else "")})}
                 for n, sel in items]
 
-    def test_several_selected_is_not_called_a_selected_tab(self):
+    def test_separate_reads_never_claim_simultaneous_selection(self):
         rows = (self.rows("chromium", [("A", True), ("B", True)])
                 + self.rows("firefox", [("A", True), ("B", False)]))
         text = assess.widget_exposure({"pages": ["/"]}, rows)
         self.assertIn("one selected tab in Firefox", text)
-        self.assertIn("in Chromium several tabs read as selected", text)
+        self.assertNotIn("several", text)
         self.assertNotIn("one selected tab in Chromium", text)
+        self.assertIn("Playwright's ARIA snapshot", text)
 
 
 if __name__ == "__main__":

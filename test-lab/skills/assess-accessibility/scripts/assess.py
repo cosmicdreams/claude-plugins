@@ -553,7 +553,7 @@ SNAPSHOT_ITEM = re.compile(r'^- (tab|option|menuitem|treeitem) "([^"]*)"(.*)$')
 
 
 def widget_exposure(cause, check_rows):
-    """What the browsers' accessibility trees still showed of an invalid widget on a sampled page:
+    """What Playwright's ARIA snapshot still showed of an invalid widget on a sampled page:
     the items and whether one is selected, so a structural defect is not overstated as a widget
     nobody can use. None when no sampled page carries such items."""
     pages = set(cause["pages"])
@@ -572,19 +572,17 @@ def widget_exposure(cause, check_rows):
     per = found[page]
     names = max(len(v) for v in per.values())
     full = sorted(b for b, v in per.items() if len(v) == names)
-    # One selected item is the expected state; several selected tells the user nothing.
+    # Each row is a separate read of one control, taken after earlier checks interacted with
+    # the page, so several "[selected]" rows do not show simultaneous selection. Only a browser
+    # whose reads show exactly one selected item supports a claim about selection.
     single = sorted(b for b, v in per.items() if sum(v.values()) == 1)
-    many = sorted(b for b, v in per.items() if sum(v.values()) > 1)
     role = role_of[page]
 
     def joined(bs):
         return " and ".join(_browsers(bs).rsplit(", ", 1))
-    text = f"The accessibility tree in {joined(full)} still lists all {names} {role}s on {page} by name"
+    text = f"Playwright's ARIA snapshot in {joined(full)} still lists all {names} {role}s on {page} by name"
     if single:
         text += f", with one selected {role} in {joined(single)}"
-    if many:
-        text += (f"{'; but' if single else ', but'} in {joined(many)} several {role}s read as selected at once, "
-                 "so the current one cannot be told apart")
     return text + "."
 
 
@@ -771,14 +769,22 @@ def match_findings(causes, findings, frog, sampled_templates):
             else:
                 # Browser checks and contrast are generic, so they need the same page, or a shared
                 # header or footer component seen on at least half the sampled templates.
-                # On the same page, the ticket must also name something the cause names.
+                # On the same page, the ticket must also name something the cause names, or the same
+                # kind of element.
                 # A ticket that names another kind of element (filter buttons against an unlabelled
                 # drop-down) describes a different defect, even on the same page.
                 words = CHECK_WORDS.get(c["rule"], ())
+                cause_tmpl = [template_of.get(p) for p in c["pages"]]
+                local = bool(cause_tmpl) and sum(t in ftemplates for t in cause_tmpl) * 2 >= len(cause_tmpl)
                 named, seen = ticket_types(f), cause_types(c)
                 hit = (bool(set(f.get("criteria") or []) & set(c["criteria"])) and any(w in text for w in words)
                        and not (named and seen and not named & seen)
-                       and (shared or same_page and bool(cause_words(c) & set(re.findall(r"[a-z]{4,}", text)))))
+                       and (shared or same_page and (bool(cause_words(c) & set(re.findall(r"[a-z]{4,}", text)))
+                                                     # or the ticket names the same kind of element
+                                                     # ("filter buttons" for a button with no focus
+                                                     # change) and the cause is local to the ticket's
+                                                     # template, not a control seen across the site
+                                                     or bool(named & seen) and local)))
             if hit:
                 c["jira"].append(f["key"])
         c["new"] = not c["jira"]
@@ -1276,7 +1282,7 @@ def render(report, template):
       <dl class="facts">
         <div><dt>Site tested</dt><dd>{E(report.get("baseline") or "")}. No public host was contacted.</dd></div>
         <div><dt>Crawl</dt><dd>Screaming Frog SEO Spider {E(str(m.get("sf_version", "?")))} rendered {E(crawl_phrase(npages, cov.get("distinct_pages_crawled")))} with JavaScript and ran axe-core on {"every one" if cov["axe_ran_on"] == npages else f'{cov["axe_ran_on"]} of the URLs'}. External links were not crawled.</dd></div>
-        <div><dt>Browser checks</dt><dd>Playwright keyboard, focus, zoom, reflow, text-spacing, hover, orientation, shortcut and pixel-contrast checks, with screenshots and crops, in {E(_browsers(cov["browsers"]) or "no browser")}. They ran on {n(len(reps), "page")} from {n(cov["templates_sampled"], "template")}: one typical page per template, and for templates of more than 50 pages also the page with the most words{states}.{skipped} {n(crashes or 0, "browser crash")} recorded. No screen reader was run; the accessibility tree stands in for one.</dd></div>
+        <div><dt>Browser checks</dt><dd>Playwright keyboard, focus, zoom, reflow, text-spacing, hover, orientation, shortcut and pixel-contrast checks, with screenshots and crops, in {E(_browsers(cov["browsers"]) or "no browser")}. They ran on {n(len(reps), "page")} from {n(cov["templates_sampled"], "template")}: one typical page per template, and for templates of more than 50 pages also the page with the most words{states}.{skipped} {n(crashes or 0, "browser crash")} recorded. No screen reader was run; Playwright's ARIA snapshot, computed from the page's markup, stands in for one.</dd></div>
         <div><dt>Confirmed and proposed</dt><dd>Confirmed evidence fails a criterion: an axe violation not set aside as a false positive, text below the contrast threshold in the rendered pixels, an open recorded finding, or a person's review. A browser-check failure on its own proposes a fail that a person confirms or overrides in manual.json. Missing Space on a control that Enter operates is a note, not a keyboard failure.</dd></div>
         <div><dt>Review step</dt><dd>Each criterion the evidence could not decide went to a review packet: the criterion's intent, a decision rule, the screenshots and crops, the leads and the known Jira issues. The reviewer proposed a verdict, a confidence and the steps to confirm it. A proposal never makes a criterion compliant; a person confirms or overrides it.</dd></div>
         <div><dt>Not applicable</dt><dd>{"Decided from a full-crawl inventory of media, forms and inputs, or by a recorded review." if cov["inventory_available"] else "No inventory columns in the crawl, so nothing was marked not applicable automatically."}</dd></div>
