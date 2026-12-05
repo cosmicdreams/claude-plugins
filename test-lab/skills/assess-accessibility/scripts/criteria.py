@@ -218,12 +218,17 @@ LEAD_CHECKS = {"keyboard-button-space"}
 # defect (for example a tab list built from list markup), so they are one root cause.
 WIDGET_STRUCTURE_RULES = {"aria-required-children", "aria-required-parent", "aria-roles", "aria-allowed-role"}
 
+# A widget whose items sit inside elements with an invalid role (aria-roles together with a
+# required-children or required-parent violation on the same pages).
+CONSEQUENCE_WIDGET_WRAPPER = ("An invalid ARIA role on the elements that wrap this tab list or widget's items breaks its required "
+                              "structure, so assistive technology may announce the items or the selected one inconsistently")
+
 # Plain-language consequences for the developer list, by axe rule and browser check.
 CONSEQUENCE_AXE = {
     "aria-hidden-focus": "Keyboard focus lands on controls that screen readers are told to ignore, so users hear nothing where they are",
-    "aria-required-children": "Screen readers announce this tab list or widget with the wrong structure, so users cannot tell how many items it has or which is selected",
-    "aria-required-parent": "Screen readers announce these tabs outside a tab list, so users cannot tell they are tabs",
-    "aria-roles": "An invalid ARIA role makes screen readers announce this element as nothing or as the wrong thing",
+    "aria-required-children": "This tab list or widget has an invalid ARIA structure: a role it needs inside it is missing, so assistive technology may announce its items or the selected one inconsistently",
+    "aria-required-parent": "These tabs or items sit outside the ARIA parent role they need, so assistive technology may not announce them as one widget",
+    "aria-roles": "An element uses an ARIA role that does not exist, so assistive technology may ignore it or announce the element inconsistently",
     "aria-allowed-attr": "An ARIA attribute this element does not support gives screen readers wrong or no information",
     "aria-valid-attr-value": "An ARIA attribute has an invalid value, so screen readers announce the wrong state or relationship",
     "aria-prohibited-attr": "An ARIA label on an element that cannot carry one is ignored by screen readers",

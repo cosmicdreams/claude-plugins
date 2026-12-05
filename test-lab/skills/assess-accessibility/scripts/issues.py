@@ -173,7 +173,7 @@ def group_contrast(doc, criterion="1.4.3", kinds=("text",)):
             key = (grp.get("kind", "text"), selector, tuple(grp.get("foreground") or ()))
             g = groups.setdefault(key, {
                 "criterion": criterion, "kind": key[0], "selector": key[1], "foreground": list(key[2]),
-                "backgrounds": set(), "texts": set(), "pages": set(), "templates": set(),
+                "backgrounds": set(), "texts": [], "crop_texts": [], "pages": set(), "templates": set(),
                 "browsers": set(), "states": set(), "instances": 0, "min_ratio": None,
                 "threshold": s.get("threshold"), "crops": [], "base_pages": set(), "state_pages": set(),
             })
@@ -186,19 +186,24 @@ def group_contrast(doc, criterion="1.4.3", kinds=("text",)):
                 g["state_pages"].add(f"{s.get('page')} ({s['state']})")
             else:
                 g["base_pages"].add(s.get("page"))
-            if s.get("text"):
-                g["texts"].add(" ".join(str(s["text"]).split())[:60])
+            t = " ".join(str(s.get("text") or "").split())[:60]
+            if t and t not in g["texts"]:
+                g["texts"].append(t)
             if s.get("ratio") is not None and (g["min_ratio"] is None or s["ratio"] < g["min_ratio"]):
                 g["min_ratio"] = round(s["ratio"], 2)
-            if len(g["crops"]) < 4:
-                g["crops"] += [c for c in s.get("crops", []) if c not in g["crops"]][:2]
+                g["min_background"] = list(s.get("background") or grp.get("background") or [])
+            if len(g["crops"]) < 4 and (new := [c for c in s.get("crops", []) if c not in g["crops"]][:2]):
+                g["crops"] += new
+                if t:
+                    g["crop_texts"].append(t)
     out = []
     for g in groups.values():
         g["pages_affected"], g["states_affected"] = len(g["base_pages"]), len(g["state_pages"])
         g["templates_affected"] = len(g["templates"])
-        for field in ("texts", "pages", "templates", "browsers", "states", "base_pages", "state_pages"):
+        for field in ("pages", "templates", "browsers", "states", "base_pages", "state_pages"):
             g[field] = sorted(g[field])
-        g["texts"] = g["texts"][:5]
+        # The title names the texts whose crops are shown first, then the others in reading order.
+        g["texts"] = list(dict.fromkeys(g.pop("crop_texts") + g["texts"]))[:5]
         g["backgrounds"] = [list(b) for b in sorted(g["backgrounds"])][:5]
         out.append(g)
     return sorted(out, key=lambda g: (-g["templates_affected"], -g["instances"], g["selector"]))

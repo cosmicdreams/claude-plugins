@@ -94,6 +94,14 @@ def pages_phrase(paths):
     return n(distinct, "page") + (f", with {n(variants, 'filter, sort or search variant')}" if variants else "")
 
 
+def crawl_phrase(urls, distinct):
+    """'705 distinct pages (784 URLs, including filter, sort and search variants)': query-string
+    variants of a page are URLs, not pages."""
+    if distinct is None or distinct >= urls:
+        return n(urls, "page")
+    return f"{distinct} distinct pages ({urls} URLs, including filter, sort and search variants)"
+
+
 def short_id(*parts):
     return hashlib.sha1("|".join(map(str, parts)).encode()).hexdigest()[:8]
 
@@ -143,6 +151,7 @@ def suppressions(manual, precision):
 def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=None, folders=None, precision=None):
     pages = frog["pages"]
     npages = len(pages)
+    crawled = crawl_phrase(npages, page_reach({path_of(u) for u in pages})[0])
     reps = pages_doc.get("pages", [])
     rep_paths = {r["path"] for r in reps}
     ev = defaultdict(lambda: {"fail": [], "pages": set(), "templates": set(), "sev": [], "leads": [],
@@ -161,6 +170,11 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
     set_aside = [{**suppress[c["id"]], "title": c["title"], "source": c["source"], "criteria": c["criteria"]}
                  for c in all_causes if c["id"] in suppress]
     suppressed_ids = {c["id"] for c in all_causes if c["id"] in suppress}
+    # A reviewer's note on why a cause happens (manual.json "notes"), shown with the cause.
+    notes = {x["id"]: x for x in manual.get("notes", []) or [] if x.get("id") and x.get("note")}
+    for c in causes:
+        if c["id"] in notes:
+            c["note"] = {k: notes[c["id"]].get(k) for k in ("note", "reviewer", "date")}
 
     # axe violations of WCAG-tagged rules are confirmed failures; best-practice rules are leads.
     for v in frog["violations"]:
@@ -177,8 +191,12 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
             continue
         for sc in c["criteria"]:
             for rule in c.get("rules") or [c["rule"]]:
+                part = (c.get("per_rule") or {}).get(rule) or {"instances": c["instances"], "title": c["title"],
+                                                               "criteria": c["criteria"]}
+                if sc not in part["criteria"]:
+                    continue
                 r = by_rule[(sc, rule)]
-                r["pages"] |= set(c["pages"]); r["n"] += c["instances"]; r["issue"] = r["issue"] or c["title"]
+                r["pages"] |= set(c["pages"]); r["n"] += part["instances"]; r["issue"] = r["issue"] or part["title"]
                 r["sev"].append(c["severity"])
     for (sc, rule), r in by_rule.items():
         e = ev[sc]
@@ -197,7 +215,8 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
     # 3. Playwright checks on representative pages and scripted states. A failure is automated
     # evidence only: it proposes a fail that a person confirms. Lead checks never fail.
     cres = defaultdict(lambda: {"pass": set(), "fail": defaultdict(lambda: {"pages": set(), "browsers": set(), "evidence": ""}),
-                                "inconclusive": 0, "dismissed": 0, "seen": set()})
+                                "inconclusive": 0, "dismissed": 0, "seen": set(),
+                                "combos": set(), "pass_combos": set(), "pass_templates": set()})
     space_only = set()
     for row in checks:
         if row.get("check") in C.LEAD_CHECKS:
@@ -209,6 +228,7 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
                 continue
             c = cres[sc]
             c["seen"].add((row.get("page"), row.get("browser")))
+            c["combos"].add((row.get("page"), row.get("state")))
             res = row.get("result")
             if res == "fail" and is_dismissed(row, dismissed):
                 c["dismissed"] += 1
@@ -220,6 +240,8 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
                 c["inconclusive"] += 1
             elif res == "pass":
                 c["pass"].add((row.get("page"), row.get("browser")))
+                c["pass_combos"].add((row.get("page"), row.get("state")))
+                c["pass_templates"].add(row.get("template") or row.get("page"))
     if space_only:
         ev["4.1.2"]["leads"].append(f"{n(len(space_only), 'button')} respond to Enter but not Space: a role-expectation "
                                     "note to review, not a keyboard failure")
@@ -245,7 +267,11 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
         if c["dismissed"]:
             e["leads"].append(f"{n(c['dismissed'], 'browser-check failure')} dismissed by a reviewer as false positives")
         if not c["fail"] and c["pass"]:
-            e["leads"].append(f"Browser checks passed on {n(len({p for p, _ in c['pass']}), 'template')} in "
+            # Pages and scripted states with at least one passing reading, out of those checked, and
+            # the templates they come from: a pass on one page is not a pass on its template.
+            e["leads"].append(f"Browser checks passed at least once on {len(c['pass_combos'])} of the "
+                              f"{len(c['combos'])} sampled pages and states "
+                              f"({n(len(c['pass_templates']), 'template')}) in "
                               f"{', '.join(sorted({b for _, b in c['pass']}))}")
 
     # 3b. Pixel contrast: text below threshold is a confirmed 1.4.3 failure; border and outline
@@ -361,7 +387,7 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
                      evidence=f"Not applicable per {rv.get('reviewer', '?')} on {rv.get('date', '?')}: {rv.get('note', '')}")
         elif cid in C.AXE_SITEWIDE_PASS and axe_everywhere:
             r.update(status="compliant", method="Screaming Frog axe",
-                     evidence=f"axe rules {', '.join(C.AXE_SITEWIDE_PASS[cid])} pass on all {npages} crawled pages")
+                     evidence=f"axe rules {', '.join(C.AXE_SITEWIDE_PASS[cid])} pass on all {crawled} crawled")
         elif cid in C.DECISIVE_CHECKS and decisive(cres.get(cid), rep_paths, browsers_run):
             r.update(status="compliant", method="Playwright (3 browsers)",
                      evidence=f"{C.DECISIVE_CHECKS[cid]} on all {n(len(rep_paths), 'sampled page')} "
@@ -377,7 +403,7 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
         elif cid in C.NOT_APPLICABLE_WHEN_ABSENT and absent(C.NOT_APPLICABLE_WHEN_ABSENT[cid]):
             what = " or ".join(dict.fromkeys(C.ABSENT_PHRASE[c] for c in C.NOT_APPLICABLE_WHEN_ABSENT[cid]))
             r.update(status="not_applicable", method="Screaming Frog inventory",
-                     evidence=f"No {what} on any of the {npages} crawled pages")
+                     evidence=f"No {what} on any of the {crawled} crawled")
         elif prop and prop["proposed"] != "undecided":
             r.update(status="proposed", method="Review proposal", evidence=prop["rationale"],
                      proposal={**{k: prop.get(k) for k in ("proposed", "confidence", "rationale", "evidence", "pages",
@@ -486,12 +512,24 @@ def merge_axe(causes):
             return head
         rules = list(dict.fromkeys(r for c in group for r in c.get("rules") or [c["rule"]]))
         targets = list(dict.fromkeys(c["target"] for c in group))
+        # Each rule keeps its own count and title, so a criterion row never repeats the merged total.
+        per_rule = {}
+        for c in group:
+            own = {c["rule"]: {"instances": c["instances"], "title": c["title"], "criteria": c["criteria"]}}
+            for rule, part in (c.get("per_rule") or own).items():
+                slot = per_rule.setdefault(rule, {"instances": 0, "title": part["title"], "criteria": []})
+                slot["instances"] += part["instances"]
+                slot["criteria"] = sorted(set(slot["criteria"]) | set(part["criteria"]))
         head.update(
+            per_rule=per_rule,
             rules=rules, target="; ".join(targets), criteria=sorted({x for c in group for x in c["criteria"]}),
             instances=sum(c["instances"] for c in group), third_party=any(c["third_party"] for c in group),
             merged_ids=[c["id"] for c in group])
         if len(rules) > 1:
             head["title"] = f"{head['title']} (and {n(len(rules) - 1, 'related rule')} on the same element)"
+        if "aria-roles" in rules and {"aria-required-children", "aria-required-parent"} & set(rules):
+            # The invalid role sits between the widget and its items: name that defect, not its symptoms.
+            head["consequence"] = C.CONSEQUENCE_WIDGET_WRAPPER
         return head
 
     axe = [c for c in causes if c["source"] == "axe" and not c.get("best_practice")]
@@ -505,6 +543,42 @@ def merge_axe(causes):
         key = ("widget", tuple(c["pages"])) if c["rule"] in C.WIDGET_STRUCTURE_RULES and len(c["pages"]) > 1 else c["id"]
         by_widget[key].append(c)
     return [fold(g) for g in by_widget.values()] + rest
+
+
+def _hex(rgb):
+    return "#" + "".join(f"{int(v):02X}" for v in rgb[:3])
+
+
+SNAPSHOT_ITEM = re.compile(r'^- (tab|option|menuitem|treeitem) "([^"]*)"(.*)$')
+
+
+def widget_exposure(cause, check_rows):
+    """What the browsers' accessibility trees still showed of an invalid widget on a sampled page:
+    the items and whether one is selected, so a structural defect is not overstated as a widget
+    nobody can use. None when no sampled page carries such items."""
+    pages = set(cause["pages"])
+    found = defaultdict(lambda: defaultdict(dict))  # page -> browser -> item name -> selected
+    role_of = {}
+    for row in check_rows:
+        if row.get("check") != "control-name-role-state" or row.get("page") not in pages or row.get("state"):
+            continue
+        m = SNAPSHOT_ITEM.match(str(_spec(row).get("snapshot") or "").strip())
+        if m:
+            role_of[row["page"]] = m[1]
+            found[row["page"]][row.get("browser")][m[2]] = "[selected]" in m[3]
+    if not found:
+        return None
+    page = max(found, key=lambda p: max(len(v) for v in found[p].values()))
+    per = found[page]
+    names = max(len(v) for v in per.values())
+    full = sorted(b for b, v in per.items() if len(v) == names)
+    selected = sorted(b for b, v in per.items() if any(v.values()))
+    role = role_of[page]
+
+    def joined(bs):
+        return " and ".join(_browsers(bs).rsplit(", ", 1))
+    return (f"The accessibility tree in {joined(full)} still lists all {names} {role}s on {page} by name"
+            + (f", with a selected {role} in {joined(selected)}" if selected else "") + ".")
 
 
 def root_causes(frog, check_rows, contrast, proposals, folders):
@@ -546,6 +620,9 @@ def root_causes(frog, check_rows, contrast, proposals, folders):
             "instances": b["instances"], "third_party": b["third_party"], "evidence": [],
         })
     causes = merge_axe(causes)
+    for c in causes:
+        if set(c.get("rules") or [c["rule"]]) & C.WIDGET_STRUCTURE_RULES and (seen := widget_exposure(c, check_rows)):
+            c["consequence"] = f"{c['consequence'].rstrip('.')}. {seen}"
     for g in issues.group_checks([r for r in check_rows if r.get("check") not in C.LEAD_CHECKS], folders):
         causes.append({
             "id": f"check-{g['check']}-{short_id(g['check'], g['subject'], *g['templates'])}", "source": "browser",
@@ -560,6 +637,8 @@ def root_causes(frog, check_rows, contrast, proposals, folders):
         })
     for g in issues.group_contrast(contrast):
         ratio = f"lowest {g['min_ratio']}:1 against {g['threshold']}:1" if g["min_ratio"] is not None else ""
+        if ratio and len(g["foreground"]) >= 3 and len(g.get("min_background") or []) >= 3:
+            ratio += f", {_hex(g['foreground'])} text on {_hex(g['min_background'])}"
         causes.append({
             "id": f"contrast-{short_id(g['selector'], g['foreground'])}", "source": "contrast", "rule": "pixel-contrast",
             "title": f"{', '.join(repr(t) for t in g['texts'][:2])} ({g['selector']})",
@@ -615,6 +694,43 @@ def element_words(cause):
     return set(re.findall(r"[a-z]{4,}", text))
 
 
+# Element types a ticket can name, and the tags and accessibility roles of a browser-check element.
+TICKET_TYPES = {"button": "button", "buttons": "button", "link": "link", "links": "link",
+                "dropdown": "combobox", "dropdowns": "combobox", "select": "combobox", "combobox": "combobox",
+                "field": "textbox", "fields": "textbox", "input": "textbox", "inputs": "textbox",
+                "textbox": "textbox", "checkbox": "checkbox", "checkboxes": "checkbox"}
+TAG_TYPES = {"BUTTON": "button", "A": "link", "SELECT": "combobox", "INPUT": "textbox", "TEXTAREA": "textbox"}
+
+
+def ticket_types(finding):
+    text = f"{finding.get('summary', '')} {finding.get('component', '')}".lower()
+    return {TICKET_TYPES[w] for w in re.findall(r"[a-z]+", text) if w in TICKET_TYPES}
+
+
+def cause_types(cause):
+    """Element types a browser-check cause names: from the sample's tag or accessibility snapshot.
+    Empty when the cause groups several elements, so nothing is ruled out."""
+    if re.match(r"\d+ elements on ", cause.get("title") or ""):
+        return set()
+    sample = cause.get("sample") or {}
+    if isinstance(sample, str):
+        try:
+            sample = json.loads(sample)
+        except ValueError:
+            return set()
+    if not isinstance(sample, dict):
+        return set()
+    out = set()
+    for el in (sample, sample.get("expected") or {}, sample.get("active") or {}):
+        if not isinstance(el, dict):
+            continue
+        if m := re.match(r"- (button|link|combobox|textbox|checkbox)\b", str(el.get("snapshot") or "")):
+            out.add(m[1])
+        elif el.get("tag") in TAG_TYPES:
+            out.add(TAG_TYPES[el["tag"]])
+    return out
+
+
 def match_findings(causes, findings, frog, sampled_templates):
     """Attach open recorded findings (Jira keys) to the root causes they describe."""
     from templates import template_key
@@ -649,8 +765,12 @@ def match_findings(causes, findings, frog, sampled_templates):
                 # Browser checks and contrast are generic, so they need the same page, or a shared
                 # header or footer component seen on at least half the sampled templates.
                 # On the same page, the ticket must also name something the cause names.
+                # A ticket that names another kind of element (filter buttons against an unlabelled
+                # drop-down) describes a different defect, even on the same page.
                 words = CHECK_WORDS.get(c["rule"], ())
+                named, seen = ticket_types(f), cause_types(c)
                 hit = (bool(set(f.get("criteria") or []) & set(c["criteria"])) and any(w in text for w in words)
+                       and not (named and seen and not named & seen)
                        and (shared or same_page and bool(cause_words(c) & set(re.findall(r"[a-z]{4,}", text)))))
             if hit:
                 c["jira"].append(f["key"])
@@ -692,6 +812,10 @@ def validate(report, findings, proposals, precision):
     scoped = [i for i in issues_out if i["criteria"]]
     sample = [s for s in (precision or []) if s.get("verdict") in ("true_positive", "false_positive", "uncertain")]
     tp = sum(s["verdict"] == "true_positive" for s in sample)
+    carried = defaultdict(int)
+    for s in sample:
+        if s.get("carried_from"):
+            carried[str(s["carried_from"])] += 1
     fp = sum(s["verdict"] == "false_positive" for s in sample)
     by_source = defaultdict(int)
     for s in sample:
@@ -713,7 +837,7 @@ def validate(report, findings, proposals, precision):
                              "uncertain": sum(s["verdict"] == "uncertain" for s in sample),
                              "precision": round(tp / (tp + fp), 3) if tp + fp else None,
                              "classified_by": sorted({s.get("classified_by") or "unrecorded" for s in sample}),
-                             "by_source": dict(by_source), "items": sample},
+                             "by_source": dict(by_source), "carried_from": dict(carried), "items": sample},
         "new_findings": [{k: c.get(k) for k in ("id", "source", "title", "consequence", "severity", "criteria",
                                                   "pages_affected", "templates_affected", "evidence", "pages")}
                          for c in new],
@@ -792,10 +916,10 @@ def reach_of(c):
 
 # Counts a proposal's rationale takes from the run instead of hard-coding them, so a proposal
 # carried into a later run cannot keep stale numbers: {{rows:<check>:<result>[:<browser>]}},
-# {{combos:<check>[:<result>]}} (distinct page-and-state combinations), {{pages:<check>[:<result>]}}
-# and {{timeouts}}.
+# {{combos:<check>[:<result>]}} (distinct page-and-state combinations), {{clean:<check>}} (combinations
+# where every reading passed), {{pages:<check>[:<result>]}} and {{timeouts}}.
 TOKEN = re.compile(r"\{\{\s*([a-z]+)((?::[A-Za-z0-9_.-]+)*)\s*\}\}")
-TOKEN_ARGS = {"rows": (2, 3), "combos": (1, 2), "pages": (1, 2), "timeouts": (0, 0)}
+TOKEN_ARGS = {"rows": (2, 3), "combos": (1, 2), "clean": (1, 1), "pages": (1, 2), "timeouts": (0, 0)}
 
 
 def token_problems(text):
@@ -823,6 +947,10 @@ def run_counts(text, rows, timeouts):
             return f"{len(sel):,}"
         if kind == "combos":
             return f"{len({(r.get('page'), r.get('state')) for r in sel}):,}"
+        if kind == "clean":
+            combos = {(r.get("page"), r.get("state")) for r in sel}
+            dirty = {(r.get("page"), r.get("state")) for r in sel if r.get("result") != "pass"}
+            return f"{len(combos - dirty):,}"
         return f"{len({r.get('page') for r in sel}):,}"
     return TOKEN.sub(one, text or "")
 
@@ -835,7 +963,11 @@ def timeout_phrase(t):
 
 def next_step(counts):
     return (f"Next: a person confirms or overrides the {n(counts['proposed'], 'proposed verdict')} and decides the "
-            f"{counts['needs_manual_check']} unassessed criteria; developers fix the confirmed barriers.")
+            f"{counts['needs_manual_check']} unassessed criteria with the reviewer worksheet, {WORKSHEET}; "
+            "developers fix the confirmed barriers.")
+
+
+WORKSHEET = "manual-worksheet.md"
 
 
 def barriers(causes, counts, anchor, limit=5):
@@ -916,13 +1048,14 @@ def render(report, template):
         # Proposed passes and not-applicables are counted in the verdict strip below.
         state = (f"assessment incomplete: {counts['not_compliant']} confirmed failing, "
                  f"{counts['proposed_fail']} proposed failing, {counts['needs_manual_check']} unassessed")
+    nxt = E(next_step(counts)).replace(WORKSHEET, f'<a href="{WORKSHEET}">{WORKSHEET}</a>')
     out = [head, f"""<div class="progress" role="region" aria-label="Assessment state">
     <p class="progress__verdict">{E(score["verdict"])}</p>
     <div class="progress__bar" aria-hidden="true">
       <span class="seg seg--fail" style="flex-grow:{counts["not_compliant"]}"></span><span class="seg seg--proposed" style="flex-grow:{counts["proposed"]}"></span><span class="seg seg--check" style="flex-grow:{counts["needs_manual_check"]}"></span><span class="seg seg--pass" style="flex-grow:{met}"></span>
     </div>
     <p class="progress__counts">{E(state[0].upper() + state[1:])}</p>
-    {"" if score.get("complete") else f'<p class="progress__counts"><strong>{E(next_step(counts))}</strong></p>'}
+    {"" if score.get("complete") else f'<p class="progress__counts"><strong>{nxt}</strong></p>'}
   </div>
 
   <main id="main" class="page-body">
@@ -931,7 +1064,11 @@ def render(report, template):
     # Coverage comes first.
     docs, crashes, disc = cov.get("documents_not_assessed"), cov.get("crashes"), cov.get("pages_discovered")
     reps = report["representatives"]
-    bits = [f"<strong>{npages}</strong> of {disc if disc is not None else npages} discovered pages scanned with axe-core",
+    distinct = cov.get("distinct_pages_crawled")
+    scanned = (f"<strong>{distinct}</strong> distinct pages ({npages} URLs, including filter, sort and search variants)"
+               if distinct is not None and distinct < npages else f"<strong>{npages}</strong> pages")
+    bits = [f"{scanned} scanned with axe-core"
+            + (f": {npages} of {disc} discovered URLs" if disc is not None and disc != npages else ": every discovered URL"),
             f"<strong>{cov['templates_sampled']}</strong> templates tested in {_browsers(cov['browsers']) or 'no browser'} "
             f"through {n(len(reps), 'page')}" + (f" and {n(cov['states'], 'scripted state')}" if cov.get("states") else ""),
             (n(crashes, "browser crash") if crashes is not None else "browser crashes not recorded")
@@ -1020,13 +1157,15 @@ def render(report, template):
             rating = "Unrated until a person confirms it" if sev == C.UNRATED else f"{sev} severity"
             evid = f" Evidence: {links(c['evidence'])}." if c.get("evidence") else ""
             what = c["title"] if c["source"] != "review" else f"Element: {c['title']}"
+            why = (f'<p>Cause: {E(c["note"]["note"].rstrip("."))}. <span class="muted">Noted by '
+                   f'{E(c["note"].get("reviewer") or "a reviewer")}.</span></p>') if c.get("note") else ""
             out.append(f"""
         <li class="item">
           <p class="item__key">{key}<span class="item__crit">{crit}</span></p>
           <div class="item__body">
             {flag}<h4>{E(c["consequence"].rstrip("."))}.</h4>
             <p>{E(what)}.{example}</p>
-            <p class="muted">Affects {reach}. Found by {E(how)}. {rating}.{evid}</p>
+            {why}<p class="muted">Affects {reach}. Found by {E(how)}. {rating}.{evid}</p>
           </div>
         </li>""")
         out.append("</ol>\n")
@@ -1067,7 +1206,7 @@ def render(report, template):
     if todo:
         out.append('      <h3 class="subhead">No verdict yet</h3>\n      <ol class="items items--check">')
         for r in todo:
-            lead = f'<p class="muted">{E("; ".join(r["leads"]))}.</p>' if r["leads"] else ""
+            lead = f'<p class="muted">{E("; ".join(r["leads"]).rstrip("."))}.</p>' if r["leads"] else ""
             out.append(f"""
         <li class="item">
           <p class="item__key"><a href="{anchor(r["id"])}">{r["id"]}</a><span>Level {r["level"]}</span></p>
@@ -1080,7 +1219,7 @@ def render(report, template):
     out.append("    </section>\n\n")
 
     thead = re.search(r'    <section aria-labelledby="detail-h">.*?</thead>\n', T, re.S)[0]
-    out.append(thead.replace(">Tickets<", ">Jira<"))
+    out.append(thead.replace(">Tickets<", ">Known Jira issues<"))
     for pk, pname in C.PRINCIPLES.items():
         pid = pname.lower()
         out.append(f'          <tbody id="tb-{pid}"><tr class="tr-p"><th colspan="9" scope="colgroup" id="tp-{pid}"><button type="button" class="ptoggle" aria-expanded="true" aria-controls="tb-{pid}"><span class="ptoggle__chev" aria-hidden="true"></span>{pname}</button></th></tr>')
@@ -1129,7 +1268,7 @@ def render(report, template):
       <h2 class="section" id="method-h">Method and scope</h2>
       <dl class="facts">
         <div><dt>Site tested</dt><dd>{E(report.get("baseline") or "")}. No public host was contacted.</dd></div>
-        <div><dt>Crawl</dt><dd>Screaming Frog SEO Spider {E(str(m.get("sf_version", "?")))} rendered {npages} HTML pages with JavaScript and ran axe-core on {cov["axe_ran_on"]}. External links were not crawled.</dd></div>
+        <div><dt>Crawl</dt><dd>Screaming Frog SEO Spider {E(str(m.get("sf_version", "?")))} rendered {E(crawl_phrase(npages, cov.get("distinct_pages_crawled")))} with JavaScript and ran axe-core on {"every one" if cov["axe_ran_on"] == npages else f'{cov["axe_ran_on"]} of the URLs'}. External links were not crawled.</dd></div>
         <div><dt>Browser checks</dt><dd>Playwright keyboard, focus, zoom, reflow, text-spacing, hover, orientation, shortcut and pixel-contrast checks, with screenshots and crops, in {E(_browsers(cov["browsers"]) or "no browser")}. They ran on {n(len(reps), "page")} from {n(cov["templates_sampled"], "template")}: one typical page per template, and for templates of more than 50 pages also the page with the most words{states}.{skipped} {n(crashes or 0, "browser crash")} recorded. No screen reader was run; the accessibility tree stands in for one.</dd></div>
         <div><dt>Confirmed and proposed</dt><dd>Confirmed evidence fails a criterion: an axe violation not set aside as a false positive, text below the contrast threshold in the rendered pixels, an open recorded finding, or a person's review. A browser-check failure on its own proposes a fail that a person confirms or overrides in manual.json. Missing Space on a control that Enter operates is a note, not a keyboard failure.</dd></div>
         <div><dt>Review step</dt><dd>Each criterion the evidence could not decide went to a review packet: the criterion's intent, a decision rule, the screenshots and crops, the leads and the known Jira issues. The reviewer proposed a verdict, a confidence and the steps to confirm it. A proposal never makes a criterion compliant; a person confirms or overrides it.</dd></div>
@@ -1149,7 +1288,10 @@ def render(report, template):
             prec = (f"{label} a sample of {n(ps['size'], 'reported root cause')}" + (f", stratified by source ({mix})" if mix else "")
                     + f": {ps['true_positive']} real defects, {ps['false_positive']} false positives"
                     + (f" and {ps['uncertain']} uncertain" if ps["uncertain"] else "")
-                    + ("; not confirmed by a person" if who == ["model"] else "") + ". False positives are set aside above.")
+                    + ("; not confirmed by a person" if who == ["model"] else "") + "."
+                    + "".join(f" {k} of the {ps['size']} classifications carry over unchanged from run {r}."
+                              for r, k in (ps.get("carried_from") or {}).items())
+                    + " False positives are set aside above.")
         else:
             prec = "No precision sample was recorded."
         scoped = (f" Counting only the {val['known_with_criteria']} that name a criterion, it matched "
@@ -1160,6 +1302,9 @@ def render(report, template):
             f'<td class="st"><span class="st__in">{mark(v["status"])}<span>{STATUS[v["status"]][1]}</span></span></td></tr>'
             for cid, v in val["per_criterion"].items())
         missed = ", ".join(i["key"] for i in val["issues"] if not i["found"]) or "none"
+        found_sum = sum(v["found"] for v in val["per_criterion"].values())
+        found_note = (f"One issue can name several criteria, so the Found column sums to {found_sum}, more than the "
+                      f"{n(val['found'], 'issue')} matched. " if found_sum > val["found"] else "")
         out.append(f"""      <h3 class="subhead" id="validation-h">Checked against known issues</h3>
       <p>This run matched {val["found"]} of {val["known"]} open Jira accessibility issues.{scoped} The issues decided no criterion, but the reviewers who proposed verdicts could see them, so this is a match count, not the recall of an independent test. {E(prec)} {n(len(val["new_findings"]), "rated root cause")} of Medium severity or higher match no open Jira issue; they carry the New badge above.</p>
       <div class="tablewrap" role="region" aria-label="Known issues by criterion, scrollable" tabindex="0">
@@ -1169,7 +1314,7 @@ def render(report, template):
           <tbody>{table}</tbody>
         </table>
       </div>
-      <p class="muted">Missed: {E(missed)}.</p>
+      <p class="muted">{E(found_note)}Missed: {E(missed)}.</p>
 """)
     out.append("    </section>\n\n")
     out.append(tail)

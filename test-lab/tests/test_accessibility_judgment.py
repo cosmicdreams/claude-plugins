@@ -498,5 +498,128 @@ class RoundTwoCounts(T.Base):
         self.assertTrue(judge.check_proposals(bad, Path(T.TMP.name), None))
 
 
+class RoundThreeWording(T.Base):
+    """Council round 3: distinct pages against URLs, per-rule counts, a qualified widget consequence,
+    element-type-aware Jira matching, and notes that follow the run data."""
+
+    frog = RoundTwoCounts.frog
+    page = RoundTwoCounts.page
+
+    def widget(self):
+        v = []
+        for page in ("/", "/about"):
+            kids = T.violation("aria-required-children", page)
+            kids["Location on Page"] = "#pills-tab"
+            v.append(kids)
+            for _ in range(2):
+                parent = T.violation("aria-required-parent", page)
+                parent["Location on Page"] = "#pills-tab > li > a"
+                roles = T.violation("aria-roles", page, impact="Serious")
+                roles["Location on Page"] = '.nav-item[role="pagination"]'
+                v += [parent, roles]
+        return v
+
+    def test_crawl_wording_says_distinct_pages_and_urls(self):
+        self.assertEqual(assess.crawl_phrase(784, 705),
+                         "705 distinct pages (784 URLs, including filter, sort and search variants)")
+        self.assertEqual(assess.crawl_phrase(4, 4), "4 pages")
+        extra = {"/about?sort=asc": ("page-node-type-page", 2), "/about?tag=x": ("page-node-type-page", 2)}
+        frog, pages = self.frog([T.violation("label", "/about")], extra_pages=extra)
+        page = self.page(assess.reduce(frog, pages, [], [], {}))
+        self.assertIn("<strong>4</strong> distinct pages (6 URLs, including filter, sort and search variants) scanned", page)
+        self.assertIn("rendered 4 distinct pages (6 URLs, including filter, sort and search variants) with JavaScript", page)
+        self.assertNotIn("6 discovered pages", page)
+
+    def test_merged_widget_rules_keep_their_own_counts(self):
+        frog, pages = self.frog(self.widget())
+        report = assess.reduce(frog, pages, [], [], {})
+        cause = next(c for c in report["root_causes"] if c["source"] == "axe")
+        self.assertEqual(cause["instances"], 10)
+        self.assertEqual({r: v["instances"] for r, v in cause["per_rule"].items()},
+                         {"aria-required-children": 2, "aria-required-parent": 4, "aria-roles": 4})
+        self.assertEqual(cause["consequence"], assess.C.CONSEQUENCE_WIDGET_WRAPPER)
+        rows = {r["id"]: r for r in report["criteria"]}
+        self.assertIn("aria-required-children: 2 instances", rows["1.3.1"]["evidence"])
+        self.assertIn("aria-required-parent: 4 instances", rows["1.3.1"]["evidence"])
+        self.assertNotIn("aria-roles", rows["1.3.1"]["evidence"])
+        self.assertIn("aria-roles: 4 instances", rows["4.1.2"]["evidence"])
+        self.assertNotIn("10 instances", rows["1.3.1"]["evidence"] + rows["4.1.2"]["evidence"])
+
+    def test_widget_cause_says_what_the_accessibility_tree_still_shows(self):
+        frog, pages = self.frog(self.widget())
+        rows = [check("4.1.2", "control-name-role-state", "/", b, {"snapshot": f'- tab "{name}"' + (" [selected]" if name == "A" else "")},
+                      result="pass", template="front") for b in ("chromium", "firefox") for name in "ABC"]
+        cause = next(c for c in assess.reduce(frog, pages, rows, [], {})["root_causes"] if c["source"] == "axe")
+        self.assertIn("may announce", cause["consequence"])
+        self.assertIn("The accessibility tree in Chromium and Firefox still lists all 3 tabs on / by name, "
+                      "with a selected tab in Chromium and Firefox.", cause["consequence"])
+
+    def test_ticket_naming_another_element_type_is_not_matched(self):
+        rows = [check("4.1.2", "control-name-role-state", "/about", b,
+                      {"element": "tag-filter", "label": "", "form": True, "snapshot": "- combobox:"}) for b in ("chromium", "firefox")]
+        tickets = [jira("MWS-519", ["4.1.2"], ["/about"], "[Restaurants] Filter dropdown has no label"),
+                   jira("MWS-520", ["2.4.7", "4.1.2"], ["/about"], "[Restaurants] Filter buttons have no focus indicator or selected state")]
+        tickets[0]["component"], tickets[1]["component"] = "Restaurant type filter", "Restaurant filter buttons"
+        frog, pages = self.frog()
+        report = assess.reduce(frog, pages, rows, jira_findings.convert(tickets), {})
+        cause = next(c for c in report["root_causes"] if c["rule"] == "control-name-role-state")
+        self.assertEqual(cause["jira"], ["MWS-519"])
+        self.assertEqual(report["validation"]["found"], 1)
+        button = check("4.1.2", "tab-focus-preserves-context", "/about", "chromium",
+                       {"expected": {"tag": "BUTTON", "text": ""}, "active": {"tag": "INPUT", "text": ""}})
+        self.assertEqual(assess.cause_types({"title": "unnamed button", "sample": button["evidence"]}), {"button", "textbox"})
+        self.assertEqual(assess.cause_types({"title": "3 elements on front", "sample": button["evidence"]}), set())
+
+    def test_pass_lead_counts_pages_states_and_templates(self):
+        rows = [check("2.4.3", "tab-stop-order", p, "chromium", {}, result="pass", template=t, state=st)
+                for p, t, st in (("/", "front", None), ("/about", "page", None), ("/about", "page", "menu open"))]
+        rows.append(check("2.4.3", "tab-stop-order", "/news/a", "chromium", {}, result="inconclusive", template="article"))
+        frog, pages = self.frog()
+        row = {r["id"]: r for r in assess.reduce(frog, pages, rows, [], {})["criteria"]}["2.4.3"]
+        self.assertIn("Browser checks passed at least once on 3 of the 4 sampled pages and states (2 templates)", row["evidence"])
+
+    def test_clean_token_counts_combinations_where_every_reading_passed(self):
+        rows = [check("2.1.2", "tab-traversal-exit", p, b, {}, result=r)
+                for p, b, r in (("/", "chromium", "pass"), ("/", "firefox", "inconclusive"),
+                                ("/a", "chromium", "pass"), ("/a", "firefox", "pass"))]
+        self.assertEqual(assess.run_counts("{{clean:tab-traversal-exit}} of {{combos:tab-traversal-exit}}", rows, []), "1 of 2")
+        self.assertEqual(assess.token_problems("{{clean:tab-traversal-exit}}"), [])
+        self.assertEqual(assess.token_problems("{{clean:tab-traversal-exit:pass}}"), ["{{clean:tab-traversal-exit:pass}}"])
+
+    def test_contrast_title_names_the_cropped_texts_and_the_colours(self):
+        doc = {"groups": [{"criterion": "1.4.3", "kind": "text", "selector": "a.nav-link", "foreground": [250, 250, 250],
+                           "background": [101, 118, 139], "samples": [
+                               {"page": "/b", "browser": "chromium", "text": "Zeta", "ratio": 4.45, "threshold": 4.5, "result": "fail",
+                                "background": [101, 118, 139], "crops": ["z.png", "z-bg.png"]},
+                               {"page": "/b", "browser": "chromium", "text": "Alpha", "ratio": 4.46, "threshold": 4.5, "result": "fail",
+                                "crops": ["a.png", "a-bg.png"]},
+                               {"page": "/a", "browser": "chromium", "text": "About", "ratio": 4.47, "threshold": 4.5, "result": "fail",
+                                "crops": ["c.png", "c-bg.png"]}]}]}
+        g = issues.group_contrast(doc)[0]
+        self.assertEqual(g["texts"][:2], ["Zeta", "Alpha"])
+        self.assertEqual(g["crops"], ["z.png", "z-bg.png", "a.png", "a-bg.png"])
+        frog, pages = self.frog()
+        cause = next(c for c in assess.reduce(frog, pages, [], [], {}, contrast=doc)["root_causes"] if c["source"] == "contrast")
+        self.assertTrue(cause["title"].startswith("'Zeta', 'Alpha'"))
+        self.assertIn("lowest 4.45:1 against 4.5:1, #FAFAFA text on #65768B", cause["consequence"])
+
+    def test_notes_carried_classifications_worksheet_and_jira_column_render(self):
+        frog, pages = self.frog([T.violation("label", "/about")])
+        f = jira_findings.convert([jira("MWS-1", ["1.3.1", "4.1.2"], ["/about"], "Field has no label", ["label"])])
+        precision = [{"id": "x", "verdict": "true_positive", "classified_by": "model", "source": "axe", "carried_from": "1748"},
+                     {"id": "y", "verdict": "true_positive", "classified_by": "model", "source": "axe"}]
+        report = assess.reduce(frog, pages, [], f, {}, precision=precision)
+        cid = next(c["id"] for c in report["root_causes"] if c["rule"] == "label")
+        report = assess.reduce(frog, pages, [], f, {"notes": [{"id": cid, "note": "The field has no label element", "reviewer": "Pat"}]},
+                               precision=precision)
+        page = self.page(report)
+        self.assertIn("Cause: The field has no label element.", page)
+        self.assertIn("Noted by Pat", page)
+        self.assertIn("1 of the 2 classifications carry over unchanged from run 1748.", page)
+        self.assertIn('<a href="manual-worksheet.md">manual-worksheet.md</a>', page)
+        self.assertIn(">Known Jira issues<", page)
+        self.assertIn("One issue can name several criteria, so the Found column sums to 2, more than the 1 issue matched.", page)
+
+
 if __name__ == "__main__":
     unittest.main()
