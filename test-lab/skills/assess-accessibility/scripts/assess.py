@@ -26,6 +26,7 @@ import html
 import json
 import math
 import re
+import subprocess
 import sys
 from collections import defaultdict
 from datetime import date
@@ -1023,6 +1024,18 @@ def barriers(causes, counts, anchor, limit=5):
 """)
 
 
+def pdf_report(out):
+    """Print report.html to report.pdf with scripts/checks/pdf.mjs; a failure warns, it does not stop the run."""
+    checks = Path(__file__).resolve().parent / "checks"
+    if not (checks / "node_modules").is_dir():
+        print(f"assess: report.pdf skipped; run npm ci in {checks} first", file=sys.stderr)
+        return
+    p = subprocess.run(["node", str(checks / "pdf.mjs"), str(out / "report.html"), str(out / "report.pdf")],
+                       cwd=checks, capture_output=True, text=True)
+    if p.returncode:
+        print(f"assess: report.pdf failed: {(p.stderr or p.stdout).strip()[-400:]}", file=sys.stderr)
+
+
 def render(report, template):
     T = template
     rows, counts, score, cov = report["criteria"], report["summary"], report["score"], report["coverage"]
@@ -1399,6 +1412,7 @@ def main(argv=None, *, frog=None):
     ap.add_argument("--baseline", default="")
     ap.add_argument("--meta", help="JSON with sf_version, crawl_db_id, commit, ...")
     ap.add_argument("--run-date", default=date.today().isoformat())
+    ap.add_argument("--pdf", action="store_true", help="also print report.pdf (needs the browser checks' node_modules)")
     ap.add_argument("--template", default=str(Path(__file__).resolve().parent.parent / "template" / "accessibility-report.html"))
     a = ap.parse_args(argv)
 
@@ -1435,6 +1449,8 @@ def main(argv=None, *, frog=None):
     (out / "report.json").write_text(json.dumps(report, indent=1))
     (out / "report.html").write_text(render(report, Path(a.template).read_text()))
     (out / "manual-worksheet.md").write_text(worksheet(report))
+    if a.pdf:
+        pdf_report(out)
     s, c = report["score"], report["summary"]
     rc = [x for x in report["root_causes"] if not x.get("third_party")]
     advice = sum(bool(x.get("best_practice")) for x in rc)

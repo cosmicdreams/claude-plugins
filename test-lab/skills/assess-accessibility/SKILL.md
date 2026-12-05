@@ -56,6 +56,7 @@ The run folder defaults to `<project>/analysis-reports/accessibility-<date-time>
 | File | What |
 | --- | --- |
 | `report.html` | The report: coverage line, verdict, 50-criterion board, root causes to fix by severity, proposals to confirm and criteria to check by hand, detail table, method with the known-issue validation |
+| `report.pdf` | The same report printed to Letter: tagged, with bookmarks and page numbers. Links to files in the run folder become plain text with a note saying where the evidence is; Jira and WCAG links stay live. `judge.py apply` reprints it |
 | `report.json` | Everything the report says, including `root_causes` and `validation`, for comparison and other tools |
 | `manual-worksheet.md` | Proposed verdicts to confirm and criteria a person must decide, with steps and automated leads |
 | `judgment/` | `<criterion>.md` review packets, `precision-sample.md`, `README.md`; the reviewer adds `proposals.json` and `precision.json` |

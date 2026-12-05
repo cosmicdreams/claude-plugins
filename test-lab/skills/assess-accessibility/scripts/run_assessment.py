@@ -182,7 +182,8 @@ def main(argv=None):
     site = a.site or meta.get("ddev_project") or project.name
     baseline = f"local DDEV {meta.get('ddev_project') or project.name}" + (f", commit {meta['commit']}" if meta.get("commit") else "")
     cli = ["--frog", str(frog_dir), "--pages", str(out / "pages.json"), "--checks", str(out / "checks"),
-           "--out", str(out), "--site", site, "--baseline", baseline, "--meta", str(out / "run-meta.json")]
+           "--out", str(out), "--site", site, "--baseline", baseline, "--meta", str(out / "run-meta.json"), "--pdf",
+           "--run-date", dt.date.today().isoformat()]
     for flag, val in (("--findings", a.findings), ("--manual", a.manual), ("--crawl-list", url_list)):
         if val:
             cli += [flag, str(Path(val).expanduser().resolve())]
