@@ -583,9 +583,11 @@ def widget_exposure(cause, check_rows):
     text = f"Playwright's ARIA snapshot in {joined(full)} still lists all {names} {role}s on {page} by name"
     if single:
         text += f", with one selected {role} in {joined(single)}"
-        rest = sorted(set(per) - set(single))
-        if rest:
-            text += f"; the {joined(rest)} reads did not show a single selected {role}"
+        for b in sorted(set(per) - set(single)):
+            k = sum(per[b].values())
+            text += (f"; the run's {_browsers([b])} reads, taken one {role} at a time, showed "
+                     + (f"every {role}" if k == len(per[b]) else f"{k} {role}s" if k else f"no {role}")
+                     + " as selected (see Cause)")
     return text + "."
 
 
@@ -1015,6 +1017,7 @@ def barriers(causes, counts, anchor, limit=5):
       <h2 class="section" id="top-h">Top confirmed barriers</h2>
       <ol class="items">{"".join(items)}
       </ol>
+      <p class="muted">Severity for an axe finding is axe-core's impact level for that kind of defect, not a test of the affected feature; each entry says what was observed.</p>
     </section>
 
 """)
@@ -1328,11 +1331,11 @@ def render(report, template):
         found_sum = sum(v["found"] for v in val["per_criterion"].values())
         found_note = (f"An issue counts as found under a criterion only when the evidence that matched it supports "
                       f"that criterion, so an issue matched overall can still be missed under another criterion it "
-                      f"names. "
+                      f"names. Matches through axe advice (best-practice) rules count as found. "
                       + (f"One issue can name several criteria, so the Found column sums to {found_sum} "
                          f"against {n(val['found'], 'issue')} matched. " if found_sum != val["found"] else ""))
         out.append(f"""      <h3 class="subhead" id="validation-h">Checked against known issues</h3>
-      <p>This run matched {val["found"]} of {val["known"]} open Jira accessibility issues.{scoped} The issues decided no criterion, but the reviewers who proposed verdicts could see them, so this is a match count, not the recall of an independent test. {E(prec)} {n(len(val["new_findings"]), "rated root cause")} of Medium severity or higher match no open Jira issue: the rated subset of the {sum(c["new"] for c in report["root_causes"] if not c.get("third_party"))} root causes with a New badge above.</p>
+      <p>This run matched {val["found"]} of {val["known"]} open Jira accessibility issues.{scoped} The issues decided no criterion, but the reviewers who proposed verdicts could see them, so this is a match count, not the recall of an independent test. {E(prec)} Of the {sum(c["new"] for c in report["root_causes"] if not c.get("third_party"))} root causes with a New badge above, which match no open Jira issue, {len(val["new_findings"])} are rated Medium or higher.</p>
       <div class="tablewrap" role="region" aria-label="Known issues by criterion, scrollable" tabindex="0">
         <table class="criteria vt">
           <caption>Known issues found and missed, and new root causes, by criterion</caption>
