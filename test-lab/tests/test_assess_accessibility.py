@@ -186,13 +186,17 @@ class Reducer(Base):
         self.assertEqual(rows["1.2.2"]["status"], "needs_manual_check")
 
     def test_decisive_check_needs_every_template_in_three_browsers(self):
+        _, rows = run(checks=check_rows("1.4.12"))
+        self.assertEqual(rows["1.4.12"]["status"], "compliant")
+        _, rows = run(checks=check_rows("1.4.12", browsers=("chromium", "firefox")))
+        self.assertEqual(rows["1.4.12"]["status"], "needs_manual_check")
+        _, rows = run(checks=check_rows("1.4.12", paths=["/", "/news/a"]))
+        self.assertEqual(rows["1.4.12"]["status"], "needs_manual_check")
+        _, rows = run(checks=check_rows("1.4.12") + check_rows("1.4.12", "inconclusive", ("webkit",), ["/"]))
+        self.assertEqual(rows["1.4.12"]["status"], "needs_manual_check")
+
+    def test_orientation_pass_is_never_decided_by_the_shallow_check(self):
         _, rows = run(checks=check_rows("1.3.4"))
-        self.assertEqual(rows["1.3.4"]["status"], "compliant")
-        _, rows = run(checks=check_rows("1.3.4", browsers=("chromium", "firefox")))
-        self.assertEqual(rows["1.3.4"]["status"], "needs_manual_check")
-        _, rows = run(checks=check_rows("1.3.4", paths=["/", "/news/a"]))
-        self.assertEqual(rows["1.3.4"]["status"], "needs_manual_check")
-        _, rows = run(checks=check_rows("1.3.4") + check_rows("1.3.4", "inconclusive", ("webkit",), ["/"]))
         self.assertEqual(rows["1.3.4"]["status"], "needs_manual_check")
 
     def test_non_decisive_passing_check_is_a_lead(self):

@@ -115,8 +115,9 @@ AXE_SITEWIDE_PASS = {
 
 # Criteria a passing Playwright check decides: at least one check row for every
 # representative page in every browser, all of them passing, none inconclusive.
+# 1.3.4 is not here: its check only compares the visible main landmark and h1 between
+# portrait and landscape and looks for a lock; it does not operate content or controls.
 DECISIVE_CHECKS = {
-    "1.3.4": "Content works in portrait and landscape",
     "2.1.2": "Focus can always leave every component with Tab and Shift+Tab",
     "2.1.4": "No single-character key shortcut fires",
     "1.4.12": "No text clipped with WCAG text spacing applied",
