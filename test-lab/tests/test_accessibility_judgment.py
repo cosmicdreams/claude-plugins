@@ -448,11 +448,11 @@ class RoundTwoCounts(T.Base):
         self.assertIn("1 confirmed WCAG root cause, 0 awaiting confirmation, and 1 advice item", page)
         self.assertIn("Advice, not a WCAG failure", page)
 
-    def test_next_step_comes_before_the_barrier_list(self):
+    def test_next_step_is_on_the_first_screen(self):
         frog, pages = self.frog([T.violation("label", "/about")])
         page = self.page(assess.reduce(frog, pages, [], [], {}))
-        top = page.index("Top confirmed barriers")
-        self.assertLess(page.index("Next: a person confirms", top), page.index('<ol class="items">', top))
+        self.assertLess(page.index("Next: a person confirms"), page.index("Coverage:"))
+        self.assertLess(page.index("Next: a person confirms"), page.index("Top confirmed barriers"))
 
     def test_use_of_colour_rule_has_a_plain_consequence(self):
         frog, pages = self.frog([T.violation("link-in-text-block", "/about", issue="Links Must Be Distinguishable")])

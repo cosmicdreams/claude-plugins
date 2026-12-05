@@ -92,7 +92,7 @@ The developer list groups defects by cause, never by criterion: one defect is on
 
 Severity uses the Velir scale: axe critical is Critical, serious is High, moderate and minor are Medium, best practice is Low. Pixel-contrast text below 3:1 is High; from 3:1 up to the threshold it is Medium. Browser-check and review causes are "Unrated until confirmed"; a person's fail, with an optional `severity`, rates them.
 
-The first screen gives the verdict and the assessment state ("Does not conform · assessment incomplete: X confirmed failing, Y proposed failing, Z unassessed"), the counts with proposed fail, pass and not applicable apart, the top five confirmed barriers with pages affected, and the next step.
+The first screen gives the verdict and the assessment state ("Does not conform · assessment incomplete: X confirmed failing, Y proposed failing, Z unassessed"), the counts with proposed fail, pass and not applicable apart, and the next step, in the state strip so it shows on the first screen at phone width, then the top five confirmed barriers with pages affected.
 
 A recorded finding matches an axe cause when it names the rule and shares a page or template, or names no page, unless the component it names is a different element that axe recorded for that rule on the finding's pages, as a violation or a lead (a Terminal C badge ticket does not match the flight-time contrast cause on the same page). A best-practice entry covers its whole rule. It matches a browser or contrast cause when it shares a criterion and a keyword for the check, and either names the same page and something the cause names, or describes a shared header or footer that the cause shows on at least half the sampled templates.
 

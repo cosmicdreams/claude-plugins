@@ -833,14 +833,18 @@ def timeout_phrase(t):
             + (f" (the same pages completed in {others.replace(', ', ' and ')})" if others else " (not assessed in another browser)"))
 
 
+def next_step(counts):
+    return (f"Next: a person confirms or overrides the {n(counts['proposed'], 'proposed verdict')} and decides the "
+            f"{counts['needs_manual_check']} unassessed criteria; developers fix the confirmed barriers.")
+
+
 def barriers(causes, counts, anchor, limit=5):
-    """The first screen: the top confirmed barriers in plain language and the next step."""
+    """The first screen: the top confirmed barriers in plain language. The next step sits in the
+    assessment-state strip above, so it is on the first screen at phone width."""
     top = [c for c in causes if not c.get("provisional") and not c.get("best_practice") and not c.get("third_party")
            and c["severity"] in ("Critical", "High", "Medium")][:limit]
-    nxt = (f"Next: a person confirms or overrides the {n(counts['proposed'], 'proposed verdict')} and decides the "
-           f"{counts['needs_manual_check']} unassessed criteria; developers fix the barriers below.")
     if not top:
-        return f'    <p class="lede">No confirmed barriers. {E(nxt)}</p>\n'
+        return '    <p class="lede">No confirmed barriers.</p>\n'
     items = []
     for c in top:
         crit = ", ".join(f'<a href="{anchor(x)}">{x}</a>' for x in c["criteria"])
@@ -855,7 +859,6 @@ def barriers(causes, counts, anchor, limit=5):
         </li>""")
     return (f"""    <section aria-labelledby="top-h">
       <h2 class="section" id="top-h">Top confirmed barriers</h2>
-      <p class="lede"><strong>{E(nxt)}</strong></p>
       <ol class="items">{"".join(items)}
       </ol>
     </section>
@@ -919,6 +922,7 @@ def render(report, template):
       <span class="seg seg--fail" style="flex-grow:{counts["not_compliant"]}"></span><span class="seg seg--proposed" style="flex-grow:{counts["proposed"]}"></span><span class="seg seg--check" style="flex-grow:{counts["needs_manual_check"]}"></span><span class="seg seg--pass" style="flex-grow:{met}"></span>
     </div>
     <p class="progress__counts">{E(state[0].upper() + state[1:])}</p>
+    {"" if score.get("complete") else f'<p class="progress__counts"><strong>{E(next_step(counts))}</strong></p>'}
   </div>
 
   <main id="main" class="page-body">
