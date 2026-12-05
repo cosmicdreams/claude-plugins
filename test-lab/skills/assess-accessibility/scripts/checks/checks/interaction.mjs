@@ -56,6 +56,8 @@ async function menus({ page, check, reset, selfTest, popupSample }) {
       // A transition started by page load would swallow the key press.
       if (!await settleWidgets(page)) return { focused: false, settled: false, changed: false };
       await trigger.focus();
+      // Some widgets open on focus; a key pressed during that animation is ignored too.
+      if (!await settleWidgets(page)) return { focused: true, settled: false, changed: false };
       const before = await triggerState(trigger);
       const count = await visible(targets).count();
       if (!await trigger.evaluate(node => node === document.activeElement)) {
@@ -100,7 +102,14 @@ async function menus({ page, check, reset, selfTest, popupSample }) {
       if (!await settleWidgets(page)) return [null, { element, enter, ...unsettled }];
       const clicked = page.url() === url &&
         (JSON.stringify(before) !== JSON.stringify(await triggerState(trigger)) || count !== await visible(targets).count());
-      return [clicked ? false : null, { element, enter, clicked }];
+      if (!clicked) return [null, { element, enter, clicked }];
+      // A click works and Enter did not: retest Enter once on a fresh load before failing, so a
+      // page whose scripts were still starting is not reported.
+      await reset();
+      const retest = await activate('Enter');
+      if (retest.changed) return [true, { element, enter, retest }];
+      return [retest.settled === false ? null : false, { element, enter, clicked, retest,
+        ...(retest.settled === false ? unsettled : {}) }];
     });
     if (activation && await visible(targets).count() > visibleBefore) {
       const opened = visible(targets).first();

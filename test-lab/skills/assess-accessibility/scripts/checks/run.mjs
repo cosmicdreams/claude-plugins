@@ -313,8 +313,8 @@ if (selfTest) {
       'direct-focus-preserves-context', 'tab-traversal-exit', 'native-tab-traversal',
       'keyboard-widget-activation', 'input-change-preserves-context'].includes(row.check));
     // An animated accordion is read once it settles, and a same-document address change is not navigation.
-    const settledWidget = clean.some(row => row.check === 'keyboard-widget-activation' && row.result === 'pass' &&
-      JSON.parse(row.evidence).element === 'animated-accordion');
+    const settledWidget = ['animated-accordion', 'focus-card'].every(element => clean.some(row =>
+      row.check === 'keyboard-widget-activation' && row.result === 'pass' && JSON.parse(row.evidence).element === element));
     const sameDocument = clean.some(row => row.check === 'input-change-preserves-context' && row.result === 'pass' &&
       JSON.parse(row.evidence).addressChanged);
     const linksReached = clean.some(row => row.check === 'tab-stop-order' && JSON.parse(row.evidence).tag === 'A');

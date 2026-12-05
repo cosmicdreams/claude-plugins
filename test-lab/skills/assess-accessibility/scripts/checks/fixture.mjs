@@ -115,6 +115,8 @@ export const cleanFixture = `<!doctype html>
   <div id="intro-panel" class="collapse show"><p>Introductory panel</p><p>It closes as the page loads</p></div>
   <button type="button" id="animated-accordion" aria-expanded="false" aria-controls="accordion-panel">Animated accordion</button>
   <div id="accordion-panel" class="collapse"><p>Accordion content</p></div>
+  <button type="button" id="focus-card" aria-expanded="false" aria-controls="focus-card-panel">Card that opens on focus</button>
+  <div id="focus-card-panel" class="collapse"><p>Card content</p></div>
   <label for="sort">Sort</label>
   <select id="sort"><option value="">Any order</option><option value="name">Name</option></select>
   <p id="one">One</p><p id="two">Two</p><p id="three">Three</p>
@@ -144,6 +146,18 @@ export const cleanFixture = `<!doctype html>
     const open = get('animated-accordion').getAttribute('aria-expanded') !== 'true';
     get('animated-accordion').setAttribute('aria-expanded', String(open));
     animate(get('accordion-panel'), open);
+  };
+  // Opens itself, animated, when focused; Enter toggles it once the animation ends.
+  get('focus-card').addEventListener('focus', () => {
+    if (busy || get('focus-card').getAttribute('aria-expanded') === 'true') return;
+    get('focus-card').setAttribute('aria-expanded', 'true');
+    animate(get('focus-card-panel'), true);
+  });
+  get('focus-card').onclick = () => {
+    if (busy) return;
+    const open = get('focus-card').getAttribute('aria-expanded') !== 'true';
+    get('focus-card').setAttribute('aria-expanded', String(open));
+    animate(get('focus-card-panel'), open);
   };
   get('sort').onchange = () => history.replaceState(null, '', '?sort=' + get('sort').value);
   document.getElementById('once').addEventListener('keydown', event => {
