@@ -401,5 +401,102 @@ class JudgeSteps(T.Base):
                 judge.apply(self.run_dir)
 
 
+class RoundTwoCounts(T.Base):
+    """Council round 2: distinct pages, advice items, component-aware Jira matching, run-data tokens."""
+
+    def frog(self, violations=(), incomplete=(), extra_pages=None):
+        saved = dict(T.PAGES)
+        T.PAGES.update(extra_pages or {})
+        try:
+            T.make_export(T.TMP.name, violations, incomplete)
+            return T.frog_inputs.load(T.TMP.name), T.pages_doc()
+        finally:
+            T.PAGES.clear()
+            T.PAGES.update(saved)
+
+    def page(self, report):
+        report.update(site="x", run_date="2026-12-04", baseline="local DDEV demo", meta={})
+        return assess.render(report, (Path(assess.__file__).parent.parent / "template" / "accessibility-report.html").read_text())
+
+    def test_query_string_variants_collapse_to_one_page(self):
+        self.assertEqual(assess.page_reach(["/a", "/a?sort=name", "/a?tag=24-Hour", "/b", "/b"]), (2, 2))
+        self.assertEqual(assess.page_reach(["/c?page=1"]), (1, 1))
+        self.assertEqual(assess.pages_phrase(["/c", "/c?x=1"]), "1 page, with 1 filter, sort or search variant")
+        self.assertEqual(assess.pages_phrase(["/c"]), "1 page")
+
+    def test_causes_and_criterion_rows_count_distinct_pages_with_variants_apart(self):
+        extra = {"/about?sort=asc": ("page-node-type-page", 2), "/about?tag=24-Hour": ("page-node-type-page", 2)}
+        frog, pages = self.frog([T.violation("label", p, impact="Critical")
+                                 for p in ("/about", "/about?sort=asc", "/about?tag=24-Hour")], extra_pages=extra)
+        report = assess.reduce(frog, pages, [], [], {})
+        cause = next(c for c in report["root_causes"] if c["rule"] == "label")
+        self.assertEqual((cause["pages_affected"], cause["variants_affected"]), (1, 2))
+        self.assertIn("1 page, with 2 filter, sort or search variants", assess.reach_of(cause))
+        row = {r["id"]: r for r in report["criteria"]}["4.1.2"]
+        self.assertEqual((row["pages_affected"], row["variants_affected"]), (1, 2))
+        self.assertIn("on 1 page, with 2 filter, sort or search variants", row["evidence"])
+        self.assertEqual(report["coverage"]["distinct_pages_crawled"], 4)
+        self.assertIn("1 of 4 + 2 variants", self.page(report))
+
+    def test_best_practice_rules_are_advice_outside_the_confirmed_total(self):
+        frog, pages = self.frog([T.violation("label", "/about"),
+                                 T.violation("landmark-unique", "/", guidelines="Best Practice", impact="Moderate")])
+        report = assess.reduce(frog, pages, [], [], {})
+        advice = next(c for c in report["root_causes"] if c["rule"] == "landmark-unique")
+        self.assertEqual((advice["severity"], advice["label"]), ("Low", assess.ADVICE))
+        page = self.page(report)
+        self.assertIn("1 confirmed WCAG root cause, 0 awaiting confirmation, and 1 advice item", page)
+        self.assertIn("Advice, not a WCAG failure", page)
+
+    def test_next_step_comes_before_the_barrier_list(self):
+        frog, pages = self.frog([T.violation("label", "/about")])
+        page = self.page(assess.reduce(frog, pages, [], [], {}))
+        top = page.index("Top confirmed barriers")
+        self.assertLess(page.index("Next: a person confirms", top), page.index('<ol class="items">', top))
+
+    def test_use_of_colour_rule_has_a_plain_consequence(self):
+        frog, pages = self.frog([T.violation("link-in-text-block", "/about", issue="Links Must Be Distinguishable")])
+        cause = next(c for c in assess.reduce(frog, pages, [], [], {})["root_causes"] if c["rule"] == "link-in-text-block")
+        self.assertNotEqual(cause["consequence"], cause["title"])
+        self.assertIn("colour", cause["consequence"])
+
+    def test_ticket_naming_another_element_of_a_broad_rule_is_not_matched(self):
+        times = T.violation("color-contrast", "/about")
+        times["Location on Page"] = ".flight-status-delayed.flight-table-row > .col-scheduled > .scheduled-time"
+        badge = T.violation("color-contrast", "/about")
+        badge["Location on Page"] = ".flight-table-row > .col-terminal > .terminal-block-wrapper-C > .gate-number"
+        tabs = T.violation("aria-required-children", "/")
+        tabs["Location on Page"] = "#pills-tab"
+        frog, pages = self.frog([times, tabs], [badge])
+        rows = [jira("MWS-516", ["1.4.3"], ["/about"], "[Flight Status] Flight times fail contrast", ["color-contrast"]),
+                jira("MWS-525", ["1.4.3"], ["/about"], "[Flight Status] Terminal C badge fails contrast", ["color-contrast"]),
+                jira("MWS-379", ["1.3.1"], ["/"], "[Homepage] ARIA roles must contain children", ["aria-required-children"])]
+        for row, component in zip(rows, ("Flight status time text", "Terminal C badge", "Homepage tab list")):
+            row["component"] = component
+        report = assess.reduce(frog, pages, [], jira_findings.convert(rows), {})
+        jira_of = {c["rule"]: c["jira"] for c in report["root_causes"]}
+        self.assertEqual(jira_of["color-contrast"], ["MWS-516"])
+        self.assertEqual(jira_of["aria-required-children"], ["MWS-379"])
+        self.assertEqual(report["validation"]["found"], 2)
+
+    def test_proposal_counts_come_from_run_data(self):
+        rows = [check("1.3.4", "phone-orientation", p, b, {}, result="pass", state=st)
+                for p, st in (("/", None), ("/", "menu open"), ("/a", None)) for b in ("chromium", "firefox")]
+        rows.append(check("2.5.3", "visible-label-in-name", "/", "webkit", {}, result="inconclusive"))
+        timeouts = [{"browser": "chromium", "count": 1, "items": [], "completed_in": ["firefox", "webkit"]}]
+        text = ("{{rows:phone-orientation:pass}} passes across {{combos:phone-orientation}} combinations on "
+                "{{pages:phone-orientation}} pages; {{rows:visible-label-in-name:inconclusive:webkit}} WebKit; {{timeouts}}.")
+        self.assertEqual(assess.run_counts(text, rows, timeouts),
+                         "6 passes across 3 combinations on 2 pages; 1 WebKit; "
+                         "1 Chromium timeout (the same pages completed in Firefox and WebKit).")
+        self.assertEqual(assess.run_counts("{{timeouts}}", rows, []), "no browser timeouts")
+        self.assertEqual(assess.token_problems(text), [])
+        self.assertEqual(assess.token_problems("{{rows:phone-orientation}} {{bogus:x}} {{pages"),
+                         ["{{rows:phone-orientation}}", "{{bogus:x}}", "an unclosed {{"])
+        bad = [{"criterion": "1.3.4", "proposed": "pass", "confidence": "high", "rationale": "{{passes}}",
+                "confirm_steps": ["x"]}]
+        self.assertTrue(judge.check_proposals(bad, Path(T.TMP.name), None))
+
+
 if __name__ == "__main__":
     unittest.main()

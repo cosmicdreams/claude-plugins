@@ -283,6 +283,11 @@ def prepare(run):
     readme = ["# Judgment", "", f"{len(todo)} criteria need a decision. Packets by principle:", ""]
     readme += [f"- {p}: {', '.join(ids)}" for p, ids in by_principle.items()]
     readme += ["", "Write judgment/proposals.json as a list of objects:", "", "```json", json.dumps([SCHEMA], indent=2), "```", "",
+               "Write counts from the browser checks as tokens, so `apply` fills them from this run's data and a",
+               "proposal reused in a later run cannot carry stale numbers: `{{rows:<check>:<result>[:<browser>]}}`,",
+               "`{{combos:<check>[:<result>]}}` (distinct page-and-state combinations), `{{pages:<check>[:<result>]}}`",
+               "and `{{timeouts}}`. Example: \"{{rows:phone-orientation:pass}} orientation checks passed across",
+               "{{combos:phone-orientation}} page and state combinations; {{timeouts}}.\"", "",
                "Then run `judge.py apply <run>`. A proposed fail with high confidence, pages and an element is",
                "listed as a defect labelled 'found by review, awaiting confirmation'.", ""]
     (out / "README.md").write_text("\n".join(readme))
@@ -308,6 +313,8 @@ def check_proposals(proposals, run, todo_ids):
                 problems.append(f"{where}: evidence {path} does not exist in the run folder")
         if p["proposed"] in ("fail", "pass", "not_applicable") and not p.get("confirm_steps"):
             problems.append(f"{where}: confirm_steps are required")
+        if bad := assess.token_problems(p["rationale"]):
+            problems.append(f"{where}: unknown or malformed run-data token {', '.join(bad)}")
     return problems
 
 

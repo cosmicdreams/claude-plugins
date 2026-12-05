@@ -239,6 +239,7 @@ CONSEQUENCE_AXE = {
     "image-alt": "Screen-reader users miss the information this image carries",
     "input-button-name": "Screen-reader users hear a button with no name and cannot tell what it does",
     "label": "Screen-reader users reach a form field with no label and cannot tell what to enter",
+    "link-in-text-block": "Links in body text look like the words around them, so people who cannot see the colour difference miss them",
     "link-name": "Screen-reader users hear a link with no name and cannot tell where it goes",
     "list": "Screen readers misreport this list, so users lose track of how many items it has",
     "listitem": "Screen readers misreport this list, so users lose track of how many items it has",
