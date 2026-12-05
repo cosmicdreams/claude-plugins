@@ -572,13 +572,20 @@ def widget_exposure(cause, check_rows):
     per = found[page]
     names = max(len(v) for v in per.values())
     full = sorted(b for b, v in per.items() if len(v) == names)
-    selected = sorted(b for b, v in per.items() if any(v.values()))
+    # One selected item is the expected state; several selected tells the user nothing.
+    single = sorted(b for b, v in per.items() if sum(v.values()) == 1)
+    many = sorted(b for b, v in per.items() if sum(v.values()) > 1)
     role = role_of[page]
 
     def joined(bs):
         return " and ".join(_browsers(bs).rsplit(", ", 1))
-    return (f"The accessibility tree in {joined(full)} still lists all {names} {role}s on {page} by name"
-            + (f", with a selected {role} in {joined(selected)}" if selected else "") + ".")
+    text = f"The accessibility tree in {joined(full)} still lists all {names} {role}s on {page} by name"
+    if single:
+        text += f", with one selected {role} in {joined(single)}"
+    if many:
+        text += (f"{'; but' if single else ', but'} in {joined(many)} several {role}s read as selected at once, "
+                 "so the current one cannot be told apart")
+    return text + "."
 
 
 def root_causes(frog, check_rows, contrast, proposals, folders):

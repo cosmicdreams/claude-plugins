@@ -552,7 +552,7 @@ class RoundThreeWording(T.Base):
         cause = next(c for c in assess.reduce(frog, pages, rows, [], {})["root_causes"] if c["source"] == "axe")
         self.assertIn("may announce", cause["consequence"])
         self.assertIn("The accessibility tree in Chromium and Firefox still lists all 3 tabs on / by name, "
-                      "with a selected tab in Chromium and Firefox.", cause["consequence"])
+                      "with one selected tab in Chromium and Firefox.", cause["consequence"])
 
     def test_ticket_naming_another_element_type_is_not_matched(self):
         rows = [check("4.1.2", "control-name-role-state", "/about", b,
@@ -619,6 +619,25 @@ class RoundThreeWording(T.Base):
         self.assertIn('<a href="manual-worksheet.md">manual-worksheet.md</a>', page)
         self.assertIn(">Known Jira issues<", page)
         self.assertIn("One issue can name several criteria, so the Found column sums to 2, more than the 1 issue matched.", page)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class WidgetExposure(unittest.TestCase):
+    def rows(self, browser, items):
+        return [{"check": "control-name-role-state", "page": "/", "browser": browser,
+                 "evidence": json.dumps({"snapshot": f'- tab "{n}"' + (" [selected]" if sel else "")})}
+                for n, sel in items]
+
+    def test_several_selected_is_not_called_a_selected_tab(self):
+        rows = (self.rows("chromium", [("A", True), ("B", True)])
+                + self.rows("firefox", [("A", True), ("B", False)]))
+        text = assess.widget_exposure({"pages": ["/"]}, rows)
+        self.assertIn("one selected tab in Firefox", text)
+        self.assertIn("in Chromium several tabs read as selected", text)
+        self.assertNotIn("one selected tab in Chromium", text)
 
 
 if __name__ == "__main__":
