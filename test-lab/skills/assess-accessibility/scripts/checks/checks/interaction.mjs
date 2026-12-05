@@ -245,18 +245,28 @@ async function inputs({ page, check, reset }) {
       const windows = page.context().pages().length;
       // A filter that records its value in the address with the History API keeps the same
       // document and focus; only a replaced document or a new window is a change of context.
-      await page.evaluate(() => { window.__assessSameDocument = true; });
+      await input.evaluate(node => { window.__assessSameDocument = true; window.__assessInput = node; });
       if (before.select) await input.selectOption({ index: before.option });
       else await page.keyboard.press('Space');
       await settle(page);
       await page.waitForLoadState('domcontentloaded');
-      const sameDocument = await page.evaluate(() => window.__assessSameDocument === true).catch(() => false);
-      const navigated = !sameDocument || page.context().pages().length !== windows;
-      const focused = !navigated && await input.evaluate(node => node === document.activeElement);
-      const changed = navigated || await input.evaluate((node, previous) =>
+      // An AJAX filter (Drupal Views) replaces the form and puts focus on the new copy of the
+      // control; wait for it, and count focus on a replacement with the same name as kept.
+      await page.waitForLoadState('networkidle', { timeout: 2500 }).catch(() => {});
+      await settleWidgets(page);
+      const kept = await page.evaluate(() => {
+        if (window.__assessSameDocument !== true) return null;
+        const old = window.__assessInput, active = document.activeElement;
+        return { focused: active === old || (!old.isConnected && Boolean(old.name) &&
+          active?.tagName === old.tagName && active.name === old.name), replaced: !old.isConnected };
+      }).catch(() => null);
+      const navigated = !kept || page.context().pages().length !== windows;
+      const focused = !navigated && kept.focused;
+      const changed = navigated || kept.replaced || await input.evaluate((node, previous) =>
         previous.select ? node.options[previous.option]?.selected : node.checked !== previous.checked, before);
       return [navigated || !focused ? false : changed ? true : null,
-        { element: before.element, navigated, focused, changed, addressChanged: page.url() !== url }];
+        { element: before.element, navigated, focused, changed, replaced: Boolean(kept?.replaced),
+          addressChanged: page.url() !== url }];
     });
   }
 }

@@ -316,7 +316,8 @@ if (selfTest) {
     const settledWidget = ['animated-accordion', 'focus-card'].every(element => clean.some(row =>
       row.check === 'keyboard-widget-activation' && row.result === 'pass' && JSON.parse(row.evidence).element === element));
     const sameDocument = clean.some(row => row.check === 'input-change-preserves-context' && row.result === 'pass' &&
-      JSON.parse(row.evidence).addressChanged);
+      JSON.parse(row.evidence).addressChanged) && clean.some(row => row.check === 'input-change-preserves-context' &&
+      row.result === 'pass' && JSON.parse(row.evidence).replaced);
     const linksReached = clean.some(row => row.check === 'tab-stop-order' && JSON.parse(row.evidence).tag === 'A');
     // Missing Space is a lead under 4.1.2, never a failure.
     const spaceLead = rows.some(row => row.browser === browser && row.check === 'keyboard-button-space' &&

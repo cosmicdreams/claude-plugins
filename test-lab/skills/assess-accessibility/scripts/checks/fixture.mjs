@@ -119,6 +119,8 @@ export const cleanFixture = `<!doctype html>
   <div id="focus-card-panel" class="collapse"><p>Card content</p></div>
   <label for="sort">Sort</label>
   <select id="sort"><option value="">Any order</option><option value="name">Name</option></select>
+  <form id="ajax-form"><label for="year">Year</label>
+  <select id="year" name="year"><option value="">Any year</option><option value="2025">2025</option></select></form>
   <p id="one">One</p><p id="two">Two</p><p id="three">Three</p>
 </main>
 <script>
@@ -159,6 +161,17 @@ export const cleanFixture = `<!doctype html>
     get('focus-card').setAttribute('aria-expanded', String(open));
     animate(get('focus-card-panel'), open);
   };
+  // An AJAX filter: the form is replaced 50 ms later, and focus moves to the new copy of the
+  // control once the request completes, as Drupal Views does.
+  const bindYear = () => get('year').addEventListener('change', () => setTimeout(() => {
+    const value = get('year').value;
+    get('ajax-form').innerHTML = get('ajax-form').innerHTML.replace('id="year"', 'id="year--2"');
+    get('year--2').value = value;
+    get('year--2').id = 'year';
+    bindYear();
+    setTimeout(() => get('year').focus(), 200);
+  }, 50));
+  bindYear();
   get('sort').onchange = () => history.replaceState(null, '', '?sort=' + get('sort').value);
   document.getElementById('once').addEventListener('keydown', event => {
     if (event.key === 'Tab') event.preventDefault();
