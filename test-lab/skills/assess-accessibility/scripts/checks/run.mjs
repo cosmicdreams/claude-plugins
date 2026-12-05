@@ -310,7 +310,13 @@ if (selfTest) {
     // Shift+Tab and the top of the document are not traps or changes of context.
     const clean = rows.filter(row => row.browser === browser && row.page === cleanPath);
     const falseAlarms = clean.filter(row => row.result === 'fail' && ['tab-focus-preserves-context',
-      'direct-focus-preserves-context', 'tab-traversal-exit', 'native-tab-traversal'].includes(row.check));
+      'direct-focus-preserves-context', 'tab-traversal-exit', 'native-tab-traversal',
+      'keyboard-widget-activation', 'input-change-preserves-context'].includes(row.check));
+    // An animated accordion is read once it settles, and a same-document address change is not navigation.
+    const settledWidget = clean.some(row => row.check === 'keyboard-widget-activation' && row.result === 'pass' &&
+      JSON.parse(row.evidence).element === 'animated-accordion');
+    const sameDocument = clean.some(row => row.check === 'input-change-preserves-context' && row.result === 'pass' &&
+      JSON.parse(row.evidence).addressChanged);
     const linksReached = clean.some(row => row.check === 'tab-stop-order' && JSON.parse(row.evidence).tag === 'A');
     // Missing Space is a lead under 4.1.2, never a failure.
     const spaceLead = rows.some(row => row.browser === browser && row.check === 'keyboard-button-space' &&
@@ -334,6 +340,7 @@ if (selfTest) {
     return [...missingCriteria, ...missingChecks, ...missingContrast, ...(normalizedLabel ? [] : ['normalized-label']),
       ...falseAlarms.map(row => `false-alarm-${row.check}`), ...(linksReached ? [] : ['links-in-tab-order']),
       ...(spaceLead ? [] : ['space-lead']), ...(deferredCause ? [] : ['deferred-cause']),
+      ...(settledWidget ? [] : ['settled-widget']), ...(sameDocument ? [] : ['same-document-filter']),
       ...(crashRetry ? [] : ['renderer-crash-retry']), ...(stableText ? [] : ['stable-text-contrast'])]
       .map(item => `${browser}:${item}`);
   });

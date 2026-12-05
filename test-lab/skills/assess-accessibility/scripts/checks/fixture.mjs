@@ -8,6 +8,8 @@ export const fixture = `<!doctype html>
   #zoom { overflow: hidden; width: 145px; height: 22px; white-space: nowrap; }
   #spacing { overflow: hidden; width: 104px; white-space: nowrap; }
   #wide { width: 420px; }
+  .collapse:not(.show) { display: none; }
+  .collapsing { overflow: hidden; }
   @media (orientation: landscape) and (max-height: 450px) { h1 { display: none; } }
 </style>
 <main>
@@ -22,7 +24,7 @@ export const fixture = `<!doctype html>
   <a id="space-broken" role="button" href="#space-panel" aria-expanded="false" aria-controls="space-panel">Enter-only button</a>
   <div id="space-panel" hidden>Expandable content</div>
   <div id="click-only" role="button" tabindex="0" aria-expanded="false" aria-controls="click-panel">Click-only button</div>
-  <div id="click-panel" hidden>Expandable content</div>
+  <div id="click-panel" class="collapse">Expandable content</div>
   <p style="color:#aaa;background:#fff">Low contrast sample</p>
   <button style="border:2px solid #eee; background:#fff">Low contrast border</button>
   <button id="low-focus">Low contrast focus outline</button>
@@ -46,15 +48,34 @@ export const fixture = `<!doctype html>
 </main>
 <script>
   const get = id => document.getElementById(id);
+  // A collapse that animates for 600 ms, during which it ignores input, as Bootstrap's does.
+  let busy = false;
+  const animate = (panel, open) => {
+    busy = true;
+    panel.classList.remove('collapse', 'show');
+    panel.classList.add('collapsing');
+    const height = panel.scrollHeight + 'px';
+    panel.animate([{ height: open ? '0px' : height }, { height: open ? height : '0px' }], { duration: 600 })
+      .finished.then(() => {
+        panel.classList.remove('collapsing');
+        panel.classList.add('collapse');
+        if (open) panel.classList.add('show');
+        busy = false;
+      });
+  };
   get('focus-move').addEventListener('focus', () => { location.hash = 'spacing'; });
   get('deferred-move').addEventListener('focus', () => setTimeout(() => get('deferred-landing').focus(), 250));
-  for (const [id, panel] of [['space-broken', 'space-panel'], ['click-only', 'click-panel']]) {
-    get(id).onclick = event => {
-      event.preventDefault();
-      get(id).setAttribute('aria-expanded', 'true');
-      get(panel).hidden = false;
-    };
-  }
+  get('space-broken').onclick = event => {
+    event.preventDefault();
+    get('space-broken').setAttribute('aria-expanded', 'true');
+    get('space-panel').hidden = false;
+  };
+  // Animated, and operable by mouse only: Enter does nothing, so it must fail.
+  get('click-only').onclick = () => {
+    if (busy) return;
+    get('click-only').setAttribute('aria-expanded', 'true');
+    animate(get('click-panel'), true);
+  };
   get('trap').addEventListener('keydown', event => {
     if (event.key === 'Tab') event.preventDefault();
   });
@@ -74,9 +95,14 @@ export const fixture = `<!doctype html>
 // context. A button pulls focus into an off-screen field after a delay, as an expanding search
 // field does, so a fast traversal sees focus move while it is several stops further on. Another
 // button swallows the first Tab only, as headless Firefox does at the top of the document; one
-// unchanged stop is not a trap when Tab and Shift+Tab then leave it.
+// unchanged stop is not a trap when Tab and Shift+Tab then leave it. An accordion animates and
+// ignores input while it does, and a filter writes its value to the address in the same document.
 export const cleanFixture = `<!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Accessibility positive control</title>
+<style>
+  .collapse:not(.show) { display: none; }
+  .collapsing { overflow: hidden; }
+</style>
 <main>
   <h1>Positive control</h1>
   <a id="top-link" href="#one">First link</a>
@@ -86,9 +112,40 @@ export const cleanFixture = `<!doctype html>
   <button type="button">Plain button</button>
   <button type="button" id="once">Holds focus once</button>
   <a href="#three">Third link</a>
+  <div id="intro-panel" class="collapse show"><p>Introductory panel</p><p>It closes as the page loads</p></div>
+  <button type="button" id="animated-accordion" aria-expanded="false" aria-controls="accordion-panel">Animated accordion</button>
+  <div id="accordion-panel" class="collapse"><p>Accordion content</p></div>
+  <label for="sort">Sort</label>
+  <select id="sort"><option value="">Any order</option><option value="name">Name</option></select>
   <p id="one">One</p><p id="two">Two</p><p id="three">Three</p>
 </main>
 <script>
+  const get = id => document.getElementById(id);
+  // A collapse that animates for 600 ms and ignores input meanwhile, as Bootstrap's does. One
+  // runs as the page loads, so a key pressed straight after loading is swallowed; Enter works
+  // once it has finished.
+  let busy = false;
+  const animate = (panel, open) => {
+    busy = true;
+    panel.classList.remove('collapse', 'show');
+    panel.classList.add('collapsing');
+    const height = panel.scrollHeight + 'px';
+    panel.animate([{ height: open ? '0px' : height }, { height: open ? height : '0px' }], { duration: 600 })
+      .finished.then(() => {
+        panel.classList.remove('collapsing');
+        panel.classList.add('collapse');
+        if (open) panel.classList.add('show');
+        busy = false;
+      });
+  };
+  animate(get('intro-panel'), false);
+  get('animated-accordion').onclick = () => {
+    if (busy) return;
+    const open = get('animated-accordion').getAttribute('aria-expanded') !== 'true';
+    get('animated-accordion').setAttribute('aria-expanded', String(open));
+    animate(get('accordion-panel'), open);
+  };
+  get('sort').onchange = () => history.replaceState(null, '', '?sort=' + get('sort').value);
   document.getElementById('once').addEventListener('keydown', event => {
     if (event.key === 'Tab') event.preventDefault();
   }, { once: true });

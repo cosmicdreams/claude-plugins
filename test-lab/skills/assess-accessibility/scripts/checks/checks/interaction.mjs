@@ -5,6 +5,22 @@ const popups = 'dialog:visible, [role=dialog]:visible, [role=alertdialog]:visibl
 const visible = locator => locator.filter({ visible: true });
 const settle = page => page.waitForTimeout(100);
 
+// Widgets that animate (a Bootstrap panel while it is `collapsing`) ignore input and report a
+// half-finished state until the transition ends. Wait, within a bound, until no transition class
+// remains and every finite animation has finished; endless ones (spinners, marquees) are ignored.
+// Returns false if the page never settles, so the caller records inconclusive, not fail.
+async function settleWidgets(page, timeout = 2500) {
+  await settle(page);
+  return page.waitForFunction(() => !document.querySelector('.collapsing, .showing, .hiding') &&
+    document.getAnimations().every(animation => animation.playState !== 'running' ||
+      !Number.isFinite(animation.effect?.getComputedTiming().endTime)),
+  null, { timeout, polling: 50 }).then(() => true, error => {
+    if (error.name === 'TimeoutError') return false;
+    throw error;
+  });
+}
+const unsettled = { reason: 'The widget was still animating after 2.5 s, so its state could not be read' };
+
 async function popupTargets(page, trigger) {
   const selector = await trigger.evaluate(node => {
     const references = [node.getAttribute('aria-controls'), node.getAttribute('popovertarget'), node.getAttribute('aria-describedby')];
@@ -37,6 +53,8 @@ async function menus({ page, check, reset, selfTest, popupSample }) {
       node.matches('summary,[aria-expanded],[aria-haspopup],[aria-controls],[popovertarget]'));
     const isButton = hasActivation && await trigger.evaluate(node => node.matches('button, [role~="button"], input[type=button], input[type=submit]'));
     const activate = async key => {
+      // A transition started by page load would swallow the key press.
+      if (!await settleWidgets(page)) return { focused: false, settled: false, changed: false };
       await trigger.focus();
       const before = await triggerState(trigger);
       const count = await visible(targets).count();
@@ -44,11 +62,11 @@ async function menus({ page, check, reset, selfTest, popupSample }) {
         return { before, focused: false, changed: false };
       }
       await page.keyboard.press(key);
-      await settle(page);
+      const settled = await settleWidgets(page);
       const after = await triggerState(trigger);
       const visibleAfter = await visible(targets).count();
-      return { before, after, visibleBefore: count, visibleAfter, focused: true,
-        changed: JSON.stringify(before) !== JSON.stringify(after) || count !== visibleAfter };
+      return { before, after, visibleBefore: count, visibleAfter, focused: true, settled,
+        changed: settled && (JSON.stringify(before) !== JSON.stringify(after) || count !== visibleAfter) };
     };
     if (isButton) {
       // A lead, never a failure. Enter operating the control satisfies 2.1.1; a button role that
@@ -68,16 +86,18 @@ async function menus({ page, check, reset, selfTest, popupSample }) {
     const activation = hasActivation && await check('2.1.1', 'keyboard-widget-activation', async () => {
       const enter = await activate('Enter');
       if (enter.changed) return [true, { element, enter }];
+      if (enter.settled === false) return [null, { element, enter, ...unsettled }];
       // A click is a control experiment: some aria-controls merely labels a relationship.
       await reset();
       if (!await trigger.evaluate(node => node.matches('summary,[aria-expanded],[aria-haspopup],[popovertarget]'))) {
         return [null, { element, enter, reason: 'No activation behavior identified' }];
       }
+      if (!await settleWidgets(page)) return [null, { element, enter, ...unsettled }];
       const before = await triggerState(trigger);
       const count = await visible(targets).count();
       const url = page.url();
       await trigger.click();
-      await settle(page);
+      if (!await settleWidgets(page)) return [null, { element, enter, ...unsettled }];
       const clicked = page.url() === url &&
         (JSON.stringify(before) !== JSON.stringify(await triggerState(trigger)) || count !== await visible(targets).count());
       return [clicked ? false : null, { element, enter, clicked }];
@@ -214,15 +234,20 @@ async function inputs({ page, check, reset }) {
       await input.focus();
       const url = page.url();
       const windows = page.context().pages().length;
+      // A filter that records its value in the address with the History API keeps the same
+      // document and focus; only a replaced document or a new window is a change of context.
+      await page.evaluate(() => { window.__assessSameDocument = true; });
       if (before.select) await input.selectOption({ index: before.option });
       else await page.keyboard.press('Space');
       await settle(page);
-      const navigated = page.url() !== url || page.context().pages().length !== windows;
+      await page.waitForLoadState('domcontentloaded');
+      const sameDocument = await page.evaluate(() => window.__assessSameDocument === true).catch(() => false);
+      const navigated = !sameDocument || page.context().pages().length !== windows;
       const focused = !navigated && await input.evaluate(node => node === document.activeElement);
       const changed = navigated || await input.evaluate((node, previous) =>
         previous.select ? node.options[previous.option]?.selected : node.checked !== previous.checked, before);
       return [navigated || !focused ? false : changed ? true : null,
-        { element: before.element, navigated, focused, changed }];
+        { element: before.element, navigated, focused, changed, addressChanged: page.url() !== url }];
     });
   }
 }
