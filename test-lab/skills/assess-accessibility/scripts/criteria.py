@@ -133,7 +133,8 @@ PROPOSED_PASS_CHECKS = {
     "1.4.10": "No horizontal scrolling at 320 CSS pixels outside exempt tables, maps and scroll regions",
     "1.4.13": "Every popup that hover or focus opened stayed open, could be hovered and closed with Escape",
     "2.1.1": "Tab reached the end of each page both ways and every disclosure widget found operated with Enter",
-    "2.4.3": "No tab stop was hidden or in positive tab order, and Escape returned focus to each menu or dialog trigger",
+    "2.4.3": ("No tab stop was hidden, off-screen or in positive tab order, focus never fell to the page body before the "
+              "end, and Escape returned focus to each menu or dialog trigger"),
 }
 
 # Criteria decided by the standard itself.
@@ -226,7 +227,7 @@ def contrast_severity(ratio):
 
 # Checks whose result is only ever a lead. Missing Space on a control Enter operates satisfies
 # 2.1.1 and is at most a role-expectation note under 4.1.2.
-LEAD_CHECKS = {"keyboard-button-space"}
+LEAD_CHECKS = {"keyboard-button-space", "focus-order-visual-jump"}
 
 # axe rules that describe one widget's role structure. On exactly the same pages they are one
 # defect (for example a tab list built from list markup), so they are one root cause.
@@ -310,4 +311,10 @@ CONSEQUENCE_CHECK = {
     "printable-key-context": "A single key press triggers an action the user did not ask for",
     "phone-orientation": "The page only works in one orientation",
     "pixel-contrast": "Low-vision users may not be able to read this text against its background",
+    "focus-lost-to-body": "Focus falls to the page itself partway down, so keyboard users lose their place and must start again",
+    "auto-moving-content": "Content keeps moving with no way to pause it, which distracts users and hides text before they can read it",
+    "flash-threshold": "Content flashes more than three times a second over a large area, which can trigger seizures",
+    "self-navigation": "The page reloads or moves on by itself, so users lose their place before they finish reading",
+    "form-error-text": "An invalid form submission is shown only by colour or not at all, so users cannot tell what to fix",
+    "form-error-suggestion": "The error message says an entry is wrong but not how to correct it",
 }

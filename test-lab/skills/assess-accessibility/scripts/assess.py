@@ -64,6 +64,9 @@ CHECK_WORDS = {
     "form-control-label": ("label",), "input-change-preserves-context": ("filter", "select", "change"),
     "native-tab-traversal": ("trap", "escape", "stuck", "tab"), "tab-traversal-exit": ("trap", "escape", "stuck", "tab"),
     "narrow-reflow": ("320", "scroll", "reflow"), "pixel-contrast": ("contrast",),
+    "focus-lost-to-body": ("focus",), "auto-moving-content": ("carousel", "slider", "pause", "moving", "animation"),
+    "flash-threshold": ("flash", "seizure"), "self-navigation": ("refresh", "reload", "timeout", "redirect"),
+    "form-error-text": ("error", "validation"), "form-error-suggestion": ("error", "validation"),
 }
 
 
@@ -274,10 +277,12 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
     cres = defaultdict(lambda: {"pass": set(), "fail": defaultdict(lambda: {"pages": set(), "browsers": set(), "evidence": ""}),
                                 "inconclusive": 0, "dismissed": 0, "seen": set(),
                                 "combos": set(), "pass_combos": set(), "pass_templates": set(), "pass_states": set()})
-    space_only = set()
+    space_only, jumps = set(), set()
     for row in checks:
         if row.get("check") in C.LEAD_CHECKS:
-            if _spec(row).get("spaceOnly") or row.get("result") == "fail":
+            if row.get("check") == "focus-order-visual-jump":
+                jumps.add((row.get("page"), row.get("state")))
+            elif _spec(row).get("spaceOnly") or row.get("result") == "fail":
                 space_only.add(str(_spec(row).get("element")))
             continue
         for sc in re.findall(r"\d\.\d\.\d+", str(row.get("criterion", ""))):
@@ -300,6 +305,11 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
                 c["pass_combos"].add((row.get("page"), row.get("state")))
                 c["pass_states"].add((row.get("page"), row.get("state"), row.get("browser")))
                 c["pass_templates"].add(row.get("template") or row.get("page"))
+    if jumps:
+        # A lead for a person: it does not block the 2.4.3 proposed pass, because a jump up the
+        # page can be the intended order.
+        ev["2.4.3"]["leads"].append(f"Focus moves well up the page within one region on {n(len(jumps), 'sampled page-state')}: "
+                                    "see focus-order.json and page-focus-order.png in the evidence folders")
     if space_only:
         ev["4.1.2"]["leads"].append(f"{n(len(space_only), 'button')} respond to Enter but not Space: a role-expectation "
                                     "note to review, not a keyboard failure")

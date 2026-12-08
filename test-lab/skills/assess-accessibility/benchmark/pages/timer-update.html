@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Updates in place</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<main>
+  <h1>Updates in place</h1>
+  <!-- Clean look-alike: a message changes once after two seconds; the page does not reload. -->
+  <p id="status" role="status">Checking departures…</p>
+</main>
+<script>setTimeout(() => { document.getElementById('status').textContent = 'Departures are up to date.'; }, 2000);</script></html>

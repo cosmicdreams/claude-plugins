@@ -12,13 +12,98 @@ const focus = page => page.evaluate(() => {
     id: element.getAttribute('data-assess-focus'),
     text: element.textContent.trim().slice(0, 70),
     hidden: rect.width <= 1 || rect.height <= 1 ||
-      style.opacity === '0' || Boolean(element.closest('[aria-hidden="true"]')),
+      style.opacity === '0' || Boolean(element.closest('[aria-hidden="true"]')) ||
+      // Wholly cut off by an ancestor that clips its overflow (a menu collapsed to no height).
+      (() => {
+        for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
+          const clip = getComputedStyle(node);
+          if (clip.overflowX === 'visible' && clip.overflowY === 'visible') continue;
+          const box = node.getBoundingClientRect();
+          if (Math.min(rect.right, box.right) - Math.max(rect.left, box.left) <= 1 ||
+            Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top) <= 1) return true;
+        }
+        return false;
+      })(),
     positive: element.tabIndex > 0,
     // Outside the document or clipped away: a field a person cannot see even after scrolling.
     offscreen: rect.right + scrollX <= 0 || rect.bottom + scrollY <= 0 || style.visibility === 'hidden' ||
       /rect\(0(px)?,? *0(px)?,? *0(px)?,? *0(px)?\)|inset\(50%\)/.test(`${style.clip} ${style.clipPath}`),
+    // Focus scrolls an element into view; one still beside the viewport (an off-canvas menu moved
+    // aside with a transform) is out of sight.
+    beside: rect.width > 1 && (rect.left >= innerWidth || rect.right <= 0),
+    box: { x: Math.round(rect.x + scrollX), y: Math.round(rect.y + scrollY), width: Math.round(rect.width), height: Math.round(rect.height) },
+    role: element.getAttribute('role') || element.localName,
+    name: (element.getAttribute('aria-label') || element.innerText || element.value || element.getAttribute('title') || '').trim().replace(/\s+/g, ' ').slice(0, 60),
+    region: element.closest('dialog,[role=dialog],[aria-modal=true]') ? 'dialog'
+      : element.closest('header,[role=banner]') ? 'header' : element.closest('nav,[role=navigation]') ? 'nav'
+        : element.closest('main,[role=main]') ? 'main' : element.closest('footer,[role=contentinfo]') ? 'footer'
+          : element.closest('aside,[role=complementary]') ? 'aside' : 'other',
+    // Fixed or sticky ancestors move with the scroll, so their document position means nothing.
+    pinned: (() => {
+      for (let node = element; node && node !== document.body; node = node.parentElement) {
+        if (/fixed|sticky/.test(getComputedStyle(node).position)) return true;
+      }
+      return false;
+    })(),
   };
 });
+
+// Tabbable, visible elements after (or, going backward, before) the last stop in document order:
+// focus that reaches the page body while these remain was dropped, not finished.
+const remainingStops = (page, lastId, direction) => page.evaluate(({ lastId, direction }) => {
+  const last = document.querySelector(`[data-assess-focus="${lastId}"]`);
+  if (!last) return [];
+  const want = direction === 'forward' ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING;
+  return [...document.querySelectorAll('a[href],button,input,select,textarea,summary,[tabindex]')].filter(node =>
+    node.tabIndex === 0 && !node.disabled && !node.matches('input[type=hidden],input[type=radio]') && !node.closest('[inert]') &&
+    !last.contains(node) && !node.contains(last) && last.compareDocumentPosition(node) & want &&
+    node.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && node.getBoundingClientRect().width > 1)
+    .slice(0, 3).map(node => ({ tag: node.tagName, text: node.textContent.trim().slice(0, 70) }));
+}, { lastId, direction });
+
+// Consecutive stops where the next sits well above the previous one in the same column, within the
+// same page region: a lead for a person, because 2.4.3 is about whether the order keeps its meaning.
+// Moves between header, navigation, main and footer, into a dialog, and stops in fixed or sticky
+// boxes are expected and skipped.
+function visualJumps(stops) {
+  const jumps = [];
+  for (let index = 1; index < stops.length; index++) {
+    const a = stops[index - 1], b = stops[index];
+    if (a.pinned || b.pinned || a.region !== b.region || b.region === 'dialog' || !a.box.width || !b.box.width) continue;
+    const overlap = Math.min(a.box.x + a.box.width, b.box.x + b.box.width) - Math.max(a.box.x, b.box.x);
+    if (overlap <= 0) continue;
+    if (b.box.y + b.box.height < a.box.y - 100) {
+      jumps.push({ from: a.n, to: b.n, fromName: a.name, toName: b.name, up: a.box.y - b.box.y });
+    }
+  }
+  return jumps;
+}
+
+// Numbered boxes drawn over a full-page screenshot, one per stop, then removed.
+async function focusOrderOverlay(page, stops, save) {
+  await page.evaluate(stops => {
+    const layer = document.createElement('div');
+    layer.id = '__assess_focus_order';
+    layer.style.cssText = `position:absolute;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none`;
+    for (const stop of stops) {
+      const box = document.createElement('div');
+      box.style.cssText = `position:absolute;left:${stop.box.x}px;top:${stop.box.y}px;width:${Math.max(4, stop.box.width)}px;` +
+        `height:${Math.max(4, stop.box.height)}px;outline:2px solid ${stop.visibleFocus === 'no' ? '#d00' : '#06c'};`;
+      const label = document.createElement('span');
+      label.textContent = stop.n;
+      label.style.cssText = `position:absolute;left:-2px;top:-18px;font:bold 12px/16px sans-serif;color:#fff;` +
+        `background:${stop.visibleFocus === 'no' ? '#d00' : '#06c'};padding:0 4px;border-radius:3px`;
+      box.append(label);
+      layer.append(box);
+    }
+    document.body.append(layer);
+  }, stops);
+  try {
+    return await save('page-focus-order.png', await page.screenshot({ fullPage: true, scale: 'css', animations: 'disabled', timeout: 25000 }));
+  } finally {
+    await page.evaluate(() => document.getElementById('__assess_focus_order')?.remove());
+  }
+}
 
 // Scripts that run after a delay (an expanding search field, a carousel) can move focus while a
 // fast automated traversal is already several stops further on. Before blaming an element, wait for
@@ -193,7 +278,7 @@ async function pixels(page, element, focusSample) {
   }
 }
 
-export async function run({ page, check, browser, reset, focusSample, selfTest, scripted }) {
+export async function run({ page, check, browser, reset, focusSample, selfTest, scripted, save }) {
   const tab = browser === 'webkit' ? 'Alt+Tab' : 'Tab';
   const windows = () => page.context().pages().length;
   const mark = () => page.evaluate(() => {
@@ -266,6 +351,8 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
     let stuck;
     let loop;
     let links = 0;
+    let lost;
+    const stops = [];
     recent = [];
     const key = direction === 'forward' ? tab : `Shift+${tab}`;
     for (let step = 0; step < 100; step++) {
@@ -291,7 +378,10 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
       }
       if (url !== page.url()) break;
       if (['BODY', 'HTML'].includes(active.tag)) {
-        complete = true;
+        // Focus on the body with tabbable content still ahead was dropped mid-page.
+        const remaining = recent.length ? await remainingStops(page, recent.at(-1).id, direction) : [];
+        if (remaining.length) lost = { after: recent.at(-1), remaining };
+        else complete = true;
         break;
       }
       if (before.id === active.id && active.id !== null) {
@@ -316,10 +406,25 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
       recent.push(active);
       if (direction === 'forward' && firstForward === undefined) firstForward = active.id;
       if (active.tag === 'A') links++;
+      // A panel that grows open on focus clips its link at first: read a hidden stop again once
+      // the page has settled.
+      if (active.hidden) {
+        await page.waitForTimeout(SETTLE);
+        const again = await focus(page);
+        if (again.id === active.id) active = again;
+      }
+      // Hidden, zero-size or clipped away fails. Off-screen (moved aside, as an expanding search
+      // field or an off-canvas menu is) is a lead: it may be shown by a script a person can see.
+      const unseen = active.hidden || active.offscreen || active.beside;
       await check('2.4.3', 'tab-stop-order', async () => [
-        active.hidden ? false : active.positive ? null : true,
-        { direction, ...active, ...(active.positive && { reason: 'Review positive tab order in context' }) },
+        active.hidden ? false : unseen || active.positive ? null : true,
+        { direction, ...active, ...(active.hidden ? { reason: 'Focus landed on an element that is hidden, zero-size or clipped away' }
+          : unseen ? { reason: 'Focus landed on an element outside the page or beside the viewport; check whether it is shown' }
+            : active.positive && { reason: 'Review positive tab order in context' }) },
       ]);
+      const stop = { n: stops.length + 1, domIndex: Number(active.id), role: active.role, name: active.name || active.text,
+        box: active.box, region: active.region, pinned: active.pinned, hidden: Boolean(unseen), visibleFocus: 'not read' };
+      stops.push(stop);
       if (active.tag === 'IFRAME' || active.id === null) {
         // The top document cannot identify individual stops inside a frame or shadow root.
         break;
@@ -344,6 +449,7 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
         if (direct === null && redirected) blame(active, redirected, direction);
         await check('2.4.7', 'focus-pixel-difference', async () => {
           const { changed, settled } = await pixels(page, element, focusSample);
+          stop.visibleFocus = changed ? 'yes' : settled ? 'no' : 'unknown';
           // Unchanged crops of an element that never stopped moving prove nothing about focus.
           return [changed || (settled ? false : null),
             settled ? active : { ...active, reason: 'The element or an ancestor was still animating after 2.5 s' }];
@@ -360,6 +466,17 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
       nodes.some(node => node.checkVisibility({ visibilityProperty: true, opacityProperty: true })));
     const linkNote = missedLinks ? { reason: 'WebKit traversal reached no links on a page with visible links' } : {};
     const passed = complete && !missedLinks;
+    if (lost || complete) await check('2.4.3', 'focus-lost-to-body', async () => [lost ? false : true, lost
+      ? { direction, element: { tag: lost.after.tag, text: lost.after.text }, after: lost.after, remaining: lost.remaining,
+        reason: 'Focus fell to the page body before reaching the rest of the page; the next stops were never reached' }
+      : { direction, stops: seen.size }]);
+    if (direction === 'forward' && stops.length && save) {
+      const jumps = visualJumps(stops);
+      const overlay = await focusOrderOverlay(page, stops, save).catch(() => null);
+      const map = await save('focus-order.json', Buffer.from(JSON.stringify({ direction, complete, lost: lost ?? null, overlay, jumps, stops }, null, 2) + '\n'));
+      if (jumps.length) await check('2.4.3', 'focus-order-visual-jump', async () => [null, { direction, jumps: jumps.slice(0, 5),
+        map, overlay, reason: 'Focus moves well up the page within one region; a person decides whether the order keeps its meaning' }]);
+    }
     await check('2.1.2', 'tab-traversal-exit', async () => [trap ? false : passed ? true : null,
       { direction, stops: seen.size, trap, stuck, loop, ...linkNote }]);
     await check('2.1.1', 'native-tab-traversal', async () => [passed ? true : null,

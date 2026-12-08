@@ -4,20 +4,25 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { localProxy } from './network.mjs';
-import { cleanFixture, crashFixture, fixture } from './fixture.mjs';
+import { cleanFixture, crashFixture, fixture, motionFixture, reloadFixture } from './fixture.mjs';
 import * as keyboard from './checks/keyboard.mjs';
 import * as interaction from './checks/interaction.mjs';
 import * as layout from './checks/layout.mjs';
 import * as semantics from './checks/semantics.mjs';
+import * as motion from './checks/motion.mjs';
+import * as forms from './checks/forms.mjs';
 import { captureEvidence, observePage } from './evidence.mjs';
 import { replay, validateStates } from './states.mjs';
 
 const require = createRequire(import.meta.url);
 const engines = { chromium, firefox, webkit };
-const families = { semantics, keyboard, interaction, layout };
+const families = { semantics, keyboard, interaction, layout, motion, forms };
 const desktop = { width: 1280, height: 800 };
 const fixturePath = '/__a11y_fixture__';
 const cleanPath = '/__a11y_fixture_clean__';
+const motionPath = '/__a11y_fixture_motion__';
+const reloadPath = '/__a11y_fixture_reload__';
+const fixtures = { [fixturePath]: fixture, [cleanPath]: cleanFixture, [motionPath]: motionFixture, [reloadPath]: reloadFixture };
 const args = process.argv.slice(2);
 const { values: options } = parseArgs({ args, options: {
   pages: { type: 'string' },
@@ -59,7 +64,11 @@ function readPages(entries) {
 const selfTest = Boolean(options['self-test']);
 const pages = selfTest ? [{ path: fixturePath, template: 'fixture', count: 1, states: [] },
   { path: cleanPath, template: 'fixture-clean', count: 1,
-    states: [{ name: 'Pointer left on the sort button', steps: [{ click: '#sort-button' }] }] }] : readPages(manifest.pages);
+    states: [{ name: 'Pointer left on the sort button', steps: [{ click: '#sort-button' }] }] },
+  // Moving, flashing and self-reloading pages would disturb the other checks, so only the
+  // keyboard, motion and form checks run on them.
+  { path: motionPath, template: 'fixture-motion', count: 1, states: [], only: ['keyboard', 'motion', 'forms'] },
+  { path: reloadPath, template: 'fixture-reload', count: 1, states: [], only: ['motion'] }] : readPages(manifest.pages);
 if (!pages.length) throw new Error('Expected at least one representative page');
 const extraStates = !selfTest && options.states ? readPages(JSON.parse(await readFile(options.states, 'utf8')).pages) : [];
 const assessments = pages.flatMap((entry, index) => [null, ...entry.states].map((state, stateIndex) => ({
@@ -71,7 +80,9 @@ for (const [index, entry] of extraStates.entries()) {
   }
 }
 
-const expected = [...new Set(Object.values(families).flatMap(family => family.criteria))].sort();
+// Criteria a family only ever leads on (3.3.3) cannot fail, so the self-test does not expect them to.
+const expected = [...new Set(Object.values(families).flatMap(family =>
+  family.criteria.filter(criterion => !(family.leadOnly ?? []).includes(criterion))))].sort();
 const startedAt = new Date().toISOString();
 const rows = [];
 const contrast = [];
@@ -109,9 +120,11 @@ function identify(browser, { entry, state }) {
 async function assess(browser, identity, item) {
   const { entry, state, folder } = item;
   const pageRows = [], focusRows = [];
+  const timing = {};
   const prefix = join('evidence', safeFolder(entry.template), folder, identity.browser);
   let context;
   let crashed = false;
+  let submitOpen = false;
   const assertLive = error => {
     if (crashed || !browser.isConnected() || /(?:page crashed|target crashed|browser has been closed)/i.test(reason(error))) {
       const failure = new Error('crashed', { cause: error });
@@ -128,25 +141,27 @@ async function assess(browser, identity, item) {
     await context.route('**/*', route => {
       const request = route.request();
       const url = new URL(request.url());
-      if (url.origin !== origin.origin || !['GET', 'HEAD'].includes(request.method())) return route.abort();
+      // A form-error check may post one invalid submission to the local origin, never to an
+      // account or administration path; everything else stays read-only.
+      const posting = submitOpen && request.method() === 'POST' && !forms.SKIP_PATH.test(url.pathname);
+      if (url.origin !== origin.origin || !(['GET', 'HEAD'].includes(request.method()) || posting)) return route.abort();
       if (benchmark) {
         return served.has(url.pathname) && request.resourceType() === 'document'
           ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: served.get(url.pathname) }) : route.abort();
       }
       if (!selfTest) return route.continue();
-      if (url.href === origin.origin + fixturePath && request.resourceType() === 'document') {
-        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture });
-      }
-      if (url.href === origin.origin + cleanPath && request.resourceType() === 'document') {
-        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: cleanFixture });
+      if (Object.hasOwn(fixtures, url.pathname) && request.resourceType() === 'document') {
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixtures[url.pathname] });
       }
       return route.abort();
     });
     await context.routeWebSocket('**/*', socket => socket.close());
     await context.addInitScript(observePage);
     await context.addInitScript(() => {
-      document.addEventListener('submit', event => event.preventDefault(), true);
-      HTMLFormElement.prototype.submit = () => {};
+      // Submission is blocked unless the form-error check opens it for one invalid submission.
+      document.addEventListener('submit', event => { if (!window.__assessAllowSubmit) event.preventDefault(); }, true);
+      const nativeSubmit = HTMLFormElement.prototype.submit;
+      HTMLFormElement.prototype.submit = function () { if (window.__assessAllowSubmit) nativeSubmit.call(this); };
       window.__assessOrientationLock = false;
       const lock = screen.orientation?.lock;
       if (lock) {
@@ -164,7 +179,12 @@ async function assess(browser, identity, item) {
     }
     const reset = async trace => {
       assertLive();
-      const response = await page.goto(new URL(entry.path, origin).href, { waitUntil: 'domcontentloaded', timeout: 12000 });
+      const go = () => page.goto(new URL(entry.path, origin).href, { waitUntil: 'domcontentloaded', timeout: 12000 });
+      // A page that reloads itself can interrupt the next load once; load it again.
+      const response = await go().catch(error => {
+        if (!/interrupted by another navigation/.test(reason(error))) throw error;
+        return go();
+      });
       if (!response?.ok()) throw new Error(`Page returned HTTP ${response?.status() ?? 'unknown'}`);
       await page.evaluate(() => document.fonts.ready.then(() => {}));
       if (!selfTest) {
@@ -189,6 +209,13 @@ async function assess(browser, identity, item) {
       focusRows.push({ criterion: '1.4.11', kind: 'focus-outline', threshold: 3, ...sample, crops });
     };
 
+    const save = async (file, data) => {
+      const path = join(prefix, file);
+      await writeFile(join(options.out, path), data);
+      return path;
+    };
+    const allowSubmit = open => { submitOpen = open; };
+
     const popupSample = async (popup, technique, index) => {
       const file = join(prefix, `popup-${technique}-${index}.png`);
       await popup.screenshot({ path: join(options.out, file), animations: 'disabled', timeout: 1000 });
@@ -196,10 +223,14 @@ async function assess(browser, identity, item) {
     };
 
     for (const [name, family] of Object.entries(families)) {
+      if (entry.only && !entry.only.includes(name)) continue;
       const firstRow = pageRows.length;
+      const familyStart = Date.now();
       try {
         await reset();
-        await family.run({ page, reset, check, browser: identity.browser, focusSample, popupSample, selfTest, scripted: Boolean(state) });
+        await page.mouse.move(0, 0);
+        await family.run({ page, reset, check, browser: identity.browser, focusSample, popupSample, selfTest,
+          scripted: Boolean(state), save, allowSubmit });
         for (const criterion of family.criteria) {
           if (!pageRows.slice(firstRow).some(row => row.criterion === criterion)) {
             await check(criterion, `${name}-coverage`, async () => [null, { reason: 'No applicable element observed' }]);
@@ -209,10 +240,12 @@ async function assess(browser, identity, item) {
         assertLive(error);
         for (const criterion of family.criteria) await check(criterion, `${name}-execution`, async () => { throw error; });
       }
+      timing[name] = Date.now() - familyStart;
     }
 
     let sampleRows = [];
     let evidence = 'captured';
+    if (entry.only) return { pageRows, evidence: 'not captured (motion fixture)', prefix, sampleRows: [], timing };
     const stateTrace = [];
     try {
       await page.setViewportSize(desktop);
@@ -224,7 +257,7 @@ async function assess(browser, identity, item) {
       await writeFile(join(options.out, prefix, 'evidence-error.json'), JSON.stringify({ ...identity, reason: evidence, stateTrace }, null, 2) + '\n');
     }
     assertLive();
-    return { pageRows, evidence, prefix, sampleRows: [...focusRows, ...sampleRows] };
+    return { pageRows, evidence, prefix, sampleRows: [...focusRows, ...sampleRows], timing };
   } catch (error) {
     assertLive(error);
     throw error;
@@ -268,7 +301,7 @@ try {
             const result = await assess(browser, identity, item);
             rows.push(...result.pageRows);
             for (const row of result.sampleRows) contrast.push({ ...identity, ...row });
-            coverage.push({ ...identity, attempt, evidence: result.evidence, folder: result.prefix });
+            coverage.push({ ...identity, attempt, evidence: result.evidence, folder: result.prefix, timing: result.timing });
             console.log(`${name} ${identity.page} ${identity.state ?? 'baseline'}: ${result.evidence}`);
             break;
           } catch (error) {
@@ -317,9 +350,11 @@ await write('run-meta.json', {
 if (selfTest) {
   const negativeChecks = ['keyboard-widget-activation', 'double-root-font-size',
     'narrow-reflow', 'visible-label-in-name', 'printable-key-context', 'tab-stop-order',
-    'tab-traversal-exit', 'form-control-label', 'focus-pixel-difference', 'hover-popup-behavior'];
+    'tab-traversal-exit', 'form-control-label', 'focus-pixel-difference', 'hover-popup-behavior',
+    'focus-lost-to-body', 'auto-moving-content', 'flash-threshold', 'self-navigation', 'form-error-text'];
   const missing = requested.flatMap(browser => {
-    const failures = rows.filter(row => row.browser === browser && row.result === 'fail' && row.page === fixturePath);
+    const failures = rows.filter(row => row.browser === browser && row.result === 'fail' &&
+      [fixturePath, motionPath, reloadPath].includes(row.page));
     // Positive controls on the clean page: a delayed focus move, an off-screen field reached by
     // Shift+Tab and the top of the document are not traps or changes of context.
     const clean = rows.filter(row => row.browser === browser && row.page === cleanPath);

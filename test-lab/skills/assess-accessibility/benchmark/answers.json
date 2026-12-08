@@ -393,6 +393,165 @@
     }
    ],
    "clean": []
+  },
+  {
+   "path": "/focus-hidden.html",
+   "file": "pages/focus-hidden.html",
+   "template": "focus-hidden",
+   "failing": [
+    {
+     "check": "tab-stop-order",
+     "criterion": "2.4.3",
+     "element": "Link in a menu collapsed to no height",
+     "match": "Hidden menu link"
+    },
+    {
+     "check": "focus-pixel-difference",
+     "criterion": "2.4.7",
+     "element": "The same clipped link: its focus can never be seen",
+     "match": "Hidden menu link"
+    }
+   ],
+   "clean": [
+    {
+     "check": "tab-stop-order",
+     "element": "Skip link hidden until it takes focus",
+     "match": "Skip to main content"
+    }
+   ]
+  },
+  {
+   "path": "/focus-lost.html",
+   "file": "pages/focus-lost.html",
+   "template": "focus-lost",
+   "failing": [
+    {
+     "check": "focus-lost-to-body",
+     "criterion": "2.4.3",
+     "element": "Button that blurs itself, dropping focus to the page body",
+     "match": "Before the drop"
+    }
+   ],
+   "clean": []
+  },
+  {
+   "path": "/focus-end.html",
+   "file": "pages/focus-end.html",
+   "template": "focus-end",
+   "failing": [],
+   "clean": [
+    {
+     "check": "focus-lost-to-body",
+     "element": "Page that ends normally, with links in a closed and a hidden panel",
+     "match": "panel link"
+    }
+   ]
+  },
+  {
+   "path": "/motion-carousel.html",
+   "file": "pages/motion-carousel.html",
+   "template": "motion-carousel",
+   "failing": [
+    {
+     "check": "auto-moving-content",
+     "criterion": "2.2.2",
+     "element": "Carousel that advances with no pause control",
+     "match": "auto-carousel"
+    }
+   ],
+   "clean": []
+  },
+  {
+   "path": "/motion-carousel-pause.html",
+   "file": "pages/motion-carousel-pause.html",
+   "template": "motion-carousel-pause",
+   "failing": [],
+   "clean": [
+    {
+     "check": "auto-moving-content",
+     "element": "Carousel with a Pause button beside it",
+     "match": "paused-carousel"
+    }
+   ]
+  },
+  {
+   "path": "/flash.html",
+   "file": "pages/flash.html",
+   "template": "flash",
+   "failing": [
+    {
+     "check": "flash-threshold",
+     "criterion": "2.3.1",
+     "element": "Large block flashing five times a second",
+     "match": "flash-block"
+    }
+   ],
+   "clean": []
+  },
+  {
+   "path": "/fade.html",
+   "file": "pages/fade.html",
+   "template": "fade",
+   "failing": [],
+   "clean": [
+    {
+     "check": "flash-threshold",
+     "element": "Large block that fades in once over two seconds",
+     "match": "fade-block"
+    },
+    {
+     "check": "auto-moving-content",
+     "element": "Large block that fades in once over two seconds",
+     "match": "fade-block"
+    }
+   ]
+  },
+  {
+   "path": "/self-reload.html",
+   "file": "pages/self-reload.html",
+   "template": "self-reload",
+   "failing": [
+    {
+     "check": "self-navigation",
+     "criterion": "2.2.1",
+     "element": "Page that reloads itself after three seconds",
+     "match": "Reloads itself"
+    }
+   ],
+   "clean": []
+  },
+  {
+   "path": "/timer-update.html",
+   "file": "pages/timer-update.html",
+   "template": "timer-update",
+   "failing": [],
+   "clean": [
+    {
+     "check": "self-navigation",
+     "element": "Status message that updates in place",
+     "match": "Updates in place"
+    }
+   ]
+  },
+  {
+   "path": "/form-errors.html",
+   "file": "pages/form-errors.html",
+   "template": "form-errors",
+   "failing": [
+    {
+     "check": "form-error-text",
+     "criterion": "3.3.1",
+     "element": "Form that marks an empty required field only by colour",
+     "match": "colour-errors-form"
+    }
+   ],
+   "clean": [
+    {
+     "check": "form-error-text",
+     "element": "Form with text errors tied to each field",
+     "match": "text-errors-form"
+    }
+   ]
   }
  ]
 }

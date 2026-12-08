@@ -207,6 +207,49 @@ export const cleanFixture = `<!doctype html>
   });
 </script></html>`;
 
+// Negative control for the motion and form checks, run on its own because it never holds still:
+// a carousel that advances every 900 ms with no pause control, a block that flashes five times a
+// second, a form that marks an empty required field only by colour, and a button that drops focus
+// to the page body with another button still after it.
+export const motionFixture = `<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Motion negative control</title>
+<style>
+  #carousel { position: relative; width: 600px; height: 180px; overflow: hidden; }
+  #track { display: flex; width: 1800px; transition: transform .3s; }
+  #track div { width: 600px; height: 180px; color: #fff; font: 32px sans-serif; }
+  #flash { width: 400px; height: 300px; margin-top: 20px; background: #000; }
+  .bad { border: 2px solid #d00; }
+</style>
+<main>
+  <h1>Motion negative control</h1>
+  <div id="carousel" aria-roledescription="carousel" aria-label="Featured">
+    <div id="track"><div style="background:#164">Slide one</div><div style="background:#a41">Slide two</div><div style="background:#14a">Slide three</div></div>
+  </div>
+  <div id="flash"></div>
+  <form id="colour-form" novalidate><label for="colour-name">Name</label>
+    <input id="colour-name" name="name" required><button>Send</button></form>
+  <button id="drop">Drops focus</button>
+  <button>After dropped focus</button>
+</main>
+<script>
+  let slide = 0;
+  setInterval(() => { slide = (slide + 1) % 3; document.getElementById('track').style.transform = 'translateX(' + (-600 * slide) + 'px)'; }, 900);
+  let on = false;
+  setInterval(() => { on = !on; document.getElementById('flash').style.background = on ? '#fff' : '#000'; }, 100);
+  document.getElementById('drop').addEventListener('focus', () => document.getElementById('drop').blur());
+  document.getElementById('colour-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const field = document.getElementById('colour-name');
+    field.classList.toggle('bad', !field.value);
+  });
+</script></html>`;
+
+// Reloads itself two seconds after loading, with no input.
+export const reloadFixture = `<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Reload negative control</title>
+<main><h1>Reload negative control</h1><p>This page reloads itself.</p></main>
+<script>setTimeout(() => location.reload(), 2000);</script></html>`;
+
 // Chromium exposes a renderer crash command without requiring a network request.
 export async function crashFixture(context, page) {
   const devtools = await context.newCDPSession(page);

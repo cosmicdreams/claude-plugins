@@ -232,6 +232,30 @@ class Reducer(Base):
         self.assertEqual(rows["1.4.13"]["status"], "proposed")
         self.assertEqual(rows["1.4.13"]["proposal"]["proposed"], "fail")
 
+    def test_focus_order_jump_is_a_lead_that_keeps_the_proposed_pass(self):
+        jump = [{**r, "check": "focus-order-visual-jump", "result": "inconclusive"}
+                for r in check_rows("2.4.3", browsers=("chromium",), paths=["/about"])]
+        _, rows = run(checks=check_rows("2.4.3") + jump)
+        self.assertEqual(rows["2.4.3"]["status"], "proposed")
+        self.assertEqual(rows["2.4.3"]["proposal"]["proposed"], "pass")
+        self.assertIn("Focus moves well up the page within one region on 1 sampled page-state", " ".join(rows["2.4.3"]["leads"]))
+
+    def test_focus_lost_to_the_body_proposes_a_fail_not_a_pass(self):
+        lost = [{**r, "check": "focus-lost-to-body"} for r in check_rows("2.4.3", "fail", ("webkit",), ["/about"])]
+        report, rows = run(checks=check_rows("2.4.3") + lost)
+        self.assertEqual(rows["2.4.3"]["proposal"]["proposed"], "fail")
+        cause = next(c for c in report["root_causes"] if c["rule"] == "focus-lost-to-body")
+        self.assertIn("lose their place", cause["consequence"])
+
+    def test_motion_flash_timing_and_form_checks_propose_fails(self):
+        for sc, check_id in (("2.2.2", "auto-moving-content"), ("2.3.1", "flash-threshold"),
+                             ("2.2.1", "self-navigation"), ("3.3.1", "form-error-text")):
+            rows = [{**r, "check": check_id} for r in check_rows(sc, "fail", ("chromium",), ["/about"])]
+            report, crit = run(checks=rows)
+            self.assertEqual(crit[sc]["status"], "proposed", sc)
+            self.assertEqual(crit[sc]["proposal"]["proposed"], "fail", sc)
+            self.assertIn(C.CONSEQUENCE_CHECK[check_id], [c["consequence"] for c in report["root_causes"]])
+
     def test_orientation_pass_is_never_decided_by_the_shallow_check(self):
         _, rows = run(checks=check_rows("1.3.4"))
         self.assertEqual(rows["1.3.4"]["status"], "needs_manual_check")
