@@ -4,6 +4,8 @@ const triggers = '[aria-expanded], [aria-haspopup], [aria-controls], summary, [p
 const popups = 'dialog:visible, [role=dialog]:visible, [role=alertdialog]:visible, [role=menu]:visible, [role=tooltip]:visible, [popover]:visible';
 const visible = locator => locator.filter({ visible: true });
 const settle = page => page.waitForTimeout(100);
+// Classes a widget carries while it animates (Bootstrap's collapse, toast and offcanvas).
+export const transitional = '.collapsing, .showing, .hiding';
 
 // Widgets that animate (a Bootstrap panel while it is `collapsing`) ignore input and report a
 // half-finished state until the transition ends. Wait, within a bound, until no transition class
@@ -11,10 +13,10 @@ const settle = page => page.waitForTimeout(100);
 // Returns false if the page never settles, so the caller records inconclusive, not fail.
 async function settleWidgets(page, timeout = 2500) {
   await settle(page);
-  return page.waitForFunction(() => !document.querySelector('.collapsing, .showing, .hiding') &&
+  return page.waitForFunction(busyClasses => !document.querySelector(busyClasses) &&
     document.getAnimations().every(animation => animation.playState !== 'running' ||
       !Number.isFinite(animation.effect?.getComputedTiming().endTime)),
-  null, { timeout, polling: 50 }).then(() => true, error => {
+  transitional, { timeout, polling: 50 }).then(() => true, error => {
     if (error.name === 'TimeoutError') return false;
     throw error;
   });

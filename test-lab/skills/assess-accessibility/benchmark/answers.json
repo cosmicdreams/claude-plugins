@@ -1,0 +1,338 @@
+{
+ "description": "Static pages with planted defects and deliberately clean look-alikes for the browser checks and pixel contrast. A failing item is found when a row of that check and criterion fails on that page in that browser and its evidence contains match. A clean item names an element that must not fail any check; match is searched the same way. Contrast rows use the checks contrast-text (1.4.3), contrast-control-border and contrast-focus-outline (1.4.11).",
+ "pages": [
+  {
+   "path": "/keyboard-trap.html",
+   "file": "pages/keyboard-trap.html",
+   "template": "keyboard-trap",
+   "failing": [
+    {
+     "check": "tab-traversal-exit",
+     "criterion": "2.1.2",
+     "element": "Button that swallows Tab and Shift+Tab",
+     "match": "Traps Tab"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Button that swallows only the first Tab",
+     "match": "Holds focus once"
+    }
+   ]
+  },
+  {
+   "path": "/keyboard-access.html",
+   "file": "pages/keyboard-access.html",
+   "template": "keyboard-access",
+   "failing": [
+    {
+     "check": "keyboard-widget-activation",
+     "criterion": "2.1.1",
+     "element": "Toggle with no tab stop, operable by mouse",
+     "match": "\"element\":\"unreachable\""
+    },
+    {
+     "check": "keyboard-widget-activation",
+     "criterion": "2.1.1",
+     "element": "Toggle in the tab order, operable by mouse only",
+     "match": "\"element\":\"mouse-only\""
+    }
+   ],
+   "clean": [
+    {
+     "element": "Accordion that animates and ignores input meanwhile",
+     "match": "animated-accordion"
+    },
+    {
+     "element": "Card that opens itself with an animation on focus",
+     "match": "focus-card"
+    }
+   ]
+  },
+  {
+   "path": "/focus-visible.html",
+   "file": "pages/focus-visible.html",
+   "template": "focus-visible",
+   "failing": [
+    {
+     "check": "focus-pixel-difference",
+     "criterion": "2.4.7",
+     "element": "Link with outline removed and no replacement",
+     "match": "Link without focus indicator"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Button with a box-shadow focus ring",
+     "match": "Box-shadow ring"
+    },
+    {
+     "element": "Button with an outline focus ring",
+     "match": "Outline ring"
+    }
+   ]
+  },
+  {
+   "path": "/focus-animated-card.html",
+   "file": "pages/focus-animated-card.html",
+   "template": "focus-animated-card",
+   "failing": [
+    {
+     "check": "focus-pixel-difference",
+     "criterion": "2.4.7",
+     "element": "Link with no focus indicator in a card that animates open",
+     "match": "Read more about transit"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Link whose box-shadow ring shows once its card has animated open",
+     "match": "Learn more about parking"
+    }
+   ]
+  },
+  {
+   "path": "/focus-hover-pointer.html",
+   "file": "pages/focus-hover-pointer.html",
+   "template": "focus-hover-pointer",
+   "states": [
+    {
+     "name": "Pointer left on the sort button",
+     "steps": [
+      {
+       "click": "#sort"
+      }
+     ]
+    }
+   ],
+   "failing": [
+    {
+     "check": "focus-pixel-difference",
+     "criterion": "2.4.7",
+     "element": "Button with outline removed and no replacement",
+     "match": "Directions to economy lot"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Button left under the pointer whose focus style equals its hover style",
+     "match": "Sort by name"
+    },
+    {
+     "element": "Button whose focus style equals its hover style",
+     "match": "Show on map"
+    }
+   ]
+  },
+  {
+   "path": "/focus-change.html",
+   "file": "pages/focus-change.html",
+   "template": "focus-change",
+   "failing": [
+    {
+     "check": "tab-focus-preserves-context",
+     "criterion": "3.2.1",
+     "element": "Button that changes the address on focus",
+     "match": "Moves focus"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Button that pulls focus into an off-screen field after a delay",
+     "match": "Delayed focus"
+    }
+   ]
+  },
+  {
+   "path": "/hover-popup.html",
+   "file": "pages/hover-popup.html",
+   "template": "hover-popup",
+   "failing": [
+    {
+     "check": "hover-popup-behavior",
+     "criterion": "1.4.13",
+     "element": "Tooltip that Escape cannot dismiss",
+     "match": "\"element\":\"sticky\""
+    }
+   ],
+   "clean": [
+    {
+     "element": "Tooltip that is hoverable, persistent and dismissed by Escape",
+     "match": "\"element\":\"good\""
+    }
+   ]
+  },
+  {
+   "path": "/reflow.html",
+   "file": "pages/reflow.html",
+   "template": "reflow",
+   "failing": [
+    {
+     "check": "narrow-reflow",
+     "criterion": "1.4.10",
+     "element": "Fixed 640 px box",
+     "match": "Fixed width announcement banner"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Wide table in its own scroll container",
+     "match": "Flight"
+    }
+   ]
+  },
+  {
+   "path": "/text-resize.html",
+   "file": "pages/text-resize.html",
+   "template": "text-resize",
+   "failing": [
+    {
+     "check": "double-root-font-size",
+     "criterion": "1.4.4",
+     "element": "Fixed-height box clipping its second line at 200%",
+     "match": "Daily from six until midnight"
+    },
+    {
+     "check": "text-spacing-clipping",
+     "criterion": "1.4.12",
+     "element": "Fixed-width unwrapped label clipped by text spacing",
+     "match": "Spacing sample text"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Fluid paragraph",
+     "match": "Fluid paragraph"
+    }
+   ]
+  },
+  {
+   "path": "/orientation.html",
+   "file": "pages/orientation.html",
+   "template": "orientation",
+   "failing": [
+    {
+     "check": "phone-orientation",
+     "criterion": "1.3.4",
+     "element": "Heading and content hidden in landscape",
+     "match": ""
+    }
+   ],
+   "clean": []
+  },
+  {
+   "path": "/shortcut.html",
+   "file": "pages/shortcut.html",
+   "template": "shortcut",
+   "failing": [
+    {
+     "check": "printable-key-context",
+     "criterion": "2.1.4",
+     "element": "Document-wide single-key shortcut on s",
+     "match": "\"key\":\"s\""
+    }
+   ],
+   "clean": [
+    {
+     "element": "Key handler active only while the list has focus",
+     "match": "\"key\":\"g\""
+    }
+   ]
+  },
+  {
+   "path": "/labels.html",
+   "file": "pages/labels.html",
+   "template": "labels",
+   "failing": [
+    {
+     "check": "visible-label-in-name",
+     "criterion": "2.5.3",
+     "element": "Button named Find with visible label Search flights",
+     "match": "\"element\":\"mismatch\""
+    },
+    {
+     "check": "form-control-label",
+     "criterion": "3.3.2",
+     "element": "Email field with no label",
+     "match": "\"element\":\"unlabeled\""
+    },
+    {
+     "check": "control-name-role-state",
+     "criterion": "4.1.2",
+     "element": "Email field with no accessible name",
+     "match": "\"element\":\"unlabeled\""
+    }
+   ],
+   "clean": [
+    {
+     "element": "Name that contains the visible label once punctuation is ignored",
+     "match": "\"element\":\"normalized\""
+    },
+    {
+     "element": "Button whose name has a colon",
+     "match": "\"element\":\"colon\""
+    },
+    {
+     "element": "Labelled email field",
+     "match": "\"element\":\"labelled\""
+    }
+   ]
+  },
+  {
+   "path": "/contrast.html",
+   "file": "pages/contrast.html",
+   "template": "contrast",
+   "failing": [
+    {
+     "check": "contrast-text",
+     "criterion": "1.4.3",
+     "element": "Grey text at about 2.3:1",
+     "match": "Low contrast text sample"
+    },
+    {
+     "check": "contrast-focus-outline",
+     "criterion": "1.4.11",
+     "element": "Focus outline at about 1.2:1",
+     "match": "Pale focus outline"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Large bold text at about 3.4:1",
+     "match": "Large text that passes"
+    },
+    {
+     "element": "Near-black body text",
+     "match": "Body text in near black"
+    },
+    {
+     "element": "Blue focus outline",
+     "match": "Blue focus outline"
+    }
+   ]
+  },
+  {
+   "path": "/filters.html",
+   "file": "pages/filters.html",
+   "template": "filters",
+   "failing": [
+    {
+     "check": "input-change-preserves-context",
+     "criterion": "3.2.2",
+     "element": "Select that loads a new page on change",
+     "match": "\"element\":\"terminal\""
+    }
+   ],
+   "clean": [
+    {
+     "element": "Filter that writes its value with the History API",
+     "match": "\"element\":\"sort\""
+    },
+    {
+     "element": "AJAX filter that replaces its form and restores focus",
+     "match": "\"element\":\"year\""
+    }
+   ]
+  }
+ ]
+}

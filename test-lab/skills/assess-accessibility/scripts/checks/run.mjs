@@ -1,7 +1,7 @@
 import { chromium, firefox, webkit } from 'playwright';
 import { createRequire } from 'node:module';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { localProxy } from './network.mjs';
 import { cleanFixture, crashFixture, fixture } from './fixture.mjs';
@@ -23,19 +23,28 @@ const { values: options } = parseArgs({ args, options: {
   pages: { type: 'string' },
   states: { type: 'string' },
   out: { type: 'string' },
+  benchmark: { type: 'string' },
   'self-test': { type: 'boolean' },
   'jobs-per-browser': { type: 'string', default: '1' },
   browsers: { type: 'string', default: 'chromium,firefox,webkit' },
 } });
-if (!options.pages || !options.out) {
-  throw new Error('Usage: node run.mjs --pages <pages.json> --out <dir> [--states <pages.json>] [--self-test] [--browsers chromium,firefox,webkit] [--jobs-per-browser 1]');
+if (!(options.pages || options.benchmark) || !options.out || (options.benchmark && (options.pages || options['self-test']))) {
+  throw new Error('Usage: node run.mjs (--pages <pages.json> [--states <pages.json>] [--self-test] | --benchmark <dir>) --out <dir> [--browsers chromium,firefox,webkit] [--jobs-per-browser 1]');
 }
 const jobs = Number(options['jobs-per-browser']);
 if (!Number.isInteger(jobs) || jobs < 1 || jobs > 3) throw new Error('Expected one to three jobs per browser');
 const requested = [...new Set(options.browsers.split(',').map(value => value.trim()))];
 if (requested.some(browser => !Object.hasOwn(engines, browser))) throw new Error('Unknown browser');
 
-const manifest = JSON.parse(await readFile(options.pages, 'utf8'));
+// The benchmark serves static pages with planted defects from <dir>/answers.json through the same
+// route as the self-test, on a loopback origin no request can leave: nothing is fetched.
+const benchmark = options.benchmark ? JSON.parse(await readFile(join(options.benchmark, 'answers.json'), 'utf8')) : null;
+const served = new Map();
+for (const entry of benchmark?.pages ?? []) {
+  served.set(entry.path, await readFile(resolve(options.benchmark, entry.file), 'utf8'));
+}
+const manifest = benchmark ? { origin: 'https://localhost/', pages: benchmark.pages.map(({ path, template, states }) =>
+  ({ path, template, count: 1, ...(states && { states }) })) } : JSON.parse(await readFile(options.pages, 'utf8'));
 const origin = new URL(manifest.origin);
 if (origin.protocol !== 'https:' || origin.href !== origin.origin + '/') throw new Error('Expected an HTTPS origin without a path or credentials');
 
@@ -49,7 +58,8 @@ function readPages(entries) {
 
 const selfTest = Boolean(options['self-test']);
 const pages = selfTest ? [{ path: fixturePath, template: 'fixture', count: 1, states: [] },
-  { path: cleanPath, template: 'fixture-clean', count: 1, states: [] }] : readPages(manifest.pages);
+  { path: cleanPath, template: 'fixture-clean', count: 1,
+    states: [{ name: 'Pointer left on the sort button', steps: [{ click: '#sort-button' }] }] }] : readPages(manifest.pages);
 if (!pages.length) throw new Error('Expected at least one representative page');
 const extraStates = !selfTest && options.states ? readPages(JSON.parse(await readFile(options.states, 'utf8')).pages) : [];
 const assessments = pages.flatMap((entry, index) => [null, ...entry.states].map((state, stateIndex) => ({
@@ -119,6 +129,10 @@ async function assess(browser, identity, item) {
       const request = route.request();
       const url = new URL(request.url());
       if (url.origin !== origin.origin || !['GET', 'HEAD'].includes(request.method())) return route.abort();
+      if (benchmark) {
+        return served.has(url.pathname) && request.resourceType() === 'document'
+          ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: served.get(url.pathname) }) : route.abort();
+      }
       if (!selfTest) return route.continue();
       if (url.href === origin.origin + fixturePath && request.resourceType() === 'document') {
         return route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixture });
@@ -230,7 +244,7 @@ function launch(name, proxy) {
 }
 
 await mkdir(options.out, { recursive: true });
-const proxy = await localProxy(origin, selfTest);
+const proxy = await localProxy(origin, selfTest || Boolean(benchmark));
 try {
   const queues = requested.flatMap(name => {
     const items = selfTest && name === 'chromium' ? [...assessments, {
@@ -318,6 +332,11 @@ if (selfTest) {
     const sameDocument = clean.some(row => row.check === 'input-change-preserves-context' && row.result === 'pass' &&
       JSON.parse(row.evidence).addressChanged) && clean.some(row => row.check === 'input-change-preserves-context' &&
       row.result === 'pass' && JSON.parse(row.evidence).replaced);
+    // A focus ring drawn once a card has animated open, and a hover style left by the pointer, are
+    // read after the pointer moves away and the element settles, so neither is a missing indicator.
+    const settledFocus = ['Learn more about parking', 'Sort by name'].every(text => clean.some(row =>
+      row.check === 'focus-pixel-difference' && JSON.parse(row.evidence).text === text) && !clean.some(row =>
+      row.check === 'focus-pixel-difference' && row.result === 'fail' && JSON.parse(row.evidence).text === text));
     const linksReached = clean.some(row => row.check === 'tab-stop-order' && JSON.parse(row.evidence).tag === 'A');
     // Missing Space is a lead under 4.1.2, never a failure.
     const spaceLead = rows.some(row => row.browser === browser && row.check === 'keyboard-button-space' &&
@@ -341,7 +360,7 @@ if (selfTest) {
     return [...missingCriteria, ...missingChecks, ...missingContrast, ...(normalizedLabel ? [] : ['normalized-label']),
       ...falseAlarms.map(row => `false-alarm-${row.check}`), ...(linksReached ? [] : ['links-in-tab-order']),
       ...(spaceLead ? [] : ['space-lead']), ...(deferredCause ? [] : ['deferred-cause']),
-      ...(settledWidget ? [] : ['settled-widget']), ...(sameDocument ? [] : ['same-document-filter']),
+      ...(settledWidget ? [] : ['settled-widget']), ...(settledFocus ? [] : ['settled-focus-crop']), ...(sameDocument ? [] : ['same-document-filter']),
       ...(crashRetry ? [] : ['renderer-crash-retry']), ...(stableText ? [] : ['stable-text-contrast'])]
       .map(item => `${browser}:${item}`);
   });

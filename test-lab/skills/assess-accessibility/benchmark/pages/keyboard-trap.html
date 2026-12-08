@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Keyboard trap</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<main>
+  <h1>Keyboard trap</h1>
+  <a href="#notes">Notes</a>
+  <!-- Clean: swallows the first Tab only, as headless Firefox does at the top of a document. -->
+  <button type="button" id="once">Holds focus once</button>
+  <!-- Defect: neither Tab nor Shift+Tab leaves it. -->
+  <button type="button" id="trap">Traps Tab</button>
+  <button type="button">After the trap</button>
+  <p id="notes">Notes</p>
+</main>
+<script>
+  document.getElementById('trap').addEventListener('keydown', event => {
+    if (event.key === 'Tab') event.preventDefault();
+  });
+  document.getElementById('once').addEventListener('keydown', event => {
+    if (event.key === 'Tab') event.preventDefault();
+  }, { once: true });
+</script></html>

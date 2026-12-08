@@ -1,4 +1,5 @@
 import { decode, distance, pixel, ratio } from '../pixels.mjs';
+import { transitional } from './interaction.mjs';
 
 export const criteria = ['2.1.1', '2.1.2', '2.4.3', '2.4.7', '2.4.1', '3.2.1'];
 
@@ -99,8 +100,46 @@ async function trapped(page, target, tab) {
   return { trapped: !left.forward && !left.backward, left };
 }
 
+// A focus crop taken while a pointer rests on the element shows its hover style in both crops, and
+// one taken while it or an ancestor is still animating (a card panel growing by script) can show
+// nothing at all. Park the pointer away from the element, then wait, within 2.5 s, until no
+// transition class or finite animation runs on the element or its ancestors and their boxes,
+// opacity and transforms hold still between polls, as the widget checks wait before reading state.
+async function settleFocus(page, element) {
+  const box = await element.boundingBox();
+  const { width, height } = page.viewportSize();
+  const outside = ([x, y]) => !box || x < box.x - 8 || x > box.x + box.width + 8 || y < box.y - 8 || y > box.y + box.height + 8;
+  const [x, y] = [[0, 0], [width - 1, height - 1], [width - 1, 0], [0, height - 1]].find(outside) ?? [0, 0];
+  await page.mouse.move(x, y);
+  return element.evaluate((node, { busyClasses, cap }) => new Promise(resolve => {
+    const chain = [];
+    for (let item = node; item; item = item.parentElement) chain.push(item);
+    const read = () => JSON.stringify(chain.map(item => {
+      const style = getComputedStyle(item);
+      if (item !== node && style.overflow === 'visible' && style.opacity === '1' && style.transform === 'none') return 0;
+      const rect = item.getBoundingClientRect();
+      return [rect.x, rect.y, rect.width, rect.height, style.opacity, style.transform, style.visibility];
+    }));
+    const busy = () => chain.some(item => item.matches(busyClasses)) || document.getAnimations().some(animation =>
+      animation.playState === 'running' && Number.isFinite(animation.effect?.getComputedTiming().endTime) &&
+      animation.effect.target instanceof Element && animation.effect.target.contains(node));
+    const end = performance.now() + cap;
+    let last = read(), calm = 0;
+    const poll = () => {
+      const now = read();
+      calm = now === last && !busy() ? calm + 1 : 0;
+      last = now;
+      if (calm >= 2) resolve(true);
+      else if (performance.now() > end) resolve(false);
+      else setTimeout(poll, 25);
+    };
+    setTimeout(poll, 25);
+  }), { busyClasses: transitional, cap: 2500 });
+}
+
 async function pixels(page, element, focusSample) {
   await element.scrollIntoViewIfNeeded();
+  const settled = await settleFocus(page, element);
   const box = await element.boundingBox();
   if (!box) throw new Error('Focused element has no screenshot bounds');
   const viewport = page.viewportSize();
@@ -140,7 +179,7 @@ async function pixels(page, element, focusSample) {
         reason: worst ? 'Painted outline against unfocused background; review whether it is author supplied'
           : 'No isolatable outline; review shadow, border, and native focus indicators' }, before, after);
     }
-    return changed;
+    return { changed, settled };
   } finally {
     await element.focus();
   }
@@ -269,7 +308,12 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
           return contextVerdict(page, active, windows, { element: active, after });
         });
         if (direct === null && redirected) blame(active, redirected, direction);
-        await check('2.4.7', 'focus-pixel-difference', async () => [await pixels(page, element, focusSample), active]);
+        await check('2.4.7', 'focus-pixel-difference', async () => {
+          const { changed, settled } = await pixels(page, element, focusSample);
+          // Unchanged crops of an element that never stopped moving prove nothing about focus.
+          return [changed || (settled ? false : null),
+            settled ? active : { ...active, reason: 'The element or an ancestor was still animating after 2.5 s' }];
+        });
       }
     }
     // trap: neither Tab nor Shift+Tab leaves the element -> 2.1.2 fail, and only 2.1.2: one

@@ -97,15 +97,28 @@ export const fixture = `<!doctype html>
 // button swallows the first Tab only, as headless Firefox does at the top of the document; one
 // unchanged stop is not a trap when Tab and Shift+Tab then leave it. An accordion animates and
 // ignores input while it does, and a filter writes its value to the address in the same document.
+// Two focus crops must not fail: a link at the foot of a card panel that grows by script when the
+// card takes focus, and a sort button the scripted state clicks, leaving the pointer on it, whose
+// hover style equals its focus style.
 export const cleanFixture = `<!doctype html>
 <html lang="en"><meta charset="utf-8"><title>Accessibility positive control</title>
 <style>
   .collapse:not(.show) { display: none; }
   .collapsing { overflow: hidden; }
+  .card { position: relative; width: 320px; height: 230px; border: 1px solid #333; }
+  .reveal { position: absolute; left: 0; right: 0; top: 44px; height: 0; overflow: clip; }
+  .reveal p { margin: 8px; height: 120px; }
+  .reveal a { display: inline-block; margin: 8px; }
+  .reveal a:focus { outline: none; box-shadow: 0 0 0 4px rgba(38, 124, 211, .5); }
+  #sort-button { border: 1px solid #0b2a4a; background: #fff; color: #0b2a4a; }
+  #sort-button:hover, #sort-button:focus { background: #0b2a4a; color: #fff; outline: none; }
 </style>
 <main>
   <h1>Positive control</h1>
   <a id="top-link" href="#one">First link</a>
+  <div class="card" id="animated-card"><p>Parking</p><div class="reveal"><p>Garage rates and hours.</p>
+    <a href="#one">Learn more about parking</a></div></div>
+  <button type="button" id="sort-button">Sort by name</button>
   <button id="deferred">Delayed focus</button>
   <input id="deferred-target" aria-label="Off-screen field" style="position:absolute;left:-9999px">
   <a href="#two">Second link</a>
@@ -172,6 +185,19 @@ export const cleanFixture = `<!doctype html>
     setTimeout(() => get('year').focus(), 200);
   }, 50));
   bindYear();
+  // A jQuery-style panel: its height is written every frame, so a screenshot cannot fast-forward it.
+  get('animated-card').addEventListener('focusin', () => {
+    const panel = get('animated-card').querySelector('.reveal');
+    if (panel.style.height) return;
+    const start = performance.now();
+    const step = now => {
+      const t = Math.min(1, (now - start) / 700);
+      panel.style.height = Math.round(180 * t * t) + 'px';
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+  get('sort-button').onclick = () => get('top-link').focus();
   get('sort').onchange = () => history.replaceState(null, '', '?sort=' + get('sort').value);
   document.getElementById('once').addEventListener('keydown', event => {
     if (event.key === 'Tab') event.preventDefault();

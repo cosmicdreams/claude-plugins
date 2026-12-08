@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Hover content</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<style>
+  [role=tooltip] { border: 1px solid #333; padding: 4px; background: #fff; width: 220px; }
+</style>
+<main>
+  <h1>Hover content</h1>
+  <!-- Defect: shown on hover, cannot be dismissed with Escape. -->
+  <p><button type="button" id="sticky" aria-describedby="sticky-tip">Sticky tooltip</button></p>
+  <div id="sticky-tip" role="tooltip" hidden>Persistent and cannot be dismissed</div>
+  <!-- Clean: hoverable, persistent, and Escape dismisses it. -->
+  <p><button type="button" id="good" aria-describedby="good-tip">Dismissable tooltip</button></p>
+  <div id="good-tip" role="tooltip" hidden>Escape closes this tip</div>
+</main>
+<script>
+  const get = id => document.getElementById(id);
+  get('sticky').addEventListener('mouseenter', () => { get('sticky-tip').hidden = false; });
+  get('sticky').addEventListener('focus', () => { get('sticky-tip').hidden = false; });
+  const show = () => { get('good-tip').hidden = false; };
+  get('good').addEventListener('mouseenter', show);
+  get('good').addEventListener('focus', show);
+  let hideTimer;
+  const later = () => { hideTimer = setTimeout(() => { get('good-tip').hidden = true; }, 1500); };
+  for (const id of ['good', 'good-tip']) {
+    get(id).addEventListener('mouseleave', later);
+    get(id).addEventListener('mouseenter', () => clearTimeout(hideTimer));
+  }
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') get('good-tip').hidden = true;
+  });
+</script></html>

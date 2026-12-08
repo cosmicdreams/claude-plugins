@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Focus visible</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<style>
+  #no-ring:focus { outline: none; }
+  #shadow-ring:focus { outline: none; box-shadow: 0 0 0 3px #1a5fb4; }
+  #outline-ring:focus { outline: 2px solid #1a5fb4; outline-offset: 2px; }
+</style>
+<main>
+  <h1>Focus visible</h1>
+  <!-- Defect: no focus indicator at all. -->
+  <p><a id="no-ring" href="#end">Link without focus indicator</a></p>
+  <!-- Clean: a box-shadow ring and an outline ring. -->
+  <p><button type="button" id="shadow-ring">Box-shadow ring</button></p>
+  <p><button type="button" id="outline-ring">Outline ring</button></p>
+  <p id="end">End</p>
+</main></html>

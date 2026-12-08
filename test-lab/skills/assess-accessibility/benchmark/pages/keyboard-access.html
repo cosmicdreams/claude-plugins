@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Keyboard access</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<style>
+  .collapse:not(.show) { display: none; }
+  .collapsing { overflow: hidden; }
+  [role=button] { display: inline-block; border: 1px solid #333; padding: 4px 8px; cursor: pointer; }
+</style>
+<main>
+  <h1>Keyboard access</h1>
+  <!-- Defect: operable by mouse, never reachable by keyboard. -->
+  <div id="unreachable" role="button" aria-expanded="false" aria-controls="unreachable-panel">Unreachable toggle</div>
+  <div id="unreachable-panel" hidden>Unreachable content</div>
+  <!-- Defect: reachable by Tab, operable by mouse only. -->
+  <div id="mouse-only" role="button" tabindex="0" aria-expanded="false" aria-controls="mouse-panel">Mouse-only toggle</div>
+  <div id="mouse-panel" hidden>Mouse-only content</div>
+  <!-- Clean: animates for 600 ms and ignores input meanwhile, as Bootstrap's collapse does. -->
+  <button type="button" id="animated-accordion" aria-expanded="false" aria-controls="accordion-panel">Animated accordion</button>
+  <div id="accordion-panel" class="collapse"><p>Accordion content</p></div>
+  <!-- Clean: opens itself with an animation on focus; Enter toggles it once settled. -->
+  <button type="button" id="focus-card" aria-expanded="false" aria-controls="focus-card-panel">Card that opens on focus</button>
+  <div id="focus-card-panel" class="collapse"><p>Card content</p></div>
+</main>
+<script>
+  const get = id => document.getElementById(id);
+  for (const [trigger, panel] of [['unreachable', 'unreachable-panel'], ['mouse-only', 'mouse-panel']]) {
+    get(trigger).onclick = () => {
+      const open = get(trigger).getAttribute('aria-expanded') !== 'true';
+      get(trigger).setAttribute('aria-expanded', String(open));
+      get(panel).hidden = !open;
+    };
+  }
+  let busy = false;
+  const animate = (panel, open) => {
+    busy = true;
+    panel.classList.remove('collapse', 'show');
+    panel.classList.add('collapsing');
+    const height = panel.scrollHeight + 'px';
+    panel.animate([{ height: open ? '0px' : height }, { height: open ? height : '0px' }], { duration: 600 })
+      .finished.then(() => {
+        panel.classList.remove('collapsing');
+        panel.classList.add('collapse');
+        if (open) panel.classList.add('show');
+        busy = false;
+      });
+  };
+  const toggle = id => {
+    if (busy) return;
+    const open = get(id).getAttribute('aria-expanded') !== 'true';
+    get(id).setAttribute('aria-expanded', String(open));
+    animate(get(get(id).getAttribute('aria-controls')), open);
+  };
+  get('animated-accordion').onclick = () => toggle('animated-accordion');
+  get('focus-card').addEventListener('focus', () => {
+    if (get('focus-card').getAttribute('aria-expanded') !== 'true') toggle('focus-card');
+  });
+  get('focus-card').onclick = () => toggle('focus-card');
+</script></html>
