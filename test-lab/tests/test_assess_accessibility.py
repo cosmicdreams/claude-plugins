@@ -3,8 +3,11 @@
 Fixture CSV headers are the literal headers Screaming Frog SEO Spider 25.1.0 wrote on
 2026-11-24, including the UTF-8 byte-order mark.
 """
+import contextlib
 import csv
+import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -282,6 +285,62 @@ class Outputs(Base):
         md = compare.markdown(before, after)
         self.assertIn("| 1.4.3 Contrast (Minimum) | Not compliant | Needs manual check |", md)
         self.assertIn("Pages crawled", md)
+
+
+def cause(cid, severity="Medium", aliases=(), pages=1, templates=1, title=None):
+    return {"id": cid, "aliases": list(aliases), "title": title or cid, "source": "axe", "severity": severity,
+            "criteria": ["4.1.2"], "pages_affected": pages, "templates_affected": templates}
+
+
+def report(*causes, set_aside=()):
+    return {"site": "demo", "run_date": "2026-12-04", "baseline": "", "criteria": [],
+            "score": {"verdict": "v", "failing": 0, "proven": 0, "to_check": 0},
+            "coverage": {"pages_crawled": 1, "axe_ran_on": 1, "templates_sampled": 1, "browsers": ["chromium"]},
+            "root_causes": list(causes), "suppressed_causes": [{"id": i} for i in set_aside]}
+
+
+class CompareCauses(unittest.TestCase):
+    def folders(self, before, after):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for name, rep in (("before", before), ("after", after)):
+            (tmp / name).mkdir()
+            (tmp / name / "report.json").write_text(json.dumps(rep))
+        return tmp / "before", tmp / "after"
+
+    def test_fixed_new_still_open_and_changed_reach_match_by_id_or_alias(self):
+        before = report(cause("axe-a"), cause("axe-b", pages=3), cause("old-c", severity="High"),
+                        cause("axe-gone", "High"), cause("axe-aside"))
+        after = report(cause("axe-a"), cause("axe-b", pages=1), cause("new-c", aliases=["old-c"], severity="High"),
+                       cause("axe-new", "High"), set_aside=["axe-aside"])
+        rc = compare.causes(before, after)
+        self.assertEqual([c["id"] for c in rc["fixed"]], ["axe-gone"])
+        self.assertEqual([c["id"] for c in rc["new"]], ["axe-new"])
+        self.assertEqual([c["id"] for c in rc["still_open"]], ["axe-a", "axe-b", "new-c"])
+        self.assertEqual([(c["id"], c["before"]["pages_affected"], c["after"]["pages_affected"])
+                          for c in rc["changed_reach"]], [("axe-b", 3, 1)])
+        self.assertEqual([c["id"] for c in rc["set_aside_in_after"]], ["axe-aside"])
+        self.assertEqual(rc["new_high"], ["axe-new"])
+
+    def test_fail_on_new_high_exits_1_and_writes_both_files(self):
+        before_dir, after_dir = self.folders(report(cause("axe-fixed", "High"), cause("axe-open")),
+                                             report(cause("axe-open"), cause("axe-new", "High")))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            code = compare.main([str(before_dir), str(after_dir), "--fail-on", "new-high"])
+        self.assertEqual(code, 1)
+        self.assertIn("1 fixed, 1 new (1 Critical or High), 1 still open", buf.getvalue())
+        doc = json.loads((after_dir / "comparison.json").read_text())
+        self.assertEqual([c["id"] for c in doc["root_causes"]["fixed"]], ["axe-fixed"])
+        self.assertIn("### Fixed", (after_dir / "comparison.md").read_text())
+
+    def test_without_the_flag_or_with_only_a_medium_new_cause_it_exits_0(self):
+        before_dir, after_dir = self.folders(report(cause("axe-a")), report(cause("axe-a"), cause("axe-new", "High")))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(compare.main([str(before_dir), str(after_dir)]), 0)
+        before_dir, after_dir = self.folders(report(cause("axe-a")), report(cause("axe-a"), cause("axe-new", "Medium")))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(compare.main([str(before_dir), str(after_dir), "--fail-on", "new-high"]), 0)
 
 
 if __name__ == "__main__":

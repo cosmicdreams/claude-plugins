@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `assess-accessibility`: root cause ids no longer depend on the templates a run sampled. A browser-check id is the check plus the element's normalized role and name; each cause lists its earlier ids in `aliases`, and `manual.json` `suppress` and `notes` and `precision.json` entries match on id or alias. On the Massport runs 1559 and 2146, shared ids go from 49 to 55 of 56.
+- `assess-accessibility`: `compare.py <before run> <after run> [--fail-on new-high]` matches root causes by id or alias into fixed, new, still open and changed reach, writes `comparison.md` and `comparison.json`, and exits 1 on a new Critical or High cause. `run_assessment.py --compare-to` writes both files.
 - `assess-accessibility`: a run records its own state. `run_assessment.py` writes `run.json` with the reducer's inputs and a manifest of the tool commit, Screaming Frog, axe, Playwright and browser versions, config and crawl-list hashes, DDEV project and site commit. `assess.py --run <folder>` re-renders from it with the proposals, precision file and run date the run already has, so a re-render no longer drops proposals or resets the date to today. `judge.py apply` uses it.
 - `assess-accessibility`: `run-meta.json` records wall time per stage. The judging agent writes `judgment/usage.json` (model, effort, tokens, wall time); `apply` warns when it is missing and the report's Method section shows the cost or "not recorded".
 - `assess-accessibility`: `judge.py apply` rejects a proposal rationale that types a count (a bare number of 2 or more) instead of using a run-data token.

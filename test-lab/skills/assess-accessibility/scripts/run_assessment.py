@@ -16,7 +16,7 @@ Steps, each output kept in the run folder:
   5. report.*   assess.py: 50 criteria, root causes, report.html, report.json, manual-worksheet.md.
   6. judgment/  judge.py prepare: one review packet per undecided criterion. Decide them, then
                 run judge.py apply <run> to merge the proposals into the report.
-  7. comparison.md when --compare-to names an earlier run.
+  7. comparison.md and comparison.json when --compare-to names an earlier run (see compare.py).
 
 run.json holds the reducer's inputs and a manifest of what produced the run, so `assess.py --run <folder>`
 re-renders it without the original flags. run-meta.json `timing` holds wall seconds per stage.
@@ -269,9 +269,10 @@ def main(argv=None):
     record_timing(out, timing)
 
     if a.compare_to:
-        before = Path(a.compare_to).expanduser() / "report.json"
-        md = compare.markdown(json.loads(before.read_text()), json.loads((out / "report.json").read_text()))
-        (out / "comparison.md").write_text(md)
+        before, _ = compare.load(a.compare_to)
+        after, _ = compare.load(out)
+        (out / "comparison.md").write_text(compare.markdown(before, after))
+        (out / "comparison.json").write_text(json.dumps(compare.build(before, after), indent=1))
         step(f"comparison -> {out / 'comparison.md'}")
     step(f"done: {out / 'report.html'}")
 

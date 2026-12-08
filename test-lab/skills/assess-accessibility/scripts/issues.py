@@ -25,6 +25,11 @@ def normalize(target):
     return " ".join(NUMBER.sub("", target).split()) or "(id-only or missing target)"
 
 
+def fingerprint(text):
+    """A subject as it identifies a cause across runs: lower case, run-specific counters removed."""
+    return " ".join(NUMBER.sub("", str(text).lower()).split())
+
+
 def third_party(target, source):
     if WIDGET.search(target):
         return True
@@ -146,9 +151,15 @@ def group_checks(rows, folders=None):
             merged[key] = g
     out = []
     for g in merged.values():
+        g["members"] = g.get("examples") or [g["subject"]]
         if "examples" in g:
             g["subject"] = (f"{len(g['examples'])} elements on {next(iter(g['templates']))}"
                             if len(g["examples"]) > 1 else g["examples"][0])
+        # The cause's identity: the element, or the template for a run of elements on one template;
+        # never the other templates the check happened to reach.
+        g["fingerprint"] = fingerprint(f"elements on {next(iter(g['templates']))}" if len(g["members"]) > 1 and "examples" in g
+                                       else g["subject"])
+        if "examples" in g:
             g["examples"] = g["examples"][:4]
         # A page counts once, from its unscripted assessment; scripted states count separately.
         g["pages_affected"], g["states_affected"] = len(g["base_pages"]), len(g["state_pages"])

@@ -69,7 +69,7 @@ The run folder defaults to `<project>/analysis-reports/accessibility-<date-time>
 | `issues.json` | Axe violations and incomplete leads grouped separately by rule and normalized target, with raw and distinct counts, criteria, affected pages and templates, and a third-party indicator |
 | `run-meta.json` | Counts of fetched stylesheets and scripts, rendered pages with a fetched stylesheet, axe coverage and inventory coverage, and `timing`: wall seconds for discovery, crawl, verify, selftest, checks, reduce, pdf and judge_prepare |
 | `checks/`, `checks-selftest/` | Playwright results (`checks.json`), pixel contrast (`contrast.json`), screenshots and crops under `evidence/<template>/<page-state>/<browser>/` with `evidence.json`, and `run-meta.json` with coverage and crashes; the self-test must fail every detector first |
-| `comparison.md` | With `--compare-to`: status changes, pages affected and coverage, before and after |
+| `comparison.md`, `comparison.json` | With `--compare-to` (or `compare.py`): root causes fixed, new, still open and changed, status changes, pages affected and coverage, before and after |
 
 To re-render a run, never retype its flags: `python3 $scripts/assess.py --run <run folder>` reads `run.json` (or `assess-args.json`), adds `judgment/proposals.json` and `judgment/precision.json` when they exist, keeps the run's own date, and writes into the run folder. A flag you pass still overrides what the run recorded. Without `--run`, the date defaults to today and proposals are dropped unless you pass `--proposals`.
 
@@ -156,13 +156,17 @@ The verdict is "Does not conform" with any confirmed failure, "Conformance not e
                "reviewer": "Name", "date": "2026-11-24"}]}
 ```
 
-`{"confirms": "<criterion>"}` adopts that criterion's proposed verdict, including an automated proposed fail; add `"severity"` to rate the causes it confirms. A review with its own `verdict` overrides the proposal. A confirmed failure beats a manual pass; the run prints the conflict. A dismissal turns a browser-check failure into a lead. `notes` (`[{"id", "note", "reviewer", "date"}]`) shows a reviewer's explanation of why a root cause happens beside it, such as the style that produces a low contrast; it decides nothing. `suppress` sets aside a root cause by id, with a reason; it decides nothing and is listed in `report.json` `suppressed_causes`. Seed it from the precision sample's false positives. Write a reason a client could read.
+`{"confirms": "<criterion>"}` adopts that criterion's proposed verdict, including an automated proposed fail; add `"severity"` to rate the causes it confirms. A review with its own `verdict` overrides the proposal. A confirmed failure beats a manual pass; the run prints the conflict. A dismissal turns a browser-check failure into a lead. `notes` (`[{"id", "note", "reviewer", "date"}]`) shows a reviewer's explanation of why a root cause happens beside it (also by id or alias), such as the style that produces a low contrast; it decides nothing. `suppress` sets aside a root cause by id or alias, with a reason; it decides nothing and is listed in `report.json` `suppressed_causes`. Seed it from the precision sample's false positives. Write a reason a client could read.
 
 `findings.json` holds recorded findings such as tickets or an earlier audit: `[{"key": "PROJ-123", "summary": "...", "criteria": ["2.4.3"], "severity": "High", "status": "Open", "url": "https://...", "pages": ["/path"], "axe_rules": ["link-name"], "decides": true}]`. Closed, done, resolved, fixed and archived findings are ignored. `"decides": false` keeps a finding out of the verdict; `jira_findings.py` sets it, with `"source": "jira"`, so the run can be validated against the tickets.
 
+## Root cause ids
+
+An id is the rule or check plus a fingerprint of the element, not the templates a run sampled: for axe, the selector with ids, `nth-` indexes and numbers removed; for a browser check, the element's role and name in lower case with counters removed, or "elements on <template>" when one template has several flagged elements. A different sample or crawl keeps the id. `aliases` on each cause lists the ids it went by before (the earlier template-based id, and the ids of causes merged into it), and `manual.json` `suppress` and `notes` and `precision.json` entries match on id or alias, so a recorded decision keeps working. Two causes that would share an id each get a short suffix from their own element name. `suppress_unmatched` lists entries that match no cause: the cause is gone from this run.
+
 ## Before and after
 
-Run once on the unfixed site and once on the fixed one, passing the first run folder as `--compare-to`. The comparison lists coverage beside the counts. A change in pages crawled, templates sampled or browsers means the method changed, not only the site.
+Run once on the unfixed site and once on the fixed one, passing the first run folder as `--compare-to`, or compare any two runs: `python3 compare.py <before run> <after run> [--fail-on new-high]`. It writes `comparison.md` and `comparison.json` to the after run's folder (or `--out`): root causes matched by id or alias as fixed (in the before run only), new, still open and changed reach (pages, templates, severity), then criterion status changes and coverage. `--fail-on new-high` exits 1 when a Critical or High cause appears that the before run did not have. The comparison lists coverage beside the counts. A change in pages crawled, templates sampled or browsers means the method changed, not only the site, and a cause on a template the after run did not sample reads as fixed without being retested.
 
 ## Known limits
 

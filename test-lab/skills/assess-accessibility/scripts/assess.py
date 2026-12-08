@@ -171,12 +171,20 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
     dismissed = manual.get("dismissals", [])
     kept = [row for row in checks if not (row.get("result") == "fail" and is_dismissed(row, dismissed))]
     all_causes = root_causes(frog, kept, contrast, list(proposals.values()), folders or {})
-    causes = [c for c in all_causes if c["id"] not in suppress]
-    set_aside = [{**suppress[c["id"]], "title": c["title"], "source": c["source"], "criteria": c["criteria"]}
-                 for c in all_causes if c["id"] in suppress]
-    suppressed_ids = {c["id"] for c in all_causes if c["id"] in suppress}
+    refs = cause_refs(all_causes)
+    hit = {}  # cause id -> the suppress entry that names it by id or alias
+    for ref, entry in suppress.items():
+        if ref in refs:
+            hit.setdefault(refs[ref]["id"], {**entry, "id": refs[ref]["id"], "matched": ref})
+    causes = [c for c in all_causes if c["id"] not in hit]
+    set_aside = [{**hit[c["id"]], "title": c["title"], "source": c["source"], "criteria": c["criteria"]}
+                 for c in all_causes if c["id"] in hit]
+    unmatched = sorted(set(suppress) - set(refs))
     # A reviewer's note on why a cause happens (manual.json "notes"), shown with the cause.
-    notes = {x["id"]: x for x in manual.get("notes", []) or [] if x.get("id") and x.get("note")}
+    notes = {}
+    for x in manual.get("notes", []) or []:
+        if x.get("id") and x.get("note") and x["id"] in refs:
+            notes.setdefault(refs[x["id"]]["id"], x)
     for c in causes:
         if c["id"] in notes:
             c["note"] = {k: notes[c["id"]].get(k) for k in ("note", "reviewer", "date")}
@@ -469,7 +477,7 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
     match_findings(causes, findings, frog, len({rep["template"] for rep in reps}))
     report["root_causes"] = causes
     report["suppressed_causes"] = set_aside
-    report["suppress_unmatched"] = sorted(set(suppress) - suppressed_ids)
+    report["suppress_unmatched"] = unmatched
     report["validation"] = validate(report, findings, list(proposals.values()), precision)
     return report
 
@@ -529,7 +537,8 @@ def merge_axe(causes):
             per_rule=per_rule,
             rules=rules, target="; ".join(targets), criteria=sorted({x for c in group for x in c["criteria"]}),
             instances=sum(c["instances"] for c in group), third_party=any(c["third_party"] for c in group),
-            merged_ids=[c["id"] for c in group])
+            merged_ids=[c["id"] for c in group],
+            aliases=[x for c in group for x in [c["id"], *c.get("aliases", [])] if x != head["id"]])
         if len(rules) > 1:
             head["title"] = f"{head['title']} (and {n(len(rules) - 1, 'related rule')} on the same element)"
         if "aria-roles" in rules and {"aria-required-children", "aria-required-parent"} & set(rules):
@@ -640,7 +649,10 @@ def root_causes(frog, check_rows, contrast, proposals, folders):
             c["consequence"] = f"{c['consequence'].rstrip('.')}. {seen}"
     for g in issues.group_checks([r for r in check_rows if r.get("check") not in C.LEAD_CHECKS], folders):
         causes.append({
-            "id": f"check-{g['check']}-{short_id(g['check'], g['subject'], *g['templates'])}", "source": "browser",
+            "id": f"check-{g['check']}-{short_id(g['check'], g['fingerprint'])}", "source": "browser",
+            "aliases": [f"check-{g['check']}-{short_id(g['check'], g['subject'], *g['templates'])}"]
+                       + [f"check-{g['check']}-{short_id(g['check'], issues.fingerprint(m))}" for m in g["members"]],
+            "_raw": g["subject"],
             "rule": g["check"], "title": g["subject"], "examples": g.get("examples", []),
             "consequence": C.CONSEQUENCE_CHECK.get(g["check"], g["check"]), "severity": C.UNRATED, "provisional": True,
             "label": "Found by browser check, awaiting confirmation",
@@ -683,9 +695,43 @@ def root_causes(frog, check_rows, contrast, proposals, folders):
         if c["templates_affected"] is None:
             tmpl = {template_key(frog["pages"][u]) for u in frog["pages"] if path_of(u) in set(c["pages"])}
             c["templates"], c["templates_affected"] = sorted(tmpl), len(tmpl) or None
+    unique_ids(causes)
     order = {s: i for i, s in enumerate(C.SEVERITY_ORDER)}
     return sorted(causes, key=lambda c: (order.get(c["severity"], 9), -(c["templates_affected"] or 0),
                                          -c["pages_affected"], c["id"]))
+
+
+def unique_ids(causes):
+    """Aliases are listed once and never repeat the id. Causes that would share an id (two subjects
+    that differ only in a counter) each take a suffix from their own raw subject, so the suffix does
+    not depend on which other causes the run found; a repeat after that takes a counter in raw order."""
+    by_id = defaultdict(list)
+    for c in causes:
+        by_id[c["id"]].append(c)
+    for group in by_id.values():
+        if len(group) > 1:
+            for c in group:
+                c["id"] = f"{c['id']}-{short_id(c.get('_raw') or c['title'])[:4]}"
+    by_id = defaultdict(list)
+    for c in causes:
+        by_id[c["id"]].append(c)
+    for cid, group in by_id.items():
+        for i, c in enumerate(sorted(group, key=lambda c: (str(c.get("_raw") or ""), c["title"])), 1):
+            if i > 1:
+                c["id"] = f"{cid}-{i}"
+    for c in causes:
+        c.pop("_raw", None)
+        c["aliases"] = [a for a in dict.fromkeys(c.get("aliases") or []) if a != c["id"]]
+
+
+def cause_refs(causes):
+    """Every id and alias a decision (suppress, note, precision item) may name, mapped to its cause.
+    A current id always beats an alias."""
+    refs = {c["id"]: c for c in causes}
+    for c in causes:
+        for a in c["aliases"]:
+            refs.setdefault(a, c)
+    return refs
 
 
 ADVICE = "Advice, not a WCAG failure (axe best practice)"

@@ -340,6 +340,59 @@ class CouncilFixes(Proposals):
         self.assertEqual(mix, {"axe": 6, "contrast": 1, "browser": 12, "review": 1})
 
 
+class StableIds(Proposals):
+    """A browser cause is identified by its check and element, not by the templates a run sampled."""
+
+    def rows(self, reach, text="Home"):
+        return [check("2.4.7", "focus-pixel-difference", page, "chromium", {"tag": "A", "text": text}, template=t)
+                for page, t in reach]
+
+    def causes(self, report):
+        return [c for c in report["root_causes"] if c["source"] == "browser"]
+
+    def test_id_survives_a_change_of_template_set(self):
+        few, _ = self.reduce(checks=self.rows([("/", "t1"), ("/about", "t2")]))
+        many, _ = self.reduce(checks=self.rows([("/", "t1"), ("/about", "t2"), ("/news/a", "t3")]))
+        (a,), (b,) = self.causes(few), self.causes(many)
+        self.assertEqual(a["id"], b["id"])
+        self.assertEqual((a["templates_affected"], b["templates_affected"]), (2, 3))
+        self.assertNotEqual(a["aliases"], b["aliases"])  # the old ids, which did depend on the templates
+        self.assertNotIn(a["id"], a["aliases"])
+
+    def test_run_counters_in_the_element_name_do_not_change_the_id(self):
+        a, _ = self.reduce(checks=self.rows([("/", "t1"), ("/about", "t2")], "See All Alerts 9"))
+        b, _ = self.reduce(checks=self.rows([("/", "t1"), ("/about", "t2")], "See All Alerts 12"))
+        self.assertEqual(self.causes(a)[0]["id"], self.causes(b)[0]["id"])
+
+    def test_suppress_notes_and_precision_match_on_id_or_alias(self):
+        rows = self.rows([("/", "t1"), ("/about", "t2")])
+        base, _ = self.reduce(checks=rows)
+        (c,) = self.causes(base)
+        for ref in (c["id"], c["aliases"][0]):
+            report, _ = self.reduce(checks=rows, manual={"suppress": [{"id": ref, "reason": "r"}]})
+            self.assertEqual(self.causes(report), [])
+            self.assertEqual([s["id"] for s in report["suppressed_causes"]], [c["id"]])
+            self.assertEqual(report["suppress_unmatched"], [])
+            report, _ = self.reduce(checks=rows, manual={"notes": [{"id": ref, "note": "why"}]})
+            self.assertEqual(self.causes(report)[0]["note"]["note"], "why")
+            report, _ = self.reduce(checks=rows, precision=[{"id": ref, "verdict": "false_positive"}])
+            self.assertEqual(self.causes(report), [])
+            self.assertEqual(report["suppress_unmatched"], [])
+        report, _ = self.reduce(checks=rows, manual={"suppress": [{"id": "check-gone-00000000"}]})
+        self.assertEqual(report["suppress_unmatched"], ["check-gone-00000000"])
+        self.assertEqual(len(self.causes(report)), 1)
+
+    def test_ids_stay_unique_and_do_not_depend_on_row_order(self):
+        # Two elements whose names differ only in a counter share a fingerprint on purpose.
+        rows = self.rows([("/", "t1"), ("/about", "t2")], "Item 1") + self.rows([("/", "t1"), ("/about", "t2")], "Item 2")
+        one, _ = self.reduce(checks=rows)
+        two, _ = self.reduce(checks=list(reversed(rows)))
+        ids = lambda r: {c["title"]: c["id"] for c in self.causes(r)}
+        self.assertEqual(len(ids(one)), 2)
+        self.assertEqual(len(set(ids(one).values())), 2)
+        self.assertEqual(ids(one), ids(two))
+
+
 class JudgeFixture(T.Base):
     def setUp(self):
         super().setUp()
