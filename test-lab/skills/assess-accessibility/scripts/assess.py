@@ -43,6 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claims  # noqa: E402
 import criteria as C  # noqa: E402
 import frog_inputs  # noqa: E402
+import jira_draft  # noqa: E402
 
 BROWSERS = {"chromium", "firefox", "webkit"}
 STATUSES = ("not_compliant", "proposed", "needs_manual_check", "compliant", "not_applicable")
@@ -122,7 +123,32 @@ def mapped(issue):
 
 
 def is_open(finding):
-    return str(finding.get("status", "")).lower() not in CLOSED
+    return finding.get("status_category") != "done" and str(finding.get("status", "")).lower() not in CLOSED
+
+
+LINK_RELATIONS = ("same", "not_same")
+
+
+def jira_link_decisions(links, refs, findings):
+    """A person's recorded ticket-to-cause links, resolved against this run: ({(cause id, key): relation},
+    problems). A link names a cause by id or alias and a ticket by key; one that names neither a cause
+    nor a ticket of this run, or has another relation, is a problem, reported and never applied."""
+    if isinstance(links, dict):
+        links = links.get("links")
+    keys = {f.get("key") for f in findings if f.get("key")}
+    decided, problems = {}, []
+    for link in links or []:
+        link = link if isinstance(link, dict) else {}
+        ref, key, rel = link.get("cause"), link.get("key"), link.get("relation")
+        if rel not in LINK_RELATIONS:
+            problems.append(f"{ref} {key}: relation must be one of {', '.join(LINK_RELATIONS)}")
+        elif ref not in refs:
+            problems.append(f"{ref} {key}: no root cause has this id or alias in this run")
+        elif key not in keys:
+            problems.append(f"{ref} {key}: no ticket with this key in the findings")
+        else:
+            decided[(refs[ref]["id"], key)] = rel
+    return decided, problems
 
 
 def decides(finding):
@@ -157,7 +183,7 @@ def suppressions(manual, precision):
 
 
 def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=None, folders=None, precision=None,
-           ledger=None):
+           ledger=None, jira_links=None):
     L = ledger or claims.Ledger()
     pages = frog["pages"]
     npages = len(pages)
@@ -516,8 +542,10 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
         "representatives": reps,
         "criteria": rows,
     }
-    match_findings(causes, findings, frog, len({rep["template"] for rep in reps}))
+    decided, link_problems = jira_link_decisions(jira_links, refs, findings)
+    match_findings(causes, findings, frog, len({rep["template"] for rep in reps}), decided)
     report["root_causes"] = causes
+    report["jira_links_unmatched"] = link_problems
     report["suppressed_causes"] = set_aside
     report["suppress_unmatched"] = unmatched
     report["validation"] = validate(report, findings, list(proposals.values()), precision)
@@ -749,7 +777,7 @@ def root_causes(frog, check_rows, contrast, proposals, folders, ledger=None):
                 "pages": p["pages"], "base_pages": p["pages"], "state_pages": [], "templates": [],
                 "pages_affected": len(p["pages"]), "states_affected": 0, "templates_affected": None,
                 "instances": len(p["pages"]), "third_party": False, "evidence": p.get("evidence") or [],
-                "cited_jira": p.get("jira") or [],
+                "cited_jira": p.get("jira") or [], "confirm_steps": p.get("confirm_steps") or [],
             })
     for c in causes:
         # A page counts once however many filter, sort or search variants of it were crawled.
@@ -854,16 +882,20 @@ def cause_types(cause):
     return out
 
 
-def match_findings(causes, findings, frog, sampled_templates):
-    """Attach open recorded findings (Jira keys) to the root causes they describe."""
+def match_findings(causes, findings, frog, sampled_templates, decided=None):
+    """Attach recorded findings (Jira keys), open and closed, to the root causes they describe. An open
+    match goes in the cause's "jira". A cause matched only by closed findings keeps their keys in
+    "regression_of": a possible regression a person confirms, not a new defect. A person's recorded
+    link overrides the heuristics: "same" forces the match and "not_same" forbids it."""
+    decided = decided or {}
     from templates import template_key
     template_of = {path_of(u): template_key(p) for u, p in frog["pages"].items()}
     axe_rows = frog["violations"] + frog["incomplete"]
     for c in causes:
-        c["jira"] = []
+        c["jira"], c["regression_of"] = [], []
         rpaths, rtemplates = set(c["pages"]), set(c["templates"])
         for f in findings:
-            if not is_open(f) or not f.get("key"):
+            if not f.get("key") or decided.get((c["id"], f["key"])) == "not_same":
                 continue
             fpaths = {p for p in f.get("pages") or [] if isinstance(p, str)}
             ftemplates = {template_of[p] for p in fpaths if p in template_of}
@@ -903,9 +935,11 @@ def match_findings(causes, findings, frog, sampled_templates):
                                                      # change) and the cause is local to the ticket's
                                                      # template, not a control seen across the site
                                                      or bool(named & seen) and local)))
-            if hit:
-                c["jira"].append(f["key"])
-        c["new"] = not c["jira"]
+            if hit or decided.get((c["id"], f["key"])) == "same":
+                (c["jira"] if is_open(f) else c["regression_of"]).append(f["key"])
+        if c["jira"]:
+            c["regression_of"] = []
+        c["new"] = not c["jira"] and not c["regression_of"]
 
 
 # ------------------------------------------------------------------ validation
@@ -1316,11 +1350,15 @@ def render(report, template):
     waiting = sum(c.get("provisional", False) for c in fixable)
     advice = sum(bool(c.get("best_practice")) for c in fixable)
     aside = report.get("suppressed_causes") or []
+    cause_claim = lambda cid, value, where: L.count(  # noqa: E731
+        f"causes.{cid}", value, {"count": "items", "of": "root_causes", "where": {**where, "third_party": False}}, "root causes by Jira match")
+    new_t = cause_claim("new", sum(c["new"] for c in fixable), {"new": True})
+    regress_t = cause_claim("regression", sum(bool(c.get("regression_of")) for c in fixable), {"regression_of": "!empty"})
     unrated_key = ('<div><dt><span class="meter" aria-hidden="true">' + '<i class=""></i>' * 4 +
                    '</span>Unrated</dt><dd>Found by a browser check or a review; rated once a person confirms it</dd></div></dl>')
     out.append(f"""    <section aria-labelledby="dev-h">
       <h2 class="section" id="dev-h">For developers: fix</h2>
-      <p class="lede">{n(len(fixable) - waiting - advice, "confirmed WCAG root cause")}, {waiting} awaiting confirmation{f", and {n(advice, 'advice item')} from axe best-practice rules, which are not WCAG failures" if advice else ""}. Each is one defect, however many pages repeat it. {sum(c["new"] for c in fixable)} have no Jira issue yet and carry a <span class="tag tag--new">New</span> badge.{f" {n(len(aside), 'reported cause')} set aside as false positives are listed with their reasons in report.json." if aside else ""}</p>
+      <p class="lede">{n(len(fixable) - waiting - advice, "confirmed WCAG root cause")}, {waiting} awaiting confirmation{f", and {n(advice, 'advice item')} from axe best-practice rules, which are not WCAG failures" if advice else ""}. Each is one defect, however many pages repeat it. {new_t} have no Jira issue yet and carry a <span class="tag tag--new">New</span> badge{f", and {regress_t} may be a regression of a closed issue" if regress_t != "0" else ""}.{f" {n(len(aside), 'reported cause')} set aside as false positives are listed with their reasons in report.json." if aside else ""}</p>
       {sevkey[0].replace("</dl>", unrated_key) if sevkey else ""}
       <p class="muted">An axe finding's rating is axe-core's impact level for that kind of defect, not a test of the affected feature; each entry says what was observed.</p>
 """)
@@ -1332,8 +1370,9 @@ def render(report, template):
             continue
         out.append(f'      <h3 class="sevhead">{meter(sev)}{SEV_LABEL.get(sev, sev)} <span class="sevhead__n">{n(len(grp), "root cause")}</span></h3>\n      <ol class="items">')
         for c in grp:
-            key = ("".join(f'<a class="jira" href="{E(JIRA + k)}">{E(k)}</a>' for k in c["jira"])
-                   if c["jira"] else '<span class="tag tag--new">New</span>')
+            key = ("".join(f'<a class="jira" href="{E(JIRA + k)}">{E(k)}</a>' for k in c["jira"]) if c["jira"] else
+                   f'<span class="tag tag--regression">Regression of {E(", ".join(c["regression_of"]))}?</span>'
+                   if c.get("regression_of") else '<span class="tag tag--new">New</span>')
             crit = ", ".join(f'<a href="{anchor(x)}">{x}</a>' for x in c["criteria"]) or "best practice"
             if c.get("best_practice"):
                 crit = "advice" + (f", related to {crit}" if c["criteria"] else "")
@@ -1343,6 +1382,10 @@ def render(report, template):
                 how += f" (states: {', '.join(c['states'])})"
             example = f' <span class="muted">For example {E(c["pages"][0])}</span>' if c["pages"] else ""
             flag = f'<p class="flag">{E(c["label"])}</p>' if c.get("label") else ""
+            if c.get("regression_of"):
+                was = ", ".join(f'<a class="jira" href="{E(JIRA + k)}">{E(k)}</a>' for k in c["regression_of"])
+                flag += (f'<p class="flag">Possible regression: {was} {"is" if len(c["regression_of"]) == 1 else "are"} closed '
+                         f'and may describe this defect. A person confirms it still fails before reopening or filing.</p>')
             rating = "Unrated until a person confirms it" if sev == C.UNRATED else f"{sev} severity"
             evid = f" Evidence: {links(c['evidence'])}." if c.get("evidence") else ""
             what = c["title"] if c["source"] != "review" else f"Element: {c['title']}"
@@ -1522,7 +1565,7 @@ def render(report, template):
                          f"against {L.count('jira.found_issues', val['found'], {'count': 'items', 'of': 'validation.issues', 'where': {'found': True}}, where, 'issue', kind='jira')} matched. "
                          if found_sum != val["found"] else ""))
         out.append(f"""      <h3 class="subhead" id="validation-h">Checked against known issues</h3>
-      <p>This run matched {found_t} of {known_t} open Jira accessibility issues.{scoped} The issues decided no criterion, but the reviewers who proposed verdicts could see them, so this is a match count, not the recall of an independent test. {E(prec)} Of the {sum(c["new"] for c in report["root_causes"] if not c.get("third_party"))} root causes with a New badge above, which match no open Jira issue, {len(val["new_findings"])} are rated Medium or higher.</p>
+      <p>This run matched {found_t} of {known_t} open Jira accessibility issues.{scoped} The issues decided no criterion, but the reviewers who proposed verdicts could see them, so this is a match count, not the recall of an independent test. {E(prec)} Of the {new_t} root causes with a New badge above, which match no Jira issue, open or closed, {len(val["new_findings"])} are rated Medium or higher.</p>
       <div class="tablewrap" role="region" aria-label="Known issues by criterion, scrollable" tabindex="0">
         <table class="criteria vt">
           <caption>Known issues found and missed, and new root causes, by criterion</caption>
@@ -1573,7 +1616,7 @@ def coverage_extras(frog, meta, checks_meta):
 
 
 # Flag name, argparse destination, for the reducer inputs a run records in run.json.
-RUN_PATHS = ("frog", "pages", "checks", "meta", "findings", "manual", "crawl_list")
+RUN_PATHS = ("frog", "pages", "checks", "meta", "findings", "manual", "crawl_list", "jira_links")
 RUN_VALUES = RUN_PATHS + ("site", "baseline", "run_date", "pdf")
 
 
@@ -1588,6 +1631,8 @@ def parser():
     ap.add_argument("--site")
     ap.add_argument("--findings")
     ap.add_argument("--manual")
+    ap.add_argument("--jira-links", help="jira-links.json: [{cause, key, relation: same|not_same, by, date}] a person "
+                    "recorded; overrides the matching heuristics (with --run, default <run>/inputs/jira-links.json)")
     ap.add_argument("--proposals", help="judgment/proposals.json written by the review step")
     ap.add_argument("--precision", help="judgment/precision.json: sampled root causes classified by a reviewer")
     ap.add_argument("--crawl-list", help="limit the crawl exports to these URLs, as the runner did")
@@ -1676,6 +1721,8 @@ def main(argv=None, *, frog=None, timing=None):
         for k, name in (("proposals", "proposals.json"), ("precision", "precision.json")):
             if getattr(a, k) is None and (run / "judgment" / name).is_file():
                 setattr(a, k, str(run / "judgment" / name))
+        if a.jira_links is None and (run / "inputs" / "jira-links.json").is_file():
+            a.jira_links = str(run / "inputs" / "jira-links.json")
         if not a.run_date:
             sys.exit(f"assess: {run} records no run date; pass --run-date")
     a.run_date = a.run_date or date.today().isoformat()
@@ -1683,6 +1730,8 @@ def main(argv=None, *, frog=None, timing=None):
         if not getattr(a, k):
             ap.error(f"--{k} is required (or --run with a recorded {k})")
     a.baseline = a.baseline or ""
+    if a.jira_links and not Path(a.jira_links).is_file():
+        sys.exit(f"assess: --jira-links {a.jira_links} is not a file")
 
     listed = ([u.strip() for u in Path(a.crawl_list).read_text().splitlines() if u.strip()]
               if a.crawl_list else None)
@@ -1710,7 +1759,8 @@ def main(argv=None, *, frog=None, timing=None):
                  if isinstance(p.get("rationale"), str) else p for p in load_json(a.proposals, [])]
     report = reduce(frog, load_json(a.pages, {}), check_rows,
                     load_json(a.findings, []), load_json(a.manual, {}), contrast=contrast,
-                    proposals=proposals, folders=folders, precision=load_json(a.precision, []))
+                    proposals=proposals, folders=folders, precision=load_json(a.precision, []),
+                    jira_links=load_json(a.jira_links, []) if a.jira_links else None)
     report["coverage"].update(extras)
     usage = load_json(out / "judgment" / "usage.json", None)
     report.update(site=a.site, run_date=a.run_date, baseline=a.baseline,
@@ -1725,6 +1775,7 @@ def main(argv=None, *, frog=None, timing=None):
     (out / "report.json").write_text(json.dumps(report, indent=1))
     (out / "report.html").write_text(page)
     (out / "manual-worksheet.md").write_text(worksheet(report))
+    jira_draft.write(report, load_json(a.findings, []), out)
     if a.pdf:
         started = time.monotonic()
         pdf_report(out)
@@ -1747,6 +1798,8 @@ def main(argv=None, *, frog=None, timing=None):
               f"{len(v['new_findings'])} new root causes of Medium or higher")
     for c in report.get("suppress_unmatched", []):
         print(f"note: suppress entry {c} matches no root cause in this run", file=sys.stderr)
+    for c in report.get("jira_links_unmatched", []):
+        print(f"note: jira link {c}", file=sys.stderr)
     for c in report["manual_conflicts"]:
         print(f"conflict: {c}", file=sys.stderr)
     if report["unmapped_axe_rules"]:

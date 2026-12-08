@@ -152,6 +152,7 @@ def main(argv=None):
     ap.add_argument("--site", help="name shown on the report (default: DDEV project name)")
     ap.add_argument("--findings")
     ap.add_argument("--manual")
+    ap.add_argument("--jira-links", help="jira-links.json of ticket-to-cause links a person recorded")
     ap.add_argument("--compare-to")
     ap.add_argument("--max-templates", type=int, default=25)
     ap.add_argument("--crawl-list", help="crawl only these URLs (all must be on the DDEV site)")
@@ -252,8 +253,9 @@ def main(argv=None):
            "--run-date", run_date]
     run = {"frog": inside(frog_dir, out), "pages": "pages.json", "checks": "checks", "site": site,
            "baseline": baseline, "meta": "run-meta.json", "run_date": run_date, "pdf": True,
-           "findings": None, "manual": None, "crawl_list": None}
+           "findings": None, "manual": None, "crawl_list": None, "jira_links": None}
     for flag, key, val in (("--findings", "findings", a.findings), ("--manual", "manual", a.manual),
+                           ("--jira-links", "jira_links", a.jira_links),
                            ("--crawl-list", "crawl_list", url_list)):
         if val:
             cli += [flag, str(Path(val).expanduser().resolve())]

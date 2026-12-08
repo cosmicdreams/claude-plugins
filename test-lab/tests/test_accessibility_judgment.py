@@ -33,11 +33,13 @@ def jira(key, criteria, pages=(), summary="", rules=(), status="Open", open_=Tru
 
 
 class JiraConverter(unittest.TestCase):
-    def test_keeps_open_relevant_issues_and_never_decides(self):
+    def test_keeps_relevant_issues_with_closed_ones_marked_and_never_decides(self):
         rows = [jira("A-1", ["2.4.7"], ["/x", "Homepage"]), jira("A-2", ["1.1.1"], open_=False, status="Done"),
                 jira("A-3", [], relevant=False)]
         out = jira_findings.convert(rows, "https://jira/browse/")
-        self.assertEqual([f["key"] for f in out], ["A-1"])
+        self.assertEqual([f["key"] for f in out], ["A-1", "A-2"])
+        self.assertEqual([assess.is_open(f) for f in out], [True, False])
+        out = out[:1]
         self.assertIs(out[0]["decides"], False)
         self.assertEqual(out[0]["pages"], ["/x"])
         self.assertEqual(out[0]["url"], "https://jira/browse/A-1")
