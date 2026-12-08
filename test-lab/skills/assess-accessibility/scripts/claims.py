@@ -16,7 +16,7 @@ A source is a small query:
     gives lists is flattened.
     ref: a dotted path into report.json, with [field=value] selecting one list item, or run.<name>
     for run data. where: field equals value; {"has": x} means the field is a list containing x;
-    "!null" means present and "!empty" non-empty. On run.violations, "maps_to" keeps the raw axe
+    "!null" means present and "!empty" non-empty; {"not_in": [a, b]} means any other value. On run.violations, "maps_to" keeps the raw axe
     rows that bear on that criterion and "not_set_aside" drops the rows of causes set aside as false
     positives.
   {"verdict": "criteria"}         the verdict the criterion statuses give
@@ -83,6 +83,9 @@ def _keep(item, where):
         got = _get(item, field) if isinstance(item, dict) else None
         if isinstance(want, dict) and "has" in want:
             if want["has"] not in (got or []):
+                return False
+        elif isinstance(want, dict) and "not_in" in want:
+            if got in want["not_in"]:
                 return False
         elif want == "!null":
             if got is None:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reduce Screaming Frog axe results, Playwright checks, recorded findings and manual reviews
-to one verdict per WCAG 2.1 A/AA success criterion. Writes report.json, report.html and
-manual-worksheet.md.
+to one verdict per WCAG 2.1 A/AA success criterion. Writes report.json, report.html,
+manual-worksheet.md and expert-guide.html.
 
 Usage:
   assess.py --frog <export dir> --pages <pages.json> --checks <checks dir> --out <dir>
@@ -43,6 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claims  # noqa: E402
 import criteria as C  # noqa: E402
 import frog_inputs  # noqa: E402
+import guide  # noqa: E402
 import jira_draft  # noqa: E402
 
 BROWSERS = {"chromium", "firefox", "webkit"}
@@ -946,6 +947,10 @@ def match_findings(causes, findings, frog, sampled_templates, decided=None):
 RATED = ("Critical", "High", "Medium")
 
 
+# A precision row classified by someone other than the model and not unrecorded was classified by a person.
+NOT_PERSON = ["model", None, ""]
+
+
 def validate(report, findings, proposals, precision):
     """Compare automated and proposed results with recorded findings used as an answer key.
     The reviewers who proposed verdicts could see these findings, so the result is a match count,
@@ -1008,6 +1013,8 @@ def validate(report, findings, proposals, precision):
                              "uncertain": sum(s["verdict"] == "uncertain" for s in sample),
                              "precision": round(tp / (tp + fp), 3) if tp + fp else None,
                              "classified_by": sorted({s.get("classified_by") or "unrecorded" for s in sample}),
+                             "by_classifier": {"model": sum(s.get("classified_by") == "model" for s in sample),
+                                               "person": sum(s.get("classified_by") not in NOT_PERSON for s in sample)},
                              "by_source": dict(by_source), "carried_from": dict(carried), "items": sample},
         "new_findings": [{k: c.get(k) for k in ("id", "source", "title", "consequence", "severity", "criteria",
                                                   "pages_affected", "templates_affected", "evidence", "pages")}
@@ -1151,11 +1158,11 @@ def status_count(counts, key, ledger=None, word=None):
 
 def next_step(counts, ledger=None):
     return (f"Next: a person confirms or overrides the {status_count(counts, 'proposed', ledger, 'proposed verdict')} and decides the "
-            f"{status_count(counts, 'needs_manual_check', ledger)} unassessed criteria with the reviewer worksheet, {WORKSHEET}; "
+            f"{status_count(counts, 'needs_manual_check', ledger)} unassessed criteria with the expert guide, {WORKSHEET}; "
             "developers fix the confirmed barriers.")
 
 
-WORKSHEET = "manual-worksheet.md"
+WORKSHEET = guide.FILE
 
 
 def barriers(causes, counts, anchor, limit=5, ledger=None):
@@ -1528,14 +1535,20 @@ def render(report, template):
             mix = ", ".join(f"{k} {SOURCE_SHORT.get(s, 'other')}" for s, k in sorted((ps.get("by_source") or {}).items(), key=lambda x: -x[1]))
             items = "validation.precision_sample.items"
 
-            def pc(key, value, word=None, verdict=None):
-                src = {"count": "items", "of": items, **({"where": {"verdict": verdict}} if verdict else {})}
+            def pc(key, value, word=None, verdict=None, who_is=None):
+                where = {**({"verdict": verdict} if verdict else {}), **({"classified_by": who_is} if who_is else {})}
+                src = {"count": "items", "of": items, **({"where": where} if where else {})}
                 return L.count(f"precision.{key}", value, src, "known issues", word)
+            by = ps.get("by_classifier") or {}
+            if by.get("person") and by.get("model"):
+                label = (f"A person ({pc('person', by['person'], who_is={'not_in': NOT_PERSON})}) and a model "
+                         f"({pc('model', by['model'], who_is='model')}) classified")
             prec = (f"{label} a sample of {pc('size', ps['size'], 'reported root cause')}" + (f", stratified by source ({mix})" if mix else "")
                     + f": {pc('true_positive', ps['true_positive'], verdict='true_positive')} real defects, "
                     + f"{pc('false_positive', ps['false_positive'], verdict='false_positive')} false positives"
                     + (f" and {pc('uncertain', ps['uncertain'], verdict='uncertain')} uncertain" if ps["uncertain"] else "")
-                    + ("; not confirmed by a person" if who == ["model"] else "") + "."
+                    + ("; not confirmed by a person" if who == ["model"] else "")
+                    + ("; the model's classifications are not confirmed by a person" if by.get("person") and by.get("model") else "") + "."
                     + "".join(f" {k} of the {ps['size']} classifications carry over unchanged from run {r}."
                               for r, k in (ps.get("carried_from") or {}).items())
                     + " False positives are set aside above.")
@@ -1721,6 +1734,8 @@ def main(argv=None, *, frog=None, timing=None):
         for k, name in (("proposals", "proposals.json"), ("precision", "precision.json")):
             if getattr(a, k) is None and (run / "judgment" / name).is_file():
                 setattr(a, k, str(run / "judgment" / name))
+        if a.manual is None and (run / "inputs" / "manual.json").is_file():
+            a.manual = str(run / "inputs" / "manual.json")
         if a.jira_links is None and (run / "inputs" / "jira-links.json").is_file():
             a.jira_links = str(run / "inputs" / "jira-links.json")
         if not a.run_date:
@@ -1775,6 +1790,7 @@ def main(argv=None, *, frog=None, timing=None):
     (out / "report.json").write_text(json.dumps(report, indent=1))
     (out / "report.html").write_text(page)
     (out / "manual-worksheet.md").write_text(worksheet(report))
+    guide.write(report, out, check_rows, load_json(a.precision, []))
     jira_draft.write(report, load_json(a.findings, []), out)
     if a.pdf:
         started = time.monotonic()
@@ -1794,7 +1810,8 @@ def main(argv=None, *, frog=None, timing=None):
         ps = v["precision_sample"]
         print(f"validation: matched {v['found']} of {v['known']} open Jira issues (not independent); "
               f"precision sample: {ps['true_positive']} of {ps['true_positive'] + ps['false_positive']} real "
-              f"({ps['uncertain']} uncertain) on {ps['size']} sampled; "
+              f"({ps['uncertain']} uncertain) on {ps['size']} sampled, "
+              f"{ps['by_classifier']['person']} by a person and {ps['by_classifier']['model']} by the model; "
               f"{len(v['new_findings'])} new root causes of Medium or higher")
     for c in report.get("suppress_unmatched", []):
         print(f"note: suppress entry {c} matches no root cause in this run", file=sys.stderr)

@@ -47,6 +47,8 @@ python3 $scripts/run_assessment.py \
   [--compare-to <earlier run folder>] [--max-templates 25] [--jobs-per-browser 2] [--out <run folder>]
 # decide judgment/*.md, write judgment/proposals.json (and precision.json), then:
 python3 $scripts/judge.py apply <run folder>
+# send <run folder>/expert-guide.html to the accessibility expert; with the answers they download:
+python3 $scripts/guide_answers.py answers.json <run folder>
 ```
 
 `--states` takes a pages manifest whose entries carry scripted `states` (click, fill, press, wait), such as an opened and an applied filter. The browser checks, pixel contrast and evidence capture run on each state as well as on the representatives.
@@ -60,7 +62,8 @@ The run folder defaults to `<project>/analysis-reports/accessibility-<date-time>
 | `report.json` | Everything the report says, including `root_causes` and `validation`, for comparison and other tools |
 | `report.json` `claims` | Each number and fact the report prints in its key places, with the query that checks it (see Claims below) |
 | `proposed-jira-issues.md` | A draft of Jira issues, never filed, from the root causes with no open Jira match: A confirmed failures, B awaiting confirmation, C possible regressions of closed issues, D axe best-practice advice. Each row has a proposed `[Component] problem` summary (the component is a placeholder from the template or page name), WCAG criteria, severity, sample page, reach (from the claims), evidence paths and steps to reproduce. `assess.py` and `judge.py apply` rewrite it, and a person reproduces each row before filing it |
-| `manual-worksheet.md` | Proposed verdicts to confirm and criteria a person must decide, with steps and automated leads |
+| `expert-guide.html` | The guide for the accessibility expert who reviews the run by hand (see Expert guide below). Self-contained, works offline from the run folder and prints |
+| `manual-worksheet.md` | The same work as a Markdown checklist, kept for compatibility: proposed verdicts to confirm and criteria a person must decide, with steps and automated leads |
 | `judgment/` | `<criterion>.md` review packets, `precision-sample.md`, `README.md`; the reviewer adds `proposals.json`, `precision.json` and `usage.json` |
 | `run.json` | The reducer's inputs (frog exports, pages, checks, site, baseline, meta, run date, findings, manual, Jira links, crawl list) and a manifest of what produced the run: the tool's git commit, Screaming Frog, axe rules, Playwright and browser versions, the SHA-256 of the crawl config and crawl list, the DDEV project and the site commit. Paths inside the run folder are relative. `assess.py --run` and `judge.py apply` re-render from it |
 | `assess-args.json` | The same reducer arguments as command-line flags, kept for runs that predate `run.json` |
@@ -126,7 +129,7 @@ A proposal becomes the status "proposed", never compliant on its own. An `undeci
 
 Criteria whose only evidence is a browser-check failure get no packet: their proposed fail waits for a person, and `judge.py apply` rejects a review proposal for them.
 
-`judge.py prepare` also writes `precision-sample.md`: up to 20 reported causes, stratified by source (axe, contrast, browser check, review) in proportion to the causes each reported, at least one per source, in a fixed pseudo-random order within each. Classify each from its evidence in `judgment/precision.json` as `[{"id", "source", "verdict": "true_positive | false_positive | uncertain", "note", "evidence", "classified_by": "model | <person>"}]`; add `"carried_from": "<run>"` to a classification reused unchanged from an earlier run, and the report says how many were. A cause classified `false_positive` is set aside on the next apply; record lasting decisions in `manual.json` `suppress`.
+`judge.py prepare` also writes `precision-sample.md`: up to 20 reported causes, stratified by source (axe, contrast, browser check, review) in proportion to the causes each reported, at least one per source, in a fixed pseudo-random order within each. Classify each from its evidence in `judgment/precision.json` as `[{"id", "source", "verdict": "true_positive | false_positive | uncertain", "note", "evidence", "classified_by": "model | <person>"}]`; add `"carried_from": "<run>"` to a classification reused unchanged from an earlier run, and the report says how many were. The expert guide asks a person to classify up to 10 of them; the report and `report.json` `validation.precision_sample.by_classifier` give the person's and the model's counts apart. A cause classified `false_positive` is set aside on the next apply; record lasting decisions in `manual.json` `suppress`.
 
 ## Claims
 
@@ -147,6 +150,14 @@ With findings marked `"source": "jira"`, the report compares its results with th
 | Needs manual check | Everything else, with its automated leads |
 
 The verdict is "Does not conform" with any confirmed failure, "Conformance not established" while anything is proposed or still needs a manual check, and "Conforms" only at 50 of 50. Proposed verdicts are counted apart as proposed fail, proposed pass and proposed not applicable. The report shows counts, never a percentage grade. 2.4.2 never passes automatically, because only a person can judge whether a title describes its page.
+
+## Expert guide
+
+An accessibility expert from Velir's roster does the human review. `assess.py` and `judge.py apply` write `expert-guide.html` for them, for someone who has never seen the tool. It opens with how to use it: what the tool left for a person, a time estimate from the item count (3 minutes per proposal, 6 per open criterion, 2 per finding), what to have ready (a screen reader such as VoiceOver or NVDA, browser zoom, a 320 px window), and the reviewer's name and date, asked once. The work is grouped by page, so each page is opened once: a proposal that names one to three pages goes under the page most items share, and everything else goes in a last group tested across the sampled pages, listed once. Within a page, checks are ordered keyboard, screen reader, zoom and width, then looking and listening. Every proposal to confirm and every criterion nobody decided appears exactly once, with what to test and why, numbered steps, what pass and fail look like, the tool's proposal and confidence, its evidence as thumbnails and links into the run folder, its leads and a link to the review packet. For a browser-check proposal it lists each failing check and page, with a box to mark false positives. Each item ends with Pass, Fail, Not applicable or Can't tell, a note, and a severity for a fail.
+
+The last section, "Check the tool's findings", asks the expert to classify up to 10 reported root causes as real, false positive or unsure: `judge.precision_sample` applied again to the 20-cause sample, so it is stratified the same way, with the earlier classification shown.
+
+Answers are kept in the browser as the expert works (local storage) and saved with **Download answers** as a JSON file; nothing is sent anywhere. `guide_answers.py <answers.json> <run folder>` checks the file (format, reviewer, date, known criteria, verdicts, severities, root cause ids; it names each problem and writes nothing when any is wrong), then writes to the run's `manual.json` (recorded in `run.json` or `assess-args.json`, otherwise `<run>/inputs/manual.json`, which `assess.py --run` reads): a `confirms` where the answer agrees with the proposal, a review with its own `verdict` (and `severity`) otherwise, a dismissal for each marked false positive, and nothing for Can't tell. Earlier entries are kept; one for the same criterion, reviewer and date is replaced, so running it twice adds nothing. Classified findings replace the earlier rows for those causes in `judgment/precision.json` with `classified_by` set to the reviewer. It then runs `judge.py apply` (`--no-apply` to skip). `apply` accepts a proposal for a criterion that a review in `manual.json` has since decided.
 
 ## Recording people's results
 

@@ -361,7 +361,11 @@ def apply(run):
     proposals = assess.load_json(run / "judgment" / "proposals.json", None)
     if proposals is None:
         sys.exit(f"judge: no {run / 'judgment' / 'proposals.json'}")
-    todo = {r["id"] for r in awaiting_review(report)}
+    # A criterion a person has since decided in manual.json keeps its proposal: the review answers it.
+    recorded = assess.run_inputs(run).get("manual") if args or (run / "run.json").is_file() else None
+    manual = assess.load_json(recorded or run / "inputs" / "manual.json", {})
+    reviewed = {rv.get("criterion") or rv.get("confirms") for rv in manual.get("reviews", []) or []}
+    todo = {r["id"] for r in awaiting_review(report)} | (reviewed & set(C.IDS))
     if problems := check_proposals(proposals, run, todo):
         sys.exit("judge: proposals rejected:\n  " + "\n  ".join(problems))
     usage = assess.load_json(run / "judgment" / "usage.json", None)

@@ -712,7 +712,7 @@ class RoundThreeWording(T.Base):
         self.assertIn("Cause: The field has no label element.", page)
         self.assertIn("Noted by Pat", page)
         self.assertIn("1 of the 2 classifications carry over unchanged from run 1748.", page)
-        self.assertIn('<a href="manual-worksheet.md">manual-worksheet.md</a>', page)
+        self.assertIn('<a href="expert-guide.html">expert-guide.html</a>', page)
         self.assertIn(">Known Jira issues<", page)
         self.assertIn("An issue counts as found under a criterion only when the evidence that matched it supports that criterion", page)
         self.assertNotIn("Found column sums to", page)

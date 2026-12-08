@@ -13,7 +13,8 @@ Steps, each output kept in the run folder:
   4. checks/    Playwright keyboard, focus, zoom, reflow, spacing, hover, orientation and
                 shortcut checks, pixel contrast and evidence capture in Chromium, Firefox and
                 WebKit on the representatives and any scripted states, after the detector self-test.
-  5. report.*   assess.py: 50 criteria, root causes, report.html, report.json, manual-worksheet.md.
+  5. report.*   assess.py: 50 criteria, root causes, report.html, report.json, manual-worksheet.md,
+                expert-guide.html.
   6. judgment/  judge.py prepare: one review packet per undecided criterion. Decide them, then
                 run judge.py apply <run> to merge the proposals into the report.
   7. comparison.md and comparison.json when --compare-to names an earlier run (see compare.py).
