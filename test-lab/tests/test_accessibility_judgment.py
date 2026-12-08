@@ -900,3 +900,7 @@ class BareNumbers(T.Base):
                 "one page, 0 errors, 1 trap.")
         self.assertEqual(judge.bare_numbers(text), [])
         self.assertEqual(judge.check_proposals(self.proposal(text), Path(T.TMP.name), None), [])
+
+    def test_a_label_joined_to_a_capital_is_not_a_count_but_a_counted_noun_is(self):
+        self.assertEqual(judge.bare_numbers("The 24-Hour filter and the \"24 hour\" tag"), [])
+        self.assertEqual(judge.bare_numbers("A 48-page report with 24-Hour parking"), ["48"])

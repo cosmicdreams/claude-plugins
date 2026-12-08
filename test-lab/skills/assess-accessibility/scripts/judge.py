@@ -318,6 +318,7 @@ EXEMPT = re.compile(r"""
   | \b\d+\s?[\u00d7x]\s?\d+\b                                        # viewport sizes: 390x844
   | \b[A-Z][A-Z0-9]+-\d+\b                                          # issue keys: MWS-502
   | \b(?:19|20)\d\d\b(?:-\d\d(?:-\d\d)?)?                           # years and ISO dates
+  | \b\d+-[A-Z][a-z]*\b                                             # labels joined to a capital: 24-Hour, not 48-page
 """, re.X)
 BARE = re.compile(r"(?<![\w.])\d+(?:,\d{3})*(?![\w])")
 
