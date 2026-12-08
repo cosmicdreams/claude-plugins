@@ -17,6 +17,11 @@
     {
      "element": "Button that swallows only the first Tab",
      "match": "Holds focus once"
+    },
+    {
+     "check": "first-stop-skip-link",
+     "element": "In-page link at the first stop that is not a skip link",
+     "match": "\"target\":\"notes\""
     }
    ]
   },
@@ -151,7 +156,13 @@
     {
      "check": "hover-popup-behavior",
      "criterion": "1.4.13",
-     "element": "Tooltip that Escape cannot dismiss",
+     "element": "Tooltip laid over content that Escape cannot dismiss",
+     "match": "\"element\":\"sticky\""
+    },
+    {
+     "check": "focus-popup-behavior",
+     "criterion": "1.4.13",
+     "element": "The same tooltip opened by focus",
      "match": "\"element\":\"sticky\""
     }
    ],
@@ -159,6 +170,10 @@
     {
      "element": "Tooltip that is hoverable, persistent and dismissed by Escape",
      "match": "\"element\":\"good\""
+    },
+    {
+     "element": "In-flow tooltip Escape cannot close, which covers nothing",
+     "match": "\"element\":\"inline\""
     }
    ]
   },
@@ -236,6 +251,11 @@
     {
      "element": "Key handler active only while the list has focus",
      "match": "\"key\":\"g\""
+    },
+    {
+     "check": "visible-label-in-name",
+     "element": "Listbox whose option text is not its visible label",
+     "match": "\"element\":\"list\""
     }
    ]
   },
@@ -333,6 +353,46 @@
      "match": "\"element\":\"year\""
     }
    ]
+  },
+  {
+   "path": "/reflow-media.html",
+   "file": "pages/reflow-media.html",
+   "template": "reflow-media",
+   "failing": [],
+   "clean": [
+    {
+     "check": "narrow-reflow",
+     "element": "Wide diagram that may be essential two-dimensional content",
+     "match": "Terminal map diagram"
+    }
+   ]
+  },
+  {
+   "path": "/skip-link.html",
+   "file": "pages/skip-link.html",
+   "template": "skip-link",
+   "failing": [],
+   "clean": [
+    {
+     "check": "first-stop-skip-link",
+     "element": "Skip link to a main landmark that cannot take focus; the next Tab lands inside it",
+     "match": "\"target\":\"content\""
+    }
+   ]
+  },
+  {
+   "path": "/skip-link-broken.html",
+   "file": "pages/skip-link-broken.html",
+   "template": "skip-link-broken",
+   "failing": [
+    {
+     "check": "first-stop-skip-link",
+     "criterion": "2.4.1",
+     "element": "Skip link to an id that does not exist, on a page with no landmarks",
+     "match": "\"target\":\"main-content\""
+    }
+   ],
+   "clean": []
   }
  ]
 }

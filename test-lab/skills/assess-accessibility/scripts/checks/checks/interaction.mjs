@@ -164,8 +164,25 @@ async function menus({ page, check, reset, selfTest, popupSample }) {
         await page.keyboard.press('Escape');
         await settle(page);
         const dismissed = open && await visible(hoverTargets).count() <= initial;
-        return [persistent && hoverable && dismissed ? true : selfTest ? false : null,
-          { element, technique, popupText, crop, persistent, hoverable, dismissed, reason: 'Review obstruction, exemptions and other dismissal mechanisms' }];
+        // Escape left open a popup that covers other content: a clear failure. One that covers
+        // nothing is exempt from dismissal, and other gaps (a timeout, a gap the pointer crossed)
+        // need a person.
+        const covers = open && !dismissed && await visible(hoverTargets).last().evaluate((node, owner) => {
+          const box = node.getBoundingClientRect();
+          return [...document.querySelectorAll('body *')].some(other => {
+            if (node.contains(other) || other.contains(node) || other.id === owner) return false;
+            if (![...other.childNodes].some(child => child.nodeType === Node.TEXT_NODE && child.textContent.trim()) &&
+              !other.matches('a, button, input, select, textarea, img')) return false;
+            const rect = other.getBoundingClientRect();
+            return rect.width > 1 && rect.height > 1 && getComputedStyle(other).visibility === 'visible' &&
+              Math.min(box.right, rect.right) - Math.max(box.left, rect.left) > 4 &&
+              Math.min(box.bottom, rect.bottom) - Math.max(box.top, rect.top) > 4;
+          });
+        }, element);
+        return [persistent && hoverable && dismissed ? true : selfTest || covers ? false : null,
+          { element, technique, popupText, crop, persistent, hoverable, dismissed, covers,
+            reason: covers ? 'Escape did not close a popup that covers other content'
+              : 'Review obstruction, exemptions and other dismissal mechanisms' }];
       });
     }
   }

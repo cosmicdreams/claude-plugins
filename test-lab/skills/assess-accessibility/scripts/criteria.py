@@ -2,7 +2,8 @@
 
 This table is the completeness model. Automated evidence can show that a criterion fails.
 It can show a pass only where the criterion is listed in DECISIVE_CHECKS,
-STANDARD_PASS or a site-wide axe pass rule. Everything else waits for a person.
+STANDARD_PASS or a site-wide axe pass rule. PROPOSED_PASS_CHECKS can propose a pass, which a
+person confirms. Everything else waits for a person.
 """
 
 PRINCIPLES = {"1": "Perceivable", "2": "Operable", "3": "Understandable", "4": "Robust"}
@@ -121,6 +122,18 @@ DECISIVE_CHECKS = {
     "2.1.2": "Focus can always leave every component with Tab and Shift+Tab",
     "2.1.4": "No single-character key shortcut fires",
     "1.4.12": "No text clipped with WCAG text spacing applied",
+}
+
+# Criteria a passing Playwright check can only propose as a pass: the check reads part of what the
+# criterion asks (it cannot judge exemptions, essential content or every way to operate a widget),
+# so a person confirms it. The same coverage rule as DECISIVE_CHECKS, extended to scripted states:
+# a passing reading for every sampled page and state in every browser, none failing or inconclusive.
+PROPOSED_PASS_CHECKS = {
+    "1.4.4": "No text newly clipped, overlapped or lost with the root font size doubled",
+    "1.4.10": "No horizontal scrolling at 320 CSS pixels outside exempt tables, maps and scroll regions",
+    "1.4.13": "Every popup that hover or focus opened stayed open, could be hovered and closed with Escape",
+    "2.1.1": "Tab reached the end of each page both ways and every disclosure widget found operated with Enter",
+    "2.4.3": "No tab stop was hidden or in positive tab order, and Escape returned focus to each menu or dialog trigger",
 }
 
 # Criteria decided by the standard itself.

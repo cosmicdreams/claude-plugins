@@ -198,6 +198,40 @@ class Reducer(Base):
         _, rows = run(checks=check_rows("1.4.12") + check_rows("1.4.12", "inconclusive", ("webkit",), ["/"]))
         self.assertEqual(rows["1.4.12"]["status"], "needs_manual_check")
 
+    def test_partial_check_passing_everywhere_proposes_a_pass_never_compliant(self):
+        baseline, _ = run()
+        for sc in C.PROPOSED_PASS_CHECKS:
+            report, rows = run(checks=check_rows(sc))
+            self.assertEqual(rows[sc]["status"], "proposed", sc)
+            self.assertEqual(rows[sc]["proposal"]["proposed"], "pass")
+            self.assertEqual(rows[sc]["proposal"]["source"], "automated")
+            self.assertEqual(report["summary"]["proposed_pass"], 1)
+            self.assertEqual(report["summary"]["compliant"], baseline["summary"]["compliant"])
+
+    def test_proposed_pass_needs_every_page_state_in_three_browsers(self):
+        _, rows = run(checks=check_rows("1.4.4", browsers=("chromium", "firefox")))
+        self.assertEqual(rows["1.4.4"]["status"], "needs_manual_check")
+        _, rows = run(checks=check_rows("1.4.4") + check_rows("1.4.4", "inconclusive", ("webkit",), ["/"]))
+        self.assertEqual(rows["1.4.4"]["status"], "needs_manual_check")
+        _, rows = run(checks=check_rows("1.4.4", paths=["/", "/news/a"]))
+        self.assertEqual(rows["1.4.4"]["status"], "needs_manual_check")
+        # A scripted state the check passed in two browsers but never read in WebKit.
+        state = [{**r, "state": "Filter open"} for r in check_rows("1.4.4", browsers=("chromium", "firefox"), paths=["/"])]
+        _, rows = run(checks=check_rows("1.4.4") + state)
+        self.assertEqual(rows["1.4.4"]["status"], "needs_manual_check")
+        state += [{**r, "state": "Filter open"} for r in check_rows("1.4.4", browsers=("webkit",), paths=["/"])]
+        _, rows = run(checks=check_rows("1.4.4") + state)
+        self.assertEqual(rows["1.4.4"]["status"], "proposed")
+        self.assertIn("1 scripted state", rows["1.4.4"]["evidence"])
+
+    def test_proposed_pass_is_confirmed_by_a_person_and_a_failure_still_proposes_a_fail(self):
+        manual = {"reviews": [{"confirms": "1.4.13", "reviewer": "R", "date": "2026-12-07"}]}
+        _, rows = run(checks=check_rows("1.4.13"), manual=manual)
+        self.assertEqual(rows["1.4.13"]["status"], "compliant")
+        _, rows = run(checks=check_rows("1.4.13") + check_rows("1.4.13", "fail", ("firefox",), ["/about"]))
+        self.assertEqual(rows["1.4.13"]["status"], "proposed")
+        self.assertEqual(rows["1.4.13"]["proposal"]["proposed"], "fail")
+
     def test_orientation_pass_is_never_decided_by_the_shallow_check(self):
         _, rows = run(checks=check_rows("1.3.4"))
         self.assertEqual(rows["1.3.4"]["status"], "needs_manual_check")

@@ -153,7 +153,10 @@ async function pixels(page, element, focusSample) {
     const style = getComputedStyle(node);
     return { color: /^rgba?\(/.test(style.outlineColor) ? style.outlineColor.match(/[\d.]+/g).slice(0, 3).map(Number) : [],
       style: style.outlineStyle, width: parseFloat(style.outlineWidth), selector: node.localName + [...node.classList].slice(0, 4).map(name => '.' + name).join(''),
-      text: node.innerText?.trim().slice(0, 100), id: node.id };
+      text: node.innerText?.trim().slice(0, 100), id: node.id,
+      borders: ['Top', 'Right', 'Bottom', 'Left'].filter(side => parseFloat(style['border' + side + 'Width']) > 0)
+        .map(side => style['border' + side + 'Color']).filter(color => /^rgba?\(/.test(color))
+        .map(color => color.match(/[\d.]+/g).slice(0, 3).map(Number)) };
   });
   const before = await page.screenshot(options);
   await element.evaluate(node => node.blur());
@@ -170,6 +173,11 @@ async function pixels(page, element, focusSample) {
             if (px >= left && px < left + box.width && py >= top && py < top + box.height) continue;
             const drawn = pixel(focused, px, py), behind = pixel(blurred, px, py);
             if (distance(drawn, outline.color) > 6 || distance(drawn, behind) < 2) continue;
+            // A ring painted over the element's own border (Chromium's default ring, at a rounded
+            // box edge) is read against the background beside the element, not that border.
+            const edge = px < left + 2 && px >= left - 2 || px >= left + box.width - 2 && px < left + box.width + 2 ||
+              py < top + 2 && py >= top - 2 || py >= top + box.height - 2 && py < top + box.height + 2;
+            if (edge && outline.borders.some(color => distance(behind, color) <= 8)) continue;
             const contrast = ratio(drawn, behind);
             if (!worst || contrast < worst.ratio) worst = { ratio: contrast, foreground: drawn, background: behind };
           }
@@ -196,21 +204,47 @@ export async function run({ page, check, browser, reset, focusSample, selfTest, 
 
   await mark();
   // Capture the first native stop before modifying focus or scrolling.
+  // A skip link is a first stop that names what it skips or points at the main content. Another
+  // in-page link at the top (a "Notes" anchor) is not a skip link, so it neither fails nor passes:
+  // a missing skip link is not a failure on its own, because landmarks and headings also bypass blocks.
   if (!scripted) await check('2.4.1', 'first-stop-skip-link', async () => {
     await page.keyboard.press(tab);
     const target = await page.evaluate(() => {
+      const landmarks = document.querySelectorAll('main, [role=main], nav, [role=navigation]').length;
       const link = document.activeElement;
-      if (!link.matches('a[href]')) return null;
+      if (!link.matches('a[href]')) return { landmarks };
       const url = new URL(link.href);
-      if (!url.hash || url.href.split('#')[0] !== location.href.split('#')[0]) return null;
+      if (!url.hash || url.href.split('#')[0] !== location.href.split('#')[0]) return { landmarks };
       const id = decodeURIComponent(url.hash.slice(1));
       const element = document.getElementById(id);
-      return element && !(link.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_PRECEDING) ? id : null;
+      const text = link.textContent.trim().slice(0, 70);
+      const skip = /\b(skip|jump|bypass)\b|main content|^content$/i.test(text) ||
+        Boolean(element?.matches('main, [role=main]') || element?.querySelector('main, [role=main]'));
+      const follows = Boolean(element) && !(link.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_PRECEDING);
+      return { landmarks, id, text, skip, follows };
     });
-    if (!target) return [selfTest ? false : null,
-      { reason: 'First stop has no following same-page link target. Other bypass mechanisms may exist.' }];
+    const lead = { landmarks: target.landmarks, reason: target.landmarks
+      ? 'No skip link at the first stop; landmarks are present and may bypass repeated blocks'
+      : 'No skip link at the first stop. Other bypass mechanisms may exist.' };
+    if (!target.id || !target.skip) {
+      return [selfTest ? false : null, { ...lead, ...(target.id && { firstStop: target.text, target: target.id }) }];
+    }
+    if (!target.follows) return [false, { target: target.id, text: target.text, reason: 'The skip link points at no following element' }];
     await page.keyboard.press('Enter');
-    return [await page.evaluate(id => document.activeElement.id === id, target), { target }];
+    // Focus on the target, or the next Tab landing inside or after it (a target that cannot take
+    // focus still moves the sequential focus starting point), both bypass the blocks before it.
+    const landed = id => {
+      const element = document.getElementById(id), active = document.activeElement;
+      return element === active || element.contains(active);
+    };
+    if (await page.evaluate(landed, target.id)) return [true, { target: target.id, text: target.text }];
+    await page.keyboard.press(tab);
+    const next = await page.evaluate(id => {
+      const element = document.getElementById(id), active = document.activeElement;
+      return active !== document.body && (element.contains(active) ||
+        Boolean(element.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING));
+    }, target.id);
+    return [next, { target: target.id, text: target.text, nextTabAfterTarget: next }];
   });
 
   let firstForward;

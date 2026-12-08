@@ -58,7 +58,10 @@ function measure(page) {
     }
     const overflow = nodes.filter(element => visible(element) &&
       element.getBoundingClientRect().right > innerWidth + 2 && !exempt(element) &&
-      getComputedStyle(element).position !== 'fixed').map(describe);
+      getComputedStyle(element).position !== 'fixed').map(element => ({ ...describe(element),
+      // Media, code and embeds may be essential two-dimensional content; text in an ordinary box is not.
+      media: Boolean(element.closest('img, picture, video, canvas, svg, iframe, object, embed, pre, code, [role=img]')),
+      ownText: [...element.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim()) }));
     return {
       clipping: [...clipping.values()], overlaps: [...overlaps.entries()],
       text: texts.map(describe), overflow, width: document.documentElement.scrollWidth,
@@ -81,7 +84,9 @@ export async function run({ page, check, selfTest }) {
         const definiteClipping = clipping.filter(item =>
           baseline.text.some(old => old.index === item.index && old.text === item.text));
         const detected = Boolean(definiteClipping.length || overlaps.length || lost.length);
-        if (includeZoom && detected && !selfTest) {
+        // Text that was whole and is now cut off by an overflow-hidden box is a clear failure.
+        // Overlaps and replaced strings alone are ambiguous (stacked layers, live text): a lead.
+        if (includeZoom && detected && !definiteClipping.length && !selfTest) {
           return [null, { reason: 'Root font resizing and DOM geometry are a review lead for 200% text zoom',
             clipping: definiteClipping.slice(0, 6), overlaps: overlaps.slice(0, 6), lost: lost.slice(0, 6) }];
         }
@@ -103,8 +108,11 @@ export async function run({ page, check, selfTest }) {
     await page.setViewportSize({ width: 320, height: 640 });
     const metrics = await measure(page);
     const passed = metrics.width <= 322 || !metrics.overflow.length;
-    return [passed || selfTest ? passed : null, {
-      reason: 'Review horizontal overflow for essential exceptions and visible content loss',
+    // Clear failure: the page scrolls sideways and text in an ordinary box runs past the viewport.
+    const clear = !passed && metrics.overflow.some(item => item.ownText && !item.media);
+    return [passed || selfTest || clear ? passed : null, {
+      reason: clear ? 'Text in a box wider than the viewport scrolls sideways at 320 px'
+        : 'Review horizontal overflow for essential exceptions and visible content loss',
       width: metrics.width, overflow: metrics.overflow.slice(0, 8),
     }];
   }, '320x640');

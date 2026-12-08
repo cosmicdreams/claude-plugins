@@ -33,7 +33,8 @@ export async function run({ page, check }) {
           }
         }
         if (node.matches('input[type=submit], input[type=reset], input[type=button]')) label = node.value;
-        if (node.matches('select, textarea') && !node.labels?.length) label = '';
+        // A list's own text is its options, not a label.
+        if (node.matches('select, textarea, [role=listbox], [role=combobox]') && !node.labels?.length) label = '';
         return {
           element: node.id || node.tagName, label: label.trim(),
           form: node.matches(selector), role: node.getAttribute('role'),
@@ -42,7 +43,10 @@ export async function run({ page, check }) {
         };
       }, formControls);
       const snapshot = await element.ariaSnapshot();
-      const first = snapshot.split('\n')[0];
+      let first = snapshot.split('\n')[0];
+      // YAML quotes a whole line that holds a colon: - 'button "Terminal: A"'.
+      const quoted = /^- '(.*)'(:?)$/.exec(first);
+      if (quoted) first = `- ${quoted[1].replaceAll("''", "'")}${quoted[2]}`;
       const match = /^- ([\w-]+)(?: ("(?:[^"\\]|\\.)*"))?/.exec(first);
       if (!match) return [false, { ...evidence, snapshot: first }];
       accessibleName = match[2] ? JSON.parse(match[2]) : '';

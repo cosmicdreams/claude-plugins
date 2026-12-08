@@ -20,7 +20,9 @@ Statuses:
                       axe pass for 3.1.1, a decisive Playwright check that passed on every sampled
                       template in all three browsers, or a recorded manual pass
   not_applicable      the full-crawl inventory proves the content type is absent, or a manual review
-  proposed            the review step proposed a verdict from the evidence; a person must confirm it
+  proposed            the review step proposed a verdict from the evidence, a browser check failed, or
+                      a partial browser check passed everywhere (PROPOSED_PASS_CHECKS); a person
+                      must confirm it
   needs_manual_check  everything else, with whatever automated evidence exists shown as leads
 """
 import argparse
@@ -243,7 +245,7 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
     # evidence only: it proposes a fail that a person confirms. Lead checks never fail.
     cres = defaultdict(lambda: {"pass": set(), "fail": defaultdict(lambda: {"pages": set(), "browsers": set(), "evidence": ""}),
                                 "inconclusive": 0, "dismissed": 0, "seen": set(),
-                                "combos": set(), "pass_combos": set(), "pass_templates": set()})
+                                "combos": set(), "pass_combos": set(), "pass_templates": set(), "pass_states": set()})
     space_only = set()
     for row in checks:
         if row.get("check") in C.LEAD_CHECKS:
@@ -268,11 +270,15 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
             elif res == "pass":
                 c["pass"].add((row.get("page"), row.get("browser")))
                 c["pass_combos"].add((row.get("page"), row.get("state")))
+                c["pass_states"].add((row.get("page"), row.get("state"), row.get("browser")))
                 c["pass_templates"].add(row.get("template") or row.get("page"))
     if space_only:
         ev["4.1.2"]["leads"].append(f"{n(len(space_only), 'button')} respond to Enter but not Space: a role-expectation "
                                     "note to review, not a keyboard failure")
     browsers_run = {r.get("browser") for r in checks if r.get("browser")}
+    # Every sampled page and scripted state the browser checks ran on, in any browser.
+    page_states = {(r.get("page"), r.get("state")) for r in checks
+                   if r.get("browser") and r.get("check") not in C.LEAD_CHECKS}
     auto = defaultdict(lambda: {"pages": set(), "states": set(), "browsers": set()})
     for c in causes:
         if c["source"] != "browser":
@@ -345,7 +351,21 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
                 "pages": sorted(e["auto_pages"]), "states": sorted(e["auto_states"]),
                 "confirm_steps": ["Open the evidence folders and repeat each failure by hand",
                                   *(_steps(C.STEPS[cid]))]}
-    effective = {**{k: {**v, "source": "review"} for k, v in proposals.items()}, **automated}
+    # A passing check that reads only part of a criterion proposes a pass, never compliant, when it
+    # passed on every sampled page and state in all three browsers.
+    auto_pass = {}
+    for cid, what in C.PROPOSED_PASS_CHECKS.items():
+        e = ev[cid]
+        if cid in automated or e["fail"] or e["findings"] or not passed_everywhere(cres.get(cid), rep_paths, page_states):
+            continue
+        auto_pass[cid] = {
+            "criterion": cid, "proposed": "pass", "confidence": "medium", "source": "automated",
+            "rationale": f"{what}, on all {n(len(rep_paths), 'sampled page')}"
+                         + (f" and {n(len(page_states) - len(rep_paths), 'scripted state')}" if len(page_states) > len(rep_paths) else "")
+                         + " in Chromium, Firefox and WebKit",
+            "evidence": [], "pages": [], "states": [],
+            "confirm_steps": ["Repeat the check by hand on two templates", *(_steps(C.STEPS[cid]))]}
+    effective = {**{k: {**v, "source": "review"} for k, v in proposals.items()}, **automated, **auto_pass}
 
     # 6. Manual reviews, newest per criterion. {"confirms": "<criterion>"} adopts the proposal.
     reviews = {}
@@ -429,6 +449,12 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
                      affected_pages=sorted(e["auto_pages"]), affected_states=sorted(e["auto_states"]),
                      pages_affected=page_reach(e["auto_pages"])[0] or None,
                      variants_affected=page_reach(e["auto_pages"])[1] or None, states_affected=len(e["auto_states"]) or None)
+        elif cid in auto_pass:
+            pr = auto_pass[cid]
+            r.update(status="proposed", method="Playwright (3 browsers), awaiting confirmation", evidence=pr["rationale"],
+                     proposal={k: pr.get(k) for k in ("proposed", "confidence", "rationale", "evidence", "pages",
+                                                      "states", "confirm_steps", "source")},
+                     manual_steps="; ".join(pr["confirm_steps"]))
         elif cid in C.NOT_APPLICABLE_WHEN_ABSENT and absent(C.NOT_APPLICABLE_WHEN_ABSENT[cid]):
             what = " or ".join(dict.fromkeys(C.ABSENT_PHRASE[c] for c in C.NOT_APPLICABLE_WHEN_ABSENT[cid]))
             r.update(status="not_applicable", method="Screaming Frog inventory",
@@ -524,6 +550,16 @@ def decisive(c, rep_paths, browsers_run):
         return False
     needed = {(p, b) for p in rep_paths for b in BROWSERS}
     return needed <= c["pass"] and needed <= c["seen"]
+
+
+def passed_everywhere(c, rep_paths, page_states):
+    """True when a check has a passing reading for every sampled page and scripted state in all
+    three browsers, and no failing or inconclusive reading anywhere."""
+    if not c or c["fail"] or c["inconclusive"] or not rep_paths:
+        return False
+    if not set(rep_paths) <= {p for p, _ in page_states}:
+        return False
+    return {(p, st, b) for p, st in page_states for b in BROWSERS} <= c["pass_states"]
 
 
 # ------------------------------------------------------------------ root causes

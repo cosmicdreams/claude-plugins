@@ -7,20 +7,28 @@
 </style>
 <style>
   [role=tooltip] { border: 1px solid #333; padding: 4px; background: #fff; width: 220px; }
+  /* Laid over the content below it, so it must be dismissable. */
+  #sticky-tip { position: absolute; }
 </style>
 <main>
   <h1>Hover content</h1>
   <!-- Defect: shown on hover, cannot be dismissed with Escape. -->
   <p><button type="button" id="sticky" aria-describedby="sticky-tip">Sticky tooltip</button></p>
   <div id="sticky-tip" role="tooltip" hidden>Persistent and cannot be dismissed</div>
+  <p id="under-sticky" style="min-height: 64px">Departures board: the sticky tooltip opens over this text.</p>
   <!-- Clean: hoverable, persistent, and Escape dismisses it. -->
   <p><button type="button" id="good" aria-describedby="good-tip">Dismissable tooltip</button></p>
   <div id="good-tip" role="tooltip" hidden>Escape closes this tip</div>
+  <!-- Clean: Escape does not close it, but it pushes content down and covers nothing, so it is exempt. -->
+  <p><button type="button" id="inline" aria-describedby="inline-tip">Inline hint</button></p>
+  <div id="inline-tip" role="tooltip" hidden>Shown in the flow of the page</div>
 </main>
 <script>
   const get = id => document.getElementById(id);
   get('sticky').addEventListener('mouseenter', () => { get('sticky-tip').hidden = false; });
   get('sticky').addEventListener('focus', () => { get('sticky-tip').hidden = false; });
+  get('inline').addEventListener('mouseenter', () => { get('inline-tip').hidden = false; });
+  get('inline').addEventListener('focus', () => { get('inline-tip').hidden = false; });
   const show = () => { get('good-tip').hidden = false; };
   get('good').addEventListener('mouseenter', show);
   get('good').addEventListener('focus', show);
