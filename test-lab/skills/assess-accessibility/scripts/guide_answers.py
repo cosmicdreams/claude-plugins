@@ -56,6 +56,7 @@ def check(answers, report):
                 bad.append(f"{cid}: a false-positive tick needs check and page")
     known = {i for c in report.get("root_causes", []) + report.get("suppressed_causes", [])
              for i in [c.get("id"), *(c.get("aliases") or [])] if i}
+    known |= {d["id"] for d in (report.get("documents") or {}).get("sample") or []}
     for pid, a in (answers.get("precision") or {}).items():
         if pid not in known:
             bad.append(f"finding {pid!r} is not a root cause of this run")
@@ -112,7 +113,7 @@ def merge_precision(rows, answers, report):
               for i in [c.get("id"), *(c.get("aliases") or [])] if i}
     new = {}
     for pid, a in (answers.get("precision") or {}).items():
-        if a.get("verdict"):
+        if a.get("verdict") and pid in causes:
             c = causes[pid]
             new[pid] = {"id": pid, "source": c.get("source"), "verdict": a["verdict"],
                         "note": (a.get("note") or "").strip() or "classified with the expert guide",
@@ -149,12 +150,22 @@ def main(argv=None):
     mpath.write_text(json.dumps(manual, indent=1) + "\n")
     ppath = run / "judgment" / "precision.json"
     classified = [p for p, x in (answers.get("precision") or {}).items() if x.get("verdict")]
+    docs = {d["id"]: d for d in (report.get("documents") or {}).get("sample") or []}
+    checked = [{"id": p, "check": docs[p]["check"], "failures": docs[p]["failures"], "verdict": x["verdict"],
+                "note": (x.get("note") or "").strip(), "classified_by": answers["reviewer"].strip(), "date": answers["date"]}
+               for p, x in (answers.get("precision") or {}).items() if p in docs and x.get("verdict")]
+    if checked:
+        dpath = run / "judgment" / "documents-review.json"
+        dpath.parent.mkdir(exist_ok=True)
+        kept = [x for x in assess.load_json(dpath, []) if x.get("id") not in {c["id"] for c in checked}]
+        dpath.write_text(json.dumps(kept + checked, indent=1) + "\n")
+    classified = [p for p in classified if p not in docs]
     if classified:
         ppath.parent.mkdir(exist_ok=True)
         ppath.write_text(json.dumps(merge_precision(assess.load_json(ppath, []), answers, report), indent=1) + "\n")
     confirms = sum("confirms" in r for r in reviews)
     print(f"guide_answers: {confirms} confirmed, {len(reviews) - confirms} reviewed with their own verdict, "
-          f"{len(dismissals)} dismissed, {len(classified)} findings classified"
+          f"{len(dismissals)} dismissed, {len(classified)} findings classified, {len(checked)} documents checked"
           + (f"; no verdict for {', '.join(skipped)}" if skipped else "") + f" -> {mpath}")
     if not a.no_apply:
         import judge

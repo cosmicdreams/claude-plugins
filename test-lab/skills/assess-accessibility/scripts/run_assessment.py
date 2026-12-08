@@ -13,6 +13,8 @@ Steps, each output kept in the run folder:
   4. checks/    Playwright keyboard, focus, zoom, reflow, spacing, hover, orientation and
                 shortcut checks, pixel contrast and evidence capture in Chromium, Firefox and
                 WebKit on the representatives and any scripted states, after the detector self-test.
+  4b. documents.json and documents/  every discovered document fetched once per unique file and
+                checked (documents.py).
   5. report.*   assess.py: 50 criteria, root causes, report.html, report.json, manual-worksheet.md,
                 expert-guide.html.
   6. judgment/  judge.py prepare: one review packet per undecided criterion. Decide them, then
@@ -43,6 +45,7 @@ sys.path.insert(0, str(SKILL.parents[1] / "scripts" / "frog"))
 import assess  # noqa: E402
 import compare  # noqa: E402
 import discover  # noqa: E402
+import documents  # noqa: E402
 import issues  # noqa: E402
 import frog_inputs  # noqa: E402
 import judge  # noqa: E402
@@ -245,6 +248,14 @@ def main(argv=None):
                                cwd=checks)
         if p.returncode != 0:
             sys.exit(f"{label} failed (exit {p.returncode}); see {target}")
+
+    if (out / "discovery" / "documents.json").is_file():
+        step("checking every discovered document")
+        with timed(timing, "documents"):
+            try:
+                documents.check(out, documents.ddev_guard.resolve(project, start=False), log=step)
+            except (documents.ddev_guard.GuardError, RuntimeError) as e:
+                sys.exit(f"document checks refused or failed: {e}")
 
     site = a.site or meta.get("ddev_project") or project.name
     baseline = f"local DDEV {meta.get('ddev_project') or project.name}" + (f", commit {meta['commit']}" if meta.get("commit") else "")

@@ -37,11 +37,12 @@ import time
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claims  # noqa: E402
 import criteria as C  # noqa: E402
+import documents  # noqa: E402
 import frog_inputs  # noqa: E402
 import guide  # noqa: E402
 import jira_draft  # noqa: E402
@@ -1206,6 +1207,82 @@ def pdf_report(out):
         print(f"assess: report.pdf failed: {(p.stderr or p.stdout).strip()[-400:]}", file=sys.stderr)
 
 
+DOCS = "run.document_results"
+
+
+def documents_line(d, L, where):
+    """The coverage line's documents: '594 documents checked, 410 with failures (608 URLs; 14 not checked)'."""
+    checked = L.count("documents.checked", d["checked"], {"count": "items", "of": DOCS, "where": {"status": "checked"}},
+                      where, "document")
+    failing = L.count("documents.with_failures", d["with_failures"],
+                      {"count": "items", "of": DOCS, "where": {"status": "checked", "failures": "!empty"}}, where)
+    urls = L.count("documents.urls", d["urls"], {"count": "sum_len", "of": DOCS, "key": "urls"}, where, "URL")
+    rest = (f"; {L.count('documents.not_checked', d['not_checked'], {'count': 'items', 'of': DOCS, 'where': {'status': {'not_in': ['checked']}}}, where)} not checked"
+            if d["not_checked"] else "")
+    return f'<strong>{checked}</strong> checked, {failing} with failures (from {urls}{rest}; see <a href="#docs-h">Documents</a>)'
+
+
+def doc_lead(r, L):
+    """A criterion row's lead from the documents: they never change its status."""
+    k = r.get("documents_failing")
+    if not k:
+        return ""
+    t = L.count(f"crit.{r['id']}.documents", k, {"count": "items", "of": DOCS, "where": {"failed_criteria": {"has": r["id"]}}},
+                "criteria table", "document")
+    return f' <span class="muted">{t} {"fails" if k == 1 else "fail"} this; see <a href="#docs-h">Documents</a>.</span>'
+
+
+def documents_section(d, anchor, meter, L, shown=10):
+    """One entry per document check, failures by severity and then leads, each listing the documents it affects."""
+    where = "documents"
+    types = ", ".join(f"{k} {t}" for t, k in sorted(d["types"].items(), key=lambda x: -x[1]))
+    out = [f"""    <section aria-labelledby="docs-h">
+      <h2 class="section" id="docs-h">Documents</h2>
+      <p class="lede">Every document the pages link to was fetched from the local copy and checked once per unique file: {L.count("documents.section_checked", d["checked"], {"count": "items", "of": DOCS, "where": {"status": "checked"}}, where, "document")} ({E(types)}), of which {L.count("documents.section_failing", d["with_failures"], {"count": "items", "of": DOCS, "where": {"status": "checked", "failures": "!empty"}}, where)} fail at least one check. Identical files at several addresses count once. This is an {E(d["limit"])}: it reads tags, title, language, alternative text, extractable text, encryption and form-field names, not reading order, colour or whether a text alternative is accurate. Documents do not change the 50-criterion board; each criterion they fail lists them as a lead.</p>
+      <p class="muted">Severity: an untagged PDF, a PDF with no extractable text and encryption that blocks assistive technology are High; a missing title, language, image text alternative or form-field name is Medium. Leads are not failures. {"veraPDF (PDF/UA-1) also ran; its result is a lead." if d.get("veraPDF") else "veraPDF was not installed, so no PDF/UA-1 validation ran."} {n(len(d.get("sample") or []), "document")} with failures are in the expert guide for a person to confirm the checker's accuracy.</p>
+"""]
+    fails = [c for c in d["causes"] if not c["lead"]]
+    leads = [c for c in d["causes"] if c["lead"]]
+    for sev in C.SEVERITY_ORDER:
+        grp = [c for c in fails if c["severity"] == sev]
+        if grp:
+            out.append(f'      <h3 class="sevhead">{meter(sev)}{sev} <span class="sevhead__n">{n(len(grp), "document check")}</span></h3>\n')
+            out.append(_doc_causes(grp, anchor, L, shown, "failures"))
+    if leads:
+        out.append('      <h3 class="subhead">Leads to check</h3>\n' + _doc_causes(leads, anchor, L, shown, "leads"))
+    if d["not_checked"]:
+        lis = "".join(f"<li>{E(reason)}: {L.count(f'documents.reason.{i}', k, {'count': 'items', 'of': DOCS, 'where': {'reason': reason}}, where)}</li>"
+                      for i, (reason, k) in enumerate(d["not_checked_reasons"].items()))
+        out.append(f'      <h3 class="subhead">Not checked</h3>\n      <ul>{lis}</ul>\n')
+    out.append("      <p class=\"muted\">documents.json in the run folder lists every document, every address it was found at and every check's result.</p>\n    </section>\n\n")
+    return "".join(out)
+
+
+def _doc_causes(group, anchor, L, shown, field):
+    items = []
+    for c in group:
+        crit = ", ".join(f'<a href="{anchor(x)}">{x}</a>' for x in c["criteria"])
+        k = L.count(f"documents.{c['check']}", c["documents_affected"],
+                    {"count": "items", "of": DOCS, "where": {"status": "checked", field: {"has": c["check"]}}},
+                    "documents", "document")
+        types = ", ".join(f"{v} {t}" for t, v in sorted(c["types"].items(), key=lambda x: -x[1]))
+        lis = "".join(
+            f'<li><a href="{E(x["file"] or x["urls"][0])}">{E(unquote(Path(urlsplit(x["urls"][0]).path).name) or x["urls"][0])}</a>'
+            + (f' (and {n(len(x["urls"]) - 1, "other address", )})' if len(x["urls"]) > 1 else "")
+            + f' <span class="muted">{E(x["detail"])}</span></li>' for x in c["documents"][:shown])
+        more = f'<p class="muted">And {len(c["documents"]) - shown} more in documents.json.</p>' if len(c["documents"]) > shown else ""
+        items.append(f"""
+        <li class="item">
+          <p class="item__key"><span class="item__crit">{crit}</span></p>
+          <div class="item__body">
+            <h4>{E(c["consequence"].rstrip("."))}.</h4>
+            <p>{E(c["title"])}: {k} ({E(types)}).</p>
+            <ul class="doclist">{lis}</ul>{more}
+          </div>
+        </li>""")
+    return '      <ol class="items">' + "".join(items) + "\n      </ol>\n"
+
+
 def render(report, template):
     T = template
     rows, counts, score, cov = report["criteria"], report["summary"], report["score"], report["coverage"]
@@ -1301,7 +1378,10 @@ def render(report, template):
             f"through {rep_pages}" + (f" and {states_t}" if cov.get("states") else ""),
             (n(crashes, "browser crash") if crashes is not None else "browser crashes not recorded")
             + "".join(f"; {timeout_phrase(t)}" for t in cov.get("timeouts") or [])]
-    if docs is not None:
+    dsum = report.get("documents")
+    if dsum:
+        bits.append(documents_line(dsum, L, where))
+    elif docs is not None:
         docs_t = L.count("coverage.documents", docs, {"count": "items", "of": "run.documents"}, where)
         bits.append(f"<strong>{docs_t}</strong> documents (PDF and other files) not assessed")
     out.append(f"""    <div class="coverage-banner coverage-banner--info" role="note">
@@ -1328,7 +1408,10 @@ def render(report, template):
 """)
     out.append(barriers(causes, counts, anchor, ledger=L))
 
-    out.append('    <section aria-labelledby="board-h">\n      <h2 class="section" id="board-h">All 50 criteria at a glance</h2>\n      <div class="board">\n')
+    out.append('    <section aria-labelledby="board-h">\n      <h2 class="section" id="board-h">All 50 criteria at a glance</h2>\n'
+               + ('      <p class="muted">The board covers the web pages. Documents do not change it; they are reported under '
+                  '<a href="#docs-h">Documents</a> and listed as leads under the criteria they fail.</p>\n' if report.get("documents") else "")
+               + '      <div class="board">\n')
     words = (("not_compliant", "failing"), ("proposed", "proposed"), ("needs_manual_check", "to check"),
              ("compliant", "compliant"), ("not_applicable", "not applicable"))
     for pk, pname in C.PRINCIPLES.items():
@@ -1497,7 +1580,7 @@ def render(report, template):
           <td>{r["level"]}</td>
           <td class="st"><span class="st__in">{mark(r["status"])}<span>{label}</span></span></td>
           <td>{E(r["method"])}</td>
-          <td>{E(r["evidence"])}</td>
+          <td>{E(r["evidence"])}{doc_lead(r, L)}</td>
           <td class="num">{pages}</td>
           <td class="sev">{sev}</td>
           <td>{tks}</td>
@@ -1505,6 +1588,8 @@ def render(report, template):
         out.append("</tbody>\n")
     out.append("        </table>\n      </div>\n    </section>\n\n")
 
+    if report.get("documents"):
+        out.append(documents_section(report["documents"], anchor, meter, L))
     not_sampled = cov["templates_not_sampled"]
     every = cov["axe_ran_on"] == npages
     axe_every = L.add("coverage.axe_on_every_url", every, {"all": "axe_ran"}, "method", "universal",
@@ -1522,7 +1607,7 @@ def render(report, template):
         <div><dt>Judgment cost</dt><dd>{E(usage_line(report.get("judgment_usage")))}</dd></div>
         <div><dt>Not applicable</dt><dd>{"Decided from a full-crawl inventory of media, forms and inputs, or by a recorded review." if cov["inventory_available"] else "No inventory columns in the crawl, so nothing was marked not applicable automatically."}</dd></div>
         <div><dt>Severity</dt><dd>Velir scale from axe-core impact: critical is Critical, serious is High, moderate and minor are Medium, best practice is Low. Pixel-contrast text below 3:1 is High; from 3:1 up to the 4.5:1 (or large-text 3:1) threshold it is Medium. Browser-check and review findings are unrated until a person confirms them.</dd></div>
-        <div><dt>Out of scope</dt><dd>WCAG 2.2 and AAA results{f" ({n(cov['out_of_scope_rules'], 'axe rule')})" if cov.get("out_of_scope_rules") else ""}, and the documents in the coverage line.</dd></div>
+        <div><dt>Out of scope</dt><dd>WCAG 2.2 and AAA results{f" ({n(cov['out_of_scope_rules'], 'axe rule')})" if cov.get("out_of_scope_rules") else ""}{". Documents get an automated structural check (see Documents), not a full PDF/UA audit" if report.get("documents") else ", and the documents in the coverage line"}.</dd></div>
         <div><dt>Pages tested in the browser</dt><dd><ul class="pages">{"".join(f"<li>{E(r['template'])}: {E(r['path'])} ({r['count']})</li>" for r in reps)}</ul></dd></div>
       </dl>
 """)
@@ -1689,7 +1774,7 @@ def run_inputs(run):
     return vals
 
 
-def run_data(frog, check_rows, manual, findings, crawl_list, meta_path):
+def run_data(frog, check_rows, manual, findings, crawl_list, meta_path, out=None):
     """The run's own data that claims are checked against, read apart from the reducer's results."""
     dismissed = manual.get("dismissals", [])
     docs = Path(meta_path).parent / "discovery" / "documents.json" if meta_path else None
@@ -1698,7 +1783,8 @@ def run_data(frog, check_rows, manual, findings, crawl_list, meta_path):
             "violations": frog["violations"],
             "check_rows": [r for r in check_rows if not (r.get("result") == "fail" and is_dismissed(r, dismissed))],
             "open_jira": [f for f in findings if f.get("source") == "jira" and is_open(f)],
-            "documents": list(docs) if isinstance(docs, (list, dict)) else None}
+            "documents": list(docs) if isinstance(docs, (list, dict)) else None,
+            "document_results": (load_json(Path(out) / "documents.json", {}) or {}).get("results") if out else None}
 
 
 def valid_usage(u):
@@ -1777,13 +1863,14 @@ def main(argv=None, *, frog=None, timing=None):
                     proposals=proposals, folders=folders, precision=load_json(a.precision, []),
                     jira_links=load_json(a.jira_links, []) if a.jira_links else None)
     report["coverage"].update(extras)
+    documents.attach(report, load_json(out / "documents.json", None))
     usage = load_json(out / "judgment" / "usage.json", None)
     report.update(site=a.site, run_date=a.run_date, baseline=a.baseline,
                   judgment_usage=None if valid_usage(usage) else usage, meta={**meta, "checks": {
                       k: checks_meta.get(k) for k in ("playwright", "browsers", "startedAt", "endedAt", "crashes")}})
     page = render(report, Path(a.template).read_text())
     if bad := claims.verify(report, run_data(frog, check_rows, load_json(a.manual, {}), load_json(a.findings, []),
-                                             listed, a.meta)):
+                                             listed, a.meta, out)):
         for b in bad:
             print(f"claim: {b}", file=sys.stderr)
         sys.exit(f"assess: {n(len(bad), 'claim')} in the report do not match the run data; nothing was written")

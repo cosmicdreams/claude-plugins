@@ -10,7 +10,7 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import criteria as C
 
@@ -18,9 +18,10 @@ FORMAT = "assess-accessibility-guide-answers/1"
 FILE = "expert-guide.html"
 TEMPLATE = Path(__file__).resolve().parent.parent / "template" / "accessibility-report.html"
 # Minutes per item, for the time estimate the guide prints.
-MINUTES = {"confirm": 3, "decide": 6, "precision": 2}
+MINUTES = {"confirm": 3, "decide": 6, "precision": 2, "document": 3}
 PRECISION_ITEMS = 10
 VERDICTS = (("pass", "Pass"), ("fail", "Fail"), ("not_applicable", "Not applicable"), ("cant_tell", "Can't tell"))
+DOCUMENT_VERDICTS = (("true_positive", "Right"), ("false_positive", "Wrong"), ("uncertain", "Unsure"))
 PRECISION_VERDICTS = (("true_positive", "Real defect"), ("false_positive", "False positive"), ("uncertain", "Unsure"))
 SEVERITIES = ("Critical", "High", "Medium", "Low")
 # What the expert mainly uses for a criterion; items on a page are ordered by it.
@@ -56,9 +57,10 @@ def precision_items(report, size=PRECISION_ITEMS):
     return judge.precision_sample({"root_causes": judge.precision_sample(report)}, size)
 
 
-def estimate(work, sample):
+def estimate(work, sample, docs=()):
     kinds = Counter(i["kind"] for i in work)
-    total = sum(MINUTES[k] * v for k, v in kinds.items()) + MINUTES["precision"] * len(sample)
+    total = (sum(MINUTES[k] * v for k, v in kinds.items()) + MINUTES["precision"] * len(sample)
+             + MINUTES["document"] * len(docs))
     return total, kinds
 
 
@@ -218,6 +220,24 @@ def _precision(c, origin, model):
 </fieldset></article>"""
 
 
+def _document(d):
+    """One sampled document: open the local copy and say whether each failure the checker reported is right."""
+    did = d["id"]
+    radios = "".join(
+        f'<label class="opt"><input type="radio" name="p-{E(did)}" value="{v}" data-precision="{E(did)}" '
+        f'data-field="verdict"> {E(t)}</label>' for v, t in DOCUMENT_VERDICTS)
+    fails = "".join(f"<li><strong>{E(k)}</strong>: {E(v)}</li>" for k, v in d["failures"].items())
+    return f"""<article class="item" id="p-{E(did)}">
+<h3 class="ph">{E(unquote(Path(urlsplit(d["url"]).path).name) or d["url"])}</h3>
+<p class="kind">{E(d["type"])} · sampled for <code>{E(d["check"])}</code> · <code>{E(did)}</code></p>
+<p>Open the <a href="{E(d["file"] or d["url"])}">local copy</a> (found at <code>{E(d["url"])}</code>) in Acrobat or the file's own application. The checker reported:</p>
+<ul>{fails}</ul>
+<p class="muted">In Acrobat, File, Properties shows the title, language and whether the file is tagged; the Tags panel shows the structure and each figure's alternative text; Accessibility, Full Check reads the rest.</p>
+<fieldset class="fill"><legend>Is the checker right about every failure listed?</legend><div class="opts">{radios}</div>
+<label for="pn-{E(did)}">Note: which failure is wrong, if any</label><textarea id="pn-{E(did)}" rows="2" data-precision="{E(did)}" data-field="note"></textarea>
+</fieldset></article>"""
+
+
 def _tokens():
     text = TEMPLATE.read_text()
     m = re.search(r":root \{.*?\n\}", text, re.S)
@@ -365,7 +385,8 @@ def render(report, out, check_rows=(), precision=()):
     out = Path(out)
     work = items(report)
     sample = precision_items(report)
-    minutes, kinds = estimate(work, sample)
+    docs = (report.get("documents") or {}).get("sample") or []
+    minutes, kinds = estimate(work, sample, docs)
     origin = _origin(report)
     model = {p["id"]: p for p in precision or [] if p.get("id")}
     groups = group_by_page(work)
@@ -407,14 +428,14 @@ def render(report, out, check_rows=(), precision=()):
 <p>WCAG 2.1 Level AA · run of {E(run_date)} · {len(work)} criteria and {len(sample)} findings to check</p>
 </header>
 <div class="bar" role="region" aria-label="Progress">
-<p id="done" aria-live="polite">0 of {len(work) + len(sample)} answered</p>
+<p id="done" aria-live="polite">0 of {len(work) + len(sample) + len(docs)} answered</p>
 <button type="button" id="download">Download answers</button>
 </div>
 <main id="main">
 <h2>How to use this guide</h2>
 <div class="box">
 <p>An automated tool tested this site. It decided what it could and left the rest for a person: {kinds['confirm']} criteria where it proposes a verdict that you confirm or override, and {kinds['decide']} it could not decide. At the end, {len(sample)} of the tool's findings ask whether they are real defects.</p>
-<p><strong>Time:</strong> about {_hours(minutes)}, at {MINUTES['confirm']} minutes per proposal, {MINUTES['decide']} per open criterion and {MINUTES['precision']} per finding.</p>
+<p><strong>Time:</strong> about {_hours(minutes)}, at {MINUTES['confirm']} minutes per proposal, {MINUTES['decide']} per open criterion, {MINUTES['precision']} per finding{f" and {MINUTES['document']} per document" if docs else ""}.</p>
 <p><strong>You need:</strong> a desktop browser (Chrome, Firefox or Safari); a screen reader, VoiceOver on a Mac (Command+F5) or NVDA on Windows; browser zoom (Command or Ctrl and +) to reach 200%; the browser's responsive mode to set a 320 pixel wide window; optionally a colour contrast picker.</p>
 <p><strong>The links</strong> open the local copy of the site the tool tested; it must be running on this computer. Evidence images open from the run folder, so keep this file in it.</p>
 <p><strong>How it works:</strong> the work is grouped by page, so open each page once and answer every check under it. For each check, read what to test, follow the steps, compare with what pass and fail look like, and record Pass, Fail, Not applicable or Can't tell, with a note. Give a severity for each fail. Your answers save in this browser as you go. When you finish, or to hand over part way, press <strong>Download answers</strong> and send the file to whoever ran the tool; they run <code>guide_answers.py</code> to add it to the report.</p>
@@ -424,11 +445,14 @@ def render(report, out, check_rows=(), precision=()):
 <div><label for="date">Date of review</label><input type="date" id="date"></div>
 </div>
 <h2>Pages</h2>
-<ol>{"".join(toc)}<li><a href="#precision">Check the tool's findings</a> ({len(sample)})</li></ol>
+<ol>{"".join(toc)}<li><a href="#precision">Check the tool's findings</a> ({len(sample)})</li>{f'<li><a href="#documents">Check the document checker</a> ({len(docs)})</li>' if docs else ""}</ol>
 {"".join(body)}
 <section aria-labelledby="precision"><h2 id="precision">Check the tool's findings</h2>
 <p>These {len(sample)} defects the tool reported were picked at random across its sources. For each, open the page, find the element and say whether it is a real defect. Your answers tell the client how far to trust the rest of the list; a false positive is set aside from the report.</p>
 {prec}</section>
+{f'''<section aria-labelledby="documents"><h2 id="documents">Check the document checker</h2>
+<p>The tool checked every linked document. These {len(docs)} failed at least one check and were picked one per kind of failure in turn. For each, open the file and say whether the checker was right. This measures the checker's accuracy only; the report lists every document either way.</p>
+{"".join(_document(d) for d in docs)}</section>''' if docs else ""}
 </main>
 </div>
 <script>{SCRIPT}</script>
