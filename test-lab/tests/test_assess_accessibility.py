@@ -342,6 +342,42 @@ class CompareCauses(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(compare.main([str(before_dir), str(after_dir), "--fail-on", "new-high"]), 0)
 
+    def test_a_cause_where_the_after_run_did_not_look_is_not_retested_not_fixed(self):
+        def at(cid, source, pages=(), templates=(), states=()):
+            return {**cause(cid), "source": source, "pages": list(pages), "templates": list(templates),
+                    "state_pages": list(states)}
+        before = report(at("axe-crawled", "axe", ["/a"]), at("axe-uncrawled", "axe", ["/gone?x=1"]),
+                        at("check-sampled", "browser", ["/a"], ["node:page"]),
+                        at("check-unsampled", "browser", ["/b"], ["node:bio"]),
+                        at("check-state", "browser", ["/c"], ["node:other"], ["/c (filter opened)"]),
+                        at("contrast-unsampled", "contrast", ["/b"], ["node:bio"]), at("axe-merged", "axe", ["/a"]),
+                        cause("axe-host"))
+        after = report({**cause("axe-host"), "merged_ids": ["axe-host", "axe-merged"]})
+        after["representatives"] = [{"path": "/a", "template": "node:page"}]
+        sc = {"crawled": {"/a", "/c"}, "templates": {"node:page"}, "states": {"/c (filter opened)"}}
+        rc = compare.causes(before, after, sc)
+        self.assertEqual([c["id"] for c in rc["fixed"]], ["axe-crawled", "check-sampled", "check-state"])
+        self.assertEqual([c["id"] for c in rc["not_retested"]], ["axe-uncrawled", "check-unsampled", "contrast-unsampled"])
+        self.assertEqual([(c["id"], c["merged_into"]) for c in rc["merged_in_after"]], [("axe-merged", "axe-host")])
+        self.assertIn("3 fixed, 3 not retested (not crawled or sampled in the after run)", compare.markdown(before, after, sc))
+
+    def test_scope_reads_the_crawl_list_representatives_and_states_of_a_run_folder(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "discovery").mkdir()
+        (tmp / "inputs").mkdir()
+        (tmp / "discovery" / "crawl-list.txt").write_text("https://x.ddev.site/\nhttps://x.ddev.site/a?sort=1\n")
+        (tmp / "inputs" / "states.json").write_text(json.dumps({"pages": [{"path": "/r", "states": [{"name": "open"}]}]}))
+        sc = compare.scope({"representatives": [{"template": "front"}]}, tmp)
+        self.assertEqual(sc, {"crawled": {"/", "/a?sort=1"}, "templates": {"front"}, "states": {"/r (open)"}})
+        self.assertEqual(compare.scope({}, None), {"crawled": None, "templates": None, "states": set()})
+
+    def test_a_proposed_status_renders_in_the_status_change_table(self):
+        before, after = report(), report()
+        before["criteria"] = [{"id": "1.4.4", "name": "Resize Text", "status": "needs_manual_check"}]
+        after["criteria"] = [{"id": "1.4.4", "name": "Resize Text", "status": "proposed"}]
+        self.assertIn("| 1.4.4 Resize Text | Needs manual check | Proposed |", compare.markdown(before, after))
+
 
 if __name__ == "__main__":
     unittest.main()

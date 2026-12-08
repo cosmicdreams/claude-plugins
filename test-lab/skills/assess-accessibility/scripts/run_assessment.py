@@ -271,8 +271,9 @@ def main(argv=None):
     if a.compare_to:
         before, _ = compare.load(a.compare_to)
         after, _ = compare.load(out)
-        (out / "comparison.md").write_text(compare.markdown(before, after))
-        (out / "comparison.json").write_text(json.dumps(compare.build(before, after), indent=1))
+        sc = compare.scope(after, out)
+        (out / "comparison.md").write_text(compare.markdown(before, after, sc))
+        (out / "comparison.json").write_text(json.dumps(compare.build(before, after, sc), indent=1))
         step(f"comparison -> {out / 'comparison.md'}")
     step(f"done: {out / 'report.html'}")
 
