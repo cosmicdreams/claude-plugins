@@ -1,4 +1,6 @@
 export const criteria = ['1.4.4', '1.4.10', '1.4.12', '1.3.4'];
+// The check names this family reports; the reproduction step finds a check's family by them.
+export const checks = ['double-root-font-size', 'text-spacing-clipping', 'narrow-reflow', 'phone-orientation'];
 
 function measure(page) {
   return page.evaluate(() => {

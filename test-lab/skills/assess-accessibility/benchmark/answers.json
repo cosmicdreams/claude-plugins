@@ -602,6 +602,32 @@
      "match": "12 results found"
     }
    ]
+  },
+  {
+   "path": "/timing-load-menu.html",
+   "file": "pages/timing-load-menu.html",
+   "template": "timing-load-menu",
+   "failing": [],
+   "clean": [
+    {
+     "element": "Menu link clipped away only during a 5 s load animation (timing trap for the reproduction step)",
+     "match": "Late menu link",
+     "timing_trap": true
+    }
+   ]
+  },
+  {
+   "path": "/timing-intro-redirect.html",
+   "file": "pages/timing-intro-redirect.html",
+   "template": "timing-intro-redirect",
+   "failing": [],
+   "clean": [
+    {
+     "element": "Link whose focus is redirected once, only while a 5 s intro animation runs (timing trap for the reproduction step)",
+     "match": "Departures",
+     "timing_trap": true
+    }
+   ]
   }
  ]
 }

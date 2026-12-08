@@ -214,6 +214,7 @@ def _precision(c, origin, model):
     return f"""<article class="item" id="p-{E(cid)}">
 <h3 class="ph">{E(c["title"])}</h3>
 <p class="kind">{E(c["severity"])} · {E(c["source"])} · {E(c["rule"])} · <code>{E(cid)}</code></p>
+{f'<p class="muted">Tool confidence: {E(c["confidence"])} ({E(c.get("confidence_reason") or "")})</p>' if c.get("confidence") else ""}
 <p>{E(c.get("consequence") or "")}</p>
 <p>First page: {_link(origin, pages[0]) if pages else "none"}{f" and {len(pages) - 1} more" if len(pages) > 1 else ""}
 {f" · element: <code>{E(str(c['sample'])[:120])}</code>" if c.get("sample") else ""}</p>
@@ -388,7 +389,9 @@ def render(report, out, check_rows=(), precision=()):
     import judge
     out = Path(out)
     work = items(report)
-    sample = precision_items(report)
+    # The causes the tool trusts least come first: they are the likeliest false positives.
+    rank = {"low": 0, "medium": 1, "high": 2}
+    sample = sorted(precision_items(report), key=lambda c: rank.get(c.get("confidence"), 1))
     docs = (report.get("documents") or {}).get("sample") or []
     minutes, kinds = estimate(work, sample, docs)
     origin = _origin(report)
@@ -452,7 +455,7 @@ def render(report, out, check_rows=(), precision=()):
 <ol>{"".join(toc)}<li><a href="#precision">Check the tool's findings</a> ({len(sample)})</li>{f'<li><a href="#documents">Check the document checker</a> ({len(docs)})</li>' if docs else ""}</ol>
 {"".join(body)}
 <section aria-labelledby="precision"><h2 id="precision">Check the tool's findings</h2>
-<p>These {len(sample)} defects the tool reported were picked at random across its sources. For each, open the page, find the element and say whether it is a real defect. Your answers tell the client how far to trust the rest of the list; a false positive is set aside from the report.</p>
+<p>These {len(sample)} defects the tool reported were picked at random across its sources, and are listed with the ones the tool trusts least first. For each, open the page, find the element and say whether it is a real defect. Your answers tell the client how far to trust the rest of the list; a false positive is set aside from the report.</p>
 {prec}</section>
 {f'''<section aria-labelledby="documents"><h2 id="documents">Check the document checker</h2>
 <p>The tool checked every linked document. These {len(docs)} failed at least one check and were picked one per kind of failure in turn. For each, open the file and say whether the checker was right. This measures the checker's accuracy only; the report lists every document either way.</p>

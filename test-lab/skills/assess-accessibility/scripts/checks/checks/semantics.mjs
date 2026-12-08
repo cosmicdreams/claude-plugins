@@ -1,4 +1,6 @@
 export const criteria = ['2.5.3', '3.3.2', '4.1.2'];
+// The check names this family reports; the reproduction step finds a check's family by them.
+export const checks = ['control-name-role-state', 'expanded-state-matches-target', 'form-control-label', 'visible-label-in-name'];
 
 const controls = 'button, a[href], input:not([type=hidden]), select, textarea, [role=button], [role=link], [role=tab], [role=checkbox], [role=radio], [role=combobox], [role=switch], [role=slider], [role=textbox], [role=menuitem], [role=listbox], [role=spinbutton]';
 const formControls = 'input:not([type=hidden]), select, textarea, [role=checkbox], [role=radio], [role=combobox], [role=switch], [role=slider], [role=textbox], [role=listbox], [role=spinbutton]';

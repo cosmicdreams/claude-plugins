@@ -1,4 +1,6 @@
 export const criteria = ['3.3.1', '3.3.3'];
+// The check names this family reports; the reproduction step finds a check's family by them.
+export const checks = ['form-error-text', 'form-error-suggestion'];
 // 3.3.3 is only ever a lead or a pass: whether a suggestion is known is for a person.
 export const leadOnly = ['3.3.3'];
 

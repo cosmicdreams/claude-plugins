@@ -2,6 +2,9 @@ import { decode, distance, pixel, ratio } from '../pixels.mjs';
 import { transitional } from './interaction.mjs';
 
 export const criteria = ['2.1.1', '2.1.2', '2.4.3', '2.4.7', '2.4.1', '3.2.1'];
+// The check names this family reports; the reproduction step finds a check's family by them.
+export const checks = ['first-stop-skip-link', 'tab-focus-preserves-context', 'direct-focus-preserves-context', 'focus-pixel-difference',
+  'tab-stop-order', 'focus-lost-to-body', 'focus-order-visual-jump', 'tab-traversal-exit', 'native-tab-traversal', 'tab-cycle-before-end'];
 
 const focus = page => page.evaluate(() => {
   const element = document.activeElement;

@@ -1,6 +1,8 @@
 import { blockLuminance, decode, shrink } from '../pixels.mjs';
 
 export const criteria = ['2.2.1', '2.2.2', '2.3.1'];
+// The check names this family reports; the reproduction step finds a check's family by them.
+export const checks = ['auto-moving-content', 'flash-threshold', 'self-navigation'];
 
 // The page is watched until 6.5 s after it loaded (at least 3 s), with no input; times are from
 // the document's own start, so "more than 5 s" counts from load. Frames are taken as fast as

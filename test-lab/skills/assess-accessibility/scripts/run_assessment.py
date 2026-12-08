@@ -12,7 +12,9 @@ Steps, each output kept in the run folder:
   3. pages.json representative pages per template; issues.json distinct roots and leads.
   4. checks/    Playwright keyboard, focus, zoom, reflow, spacing, hover, orientation and
                 shortcut checks, pixel contrast and evidence capture in Chromium, Firefox and
-                WebKit on the representatives and any scripted states, after the detector self-test.
+                WebKit on the representatives and any scripted states, after the detector self-test;
+                then checks/repro/: each failing browser-check cause and High contrast cause run
+                again on a fresh, settled page (repro.py).
   4b. documents.json and documents/  every discovered document fetched once per unique file and
                 checked (documents.py).
   5. report.*   assess.py: 50 criteria, root causes, report.html, report.json, manual-worksheet.md,
@@ -50,6 +52,7 @@ import issues  # noqa: E402
 import frog_inputs  # noqa: E402
 import judge  # noqa: E402
 import templates  # noqa: E402
+import repro  # noqa: E402
 import transcript  # noqa: E402
 
 CONFIG = SKILL / "config" / "accessibility-local.json"
@@ -251,6 +254,12 @@ def main(argv=None):
             sys.exit(f"{label} failed (exit {p.returncode}); see {target}")
         if not extra:
             step(f"{len(transcript.write_all(target))} transcripts written beside the evidence")
+            step("reproducing failing browser checks and High contrast on a fresh, settled page")
+            with timed(timing, "repro"):
+                try:
+                    repro.run(target, log=step)
+                except RuntimeError as e:
+                    sys.exit(f"reproduction failed: {e}")
 
     if (out / "discovery" / "documents.json").is_file():
         step("checking every discovered document")

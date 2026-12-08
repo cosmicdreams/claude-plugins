@@ -22,14 +22,24 @@ inconclusive row of such a check that matches no planted lead is a false positiv
 
 Contrast samples are scored as the checks contrast-text (1.4.3), contrast-control-border and
 contrast-focus-outline (1.4.11).
+
+When the run folder holds repro/repro.json (`python3 repro.py <run> --benchmark <benchmark>`), the
+run is scored again after reproduction: failures of causes that did not reproduce on a fresh,
+settled page become inconclusive, as in the report. Both scores are printed and written.
+
+`--write-precision <file>` writes each check's first-pass precision, with the date and the tool's
+commit, for the confidence model (benchmark/precision.json).
 """
 import argparse
+import datetime as dt
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from assess import load_json  # noqa: E402
+import repro  # noqa: E402
 
 
 def contrast_rows(contrast):
@@ -159,14 +169,34 @@ def main(argv=None):
     ap.add_argument("--answers", required=True)
     ap.add_argument("--run", required=True, help="folder holding checks.json and contrast.json")
     ap.add_argument("--out", help="where to write benchmark.json (default: in the run folder)")
+    ap.add_argument("--write-precision", help="write per-check first-pass precision here (benchmark/precision.json)")
     a = ap.parse_args(argv)
     run = Path(a.run)
     if not (run / "checks.json").is_file():
         sys.exit(f"no checks.json in {run}")
-    result = score(load_json(a.answers, None), load_json(run / "checks.json", []), load_json(run / "contrast.json", {}),
-                   load_json(run / "run-meta.json", {}).get("motionEngine"))
-    Path(a.out or run / "benchmark.json").write_text(json.dumps(result, indent=1) + "\n")
+    answers, engine = load_json(a.answers, None), load_json(run / "run-meta.json", {}).get("motionEngine")
+    rows, contrast = load_json(run / "checks.json", []), load_json(run / "contrast.json", {})
+    result = score(answers, rows, contrast, engine)
     print(render(result))
+    doc = load_json(run / "repro" / "repro.json", None)
+    if doc:
+        rows, contrast, gone = repro.demote(rows, contrast, doc)
+        after = score(answers, rows, contrast, engine)
+        result["after_repro"] = {**after, "not_reproduced": [x["id"] for x in gone], "repro_seconds": doc.get("seconds")}
+        print("\nafter reproduction on a fresh, settled page:")
+        print(render(after))
+        print(f"did not reproduce ({len(gone)}):" + "".join(f"\n  {x['id']} {x['title']} [{', '.join(x['browsers'])}]" for x in gone))
+        print(f"true positives: {result['totals']['tp']} first pass, {after['totals']['tp']} after reproduction; "
+              f"reproduction took {doc.get('seconds')} s")
+    Path(a.out or run / "benchmark.json").write_text(json.dumps(result, indent=1) + "\n")
+    if a.write_precision:
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=Path(__file__).resolve().parent,
+                                capture_output=True, text=True).stdout.strip() or None
+        Path(a.write_precision).write_text(json.dumps({
+            "date": dt.date.today().isoformat(), "commit": commit,
+            "note": "First-pass precision per check from the benchmark (before reproduction); confidence.py reads it",
+            "checks": {k: {f: m[f] for f in ("precision", "tp", "fp")} for k, m in result["by_check"].items()},
+        }, indent=1) + "\n")
 
 
 if __name__ == "__main__":

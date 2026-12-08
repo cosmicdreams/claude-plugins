@@ -189,7 +189,7 @@ def suppressions(manual, precision):
 
 
 def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=None, folders=None, precision=None,
-           ledger=None, jira_links=None):
+           ledger=None, jira_links=None, repro=None, bench=None, not_reproduced=None):
     L = ledger or claims.Ledger()
     pages = frog["pages"]
     npages = len(pages)
@@ -207,7 +207,7 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
     # confident review fails. Causes set aside as false positives decide nothing.
     dismissed = manual.get("dismissals", [])
     kept = [row for row in checks if not (row.get("result") == "fail" and is_dismissed(row, dismissed))]
-    all_causes = root_causes(frog, kept, contrast, list(proposals.values()), folders or {}, L)
+    all_causes = root_causes(frog, kept, contrast, list(proposals.values()), folders or {}, L, repro=repro, bench=bench)
     refs = cause_refs(all_causes)
     hit = {}  # cause id -> the suppress entry that names it by id or alias
     for ref, entry in suppress.items():
@@ -215,7 +215,8 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
             hit.setdefault(refs[ref]["id"], {**entry, "id": refs[ref]["id"], "matched": ref})
     causes = [c for c in all_causes if c["id"] not in hit]
     set_aside = [{**hit[c["id"]], "title": c["title"], "source": c["source"], "criteria": c["criteria"],
-                  "rules": c.get("rules") or [c["rule"]], "target": c.get("target")}
+                  "rules": c.get("rules") or [c["rule"]], "target": c.get("target"),
+                  "confidence": c["confidence"], "confidence_reason": c["confidence_reason"]}
                  for c in all_causes if c["id"] in hit]
     unmatched = sorted(set(suppress) - set(refs))
     # A reviewer's note on why a cause happens (manual.json "notes"), shown with the cause.
@@ -226,6 +227,17 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
     for c in causes:
         if c["id"] in notes:
             c["note"] = {k: notes[c["id"]].get(k) for k in ("note", "reviewer", "date")}
+
+    # A cause the reproduction step could not repeat on a fresh, settled page is a lead, not a cause.
+    gone = [{**{k: x.get(k) for k in ("id", "source", "check", "title", "criteria", "pages", "browsers", "path")},
+             "by_browser": {b: {"page": v["page"], "state": v["state"], "attempts": [
+                 {k: a.get(k) for k in ("attempt", "outcome", "observations", "before", "after")} for a in v["attempts"]]}
+                 for b, v in x.get("by_browser", {}).items()}} for x in not_reproduced or []]
+    for x in gone:
+        for sc in x["criteria"]:
+            ev[sc]["leads"].append(f"{'Pixel contrast' if x['source'] == 'contrast' else 'Browser check ' + x['check']} on "
+                                   f"{x['title']} failed on the first pass but did not reproduce on a fresh, settled page "
+                                   f"in {', '.join(x['browsers'])} (see checks/{x['path']})")
 
     # axe violations of WCAG-tagged rules are confirmed failures; best-practice rules are leads.
     for v in frog["violations"]:
@@ -571,6 +583,7 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
     report["root_causes"] = causes
     report["jira_links_unmatched"] = link_problems
     report["suppressed_causes"] = set_aside
+    report["not_reproduced"] = gone
     report["suppress_unmatched"] = unmatched
     report["validation"] = validate(report, findings, list(proposals.values()), precision)
     report["claims"] = L.claims
@@ -718,7 +731,7 @@ def one_selected(per):
     return sorted(b for b, v in per.items() if sum(v.values()) == 1)
 
 
-def root_causes(frog, check_rows, contrast, proposals, folders, ledger=None):
+def root_causes(frog, check_rows, contrast, proposals, folders, ledger=None, repro=None, bench=None):
     """Everything to fix, one entry per cause: axe rule and target, browser check and element,
     contrast selector and colour, or a high-confidence review finding."""
     import issues  # issues imports this module; import late
@@ -761,7 +774,16 @@ def root_causes(frog, check_rows, contrast, proposals, folders, ledger=None):
     for c in causes:
         if set(c.get("rules") or [c["rule"]]) & C.WIDGET_STRUCTURE_RULES and (seen := widget_exposure(c, check_rows, ledger)):
             c["consequence"] = f"{c['consequence'].rstrip('.')}. {seen}"
+    import confidence
+    import repro as R
+    readings = defaultdict(list)  # (check, page, element) -> (browser, result) for the agreement signal
+    for r in check_rows:
+        readings[(r.get("check"), r.get("page"), R.element_key(r)[1])].append((r.get("browser"), r.get("result")))
+    repro_of = {x["id"]: x for x in (repro or {}).get("causes", [])}
     for g in issues.group_checks([r for r in check_rows if r.get("check") not in C.LEAD_CHECKS], folders):
+        failing = [r for r in check_rows if R.members_of({"check": g["check"], "members": g["members"],
+                                                          "templates": g["templates"], "merged": "examples" in g}, r)]
+        elements = {(r.get("page"), R.element_key(r)[1]) for r in failing}
         causes.append({
             "id": f"check-{g['check']}-{short_id(g['check'], g['fingerprint'])}", "source": "browser",
             "aliases": [f"check-{g['check']}-{short_id(g['check'], g['subject'], *g['templates'])}"]
@@ -775,8 +797,14 @@ def root_causes(frog, check_rows, contrast, proposals, folders, ledger=None):
             "templates_affected": g["templates_affected"],
             "instances": g["instances"], "browsers": g["browsers"], "states": g["states"], "third_party": False,
             "evidence": g["evidence_folders"], "sample": g["sample_evidence"],
+            "agreement": confidence.agreement([x for page, el in elements for x in readings[(g["check"], page, el)]]),
         })
     for g in issues.group_contrast(contrast):
+        key = (g["selector"], tuple(g["foreground"]))
+        read = [(s.get("browser"), s.get("result")) for grp in (contrast or {}).get("groups", [])
+                if grp.get("criterion") == "1.4.3" and grp.get("kind", "text") == "text"
+                and R.contrast_key(grp.get("selector"), grp.get("foreground")) == key
+                for s in grp.get("samples", []) if s.get("page") in set(g["pages"])]
         ratio = f"lowest {g['min_ratio']}:1 against {g['threshold']}:1" if g["min_ratio"] is not None else ""
         if ratio and len(g["foreground"]) >= 3 and len(g.get("min_background") or []) >= 3:
             ratio += f", {_hex(g['foreground'])} text on {_hex(g['min_background'])}"
@@ -789,7 +817,7 @@ def root_causes(frog, check_rows, contrast, proposals, folders, ledger=None):
             "templates": g["templates"], "pages_affected": g["pages_affected"], "states_affected": g["states_affected"],
             "templates_affected": g["templates_affected"],
             "instances": g["instances"], "browsers": g["browsers"], "states": g["states"], "third_party": False,
-            "evidence": g["crops"],
+            "evidence": g["crops"], "agreement": confidence.agreement(read),
         })
     for p in proposals:
         if p["proposed"] == "fail" and p["confidence"] == "high" and p.get("pages") and p.get("element"):
@@ -809,10 +837,19 @@ def root_causes(frog, check_rows, contrast, proposals, folders, ledger=None):
         if c["templates_affected"] is None:
             tmpl = {template_key(frog["pages"][u]) for u in frog["pages"] if path_of(u) in set(c["pages"])}
             c["templates"], c["templates_affected"] = sorted(tmpl), len(tmpl) or None
+    for c in causes:
+        if c["id"] in repro_of:
+            x = repro_of[c["id"]]
+            c["repro"] = {"reproduced": x["reproduced"], "path": x.get("path"),
+                          "browsers": {b: v["reproduced"] for b, v in x.get("by_browser", {}).items()}}
+            if x["reproduced"] == "inconclusive":
+                c["label"] = (c.get("label") or "") + (" · " if c.get("label") else "") + "Reproduction inconclusive"
+    confidence.attach(causes, bench)
     unique_ids(causes)
     order = {s: i for i, s in enumerate(C.SEVERITY_ORDER)}
-    return sorted(causes, key=lambda c: (order.get(c["severity"], 9), -(c["templates_affected"] or 0),
-                                         -c["pages_affected"], c["id"]))
+    # Within a severity, the causes the evidence supports best come first.
+    return sorted(causes, key=lambda c: (order.get(c["severity"], 9), -confidence.RANK[c["confidence"]],
+                                         -(c["templates_affected"] or 0), -c["pages_affected"], c["id"]))
 
 
 def unique_ids(causes):
@@ -849,6 +886,7 @@ def cause_refs(causes):
 
 
 ADVICE = "Advice, not a WCAG failure (axe best practice)"
+BENCHMARK_PRECISION = Path(__file__).resolve().parent.parent / "benchmark" / "precision.json"
 GENERIC = {"unnamed", "moves", "focus", "elements", "element", "input", "button", "with", "from", "that", "this",
            "more", "learn", "link", "links", "stops", "forward", "backward", "node", "page", "path", "depth",
            "controls", "expanded", "true", "false", "image", "template"}
@@ -1519,6 +1557,7 @@ def render(report, template):
             {flag}<h4>{E(c["consequence"].rstrip("."))}.</h4>
             <p>{E(what)}.{example}</p>
             {why}<p class="muted">Affects {reach}. Found by {E(how)}. {rating}.{evid}</p>
+            <p class="muted">Confidence: {E(c["confidence"])} ({E(c["confidence_reason"])}).</p>
           </div>
         </li>""")
         out.append("</ol>\n")
@@ -1532,6 +1571,16 @@ def render(report, template):
                       + ("; not confirmed by a person" if "model" in str(a["by"]).lower() else "") + ".</span></li>"
                       for a in aside)
         out.append(f'      <h3 class="subhead">Set aside as false positives</h3>\n      <ul>{lis}</ul>\n')
+    if gone := report.get("not_reproduced"):
+        # Failures a fresh, settled page did not repeat stay visible with their evidence, as leads.
+        def shots(x):
+            files = [a[k] for v in x["by_browser"].values() for a in v["attempts"][:1] for k in ("before", "after") if a.get(k)]
+            return f" Evidence: {links(['checks/' + f for f in files])}." if files else ""
+        lis = "".join(f"<li>{E(x['title'])} ({E(', '.join(x['criteria']))}): {E(x['check'])} failed on the first pass in "
+                      f"{E(_browsers(x['browsers']))} and passed when run again on a fresh, settled page."
+                      f"{shots(x)} <a href=\"checks/{E(x['path'])}\">repro.json</a></li>" for x in gone)
+        out.append(f'      <h3 class="subhead">Did not reproduce</h3>\n      <p class="muted">Kept as leads, not root causes. '
+                   f'A person can still check them by hand.</p>\n      <ul>{lis}</ul>\n')
     out.append("    </section>\n\n")
 
     # Reviewers: proposals to confirm, then what nobody has decided.
@@ -1890,13 +1939,21 @@ def main(argv=None, *, frog=None, timing=None):
     meta = load_json(a.meta, {})
     extras = coverage_extras(frog, meta, checks_meta)
     check_rows = load_json(checks_dir / "checks.json", [])
+    # Causes the reproduction step could not repeat become leads: their failing rows read as inconclusive.
+    import repro as R
+    repro_doc = load_json(checks_dir / "repro" / "repro.json", None)
+    check_rows, contrast, gone = R.demote(check_rows, contrast, repro_doc)
     proposals = [{**p, "rationale": run_counts(p["rationale"], check_rows, extras["timeouts"])}
                  if isinstance(p.get("rationale"), str) else p for p in load_json(a.proposals, [])]
     report = reduce(frog, load_json(a.pages, {}), check_rows,
                     load_json(a.findings, []), load_json(a.manual, {}), contrast=contrast,
                     proposals=proposals, folders=folders, precision=load_json(a.precision, []),
-                    jira_links=load_json(a.jira_links, []) if a.jira_links else None)
+                    jira_links=load_json(a.jira_links, []) if a.jira_links else None,
+                    repro=repro_doc, bench=load_json(BENCHMARK_PRECISION, None), not_reproduced=gone)
     report["coverage"].update(extras)
+    if repro_doc:
+        report["coverage"]["repro"] = {"seconds": repro_doc.get("seconds"), "targets": repro_doc.get("targets"),
+                                       "causes": len(repro_doc.get("causes", [])), "settle": repro_doc.get("settle")}
     transcript.attach(report, checks_dir, out)
     documents.attach(report, load_json(out / "documents.json", None))
     usage = load_json(out / "judgment" / "usage.json", None)

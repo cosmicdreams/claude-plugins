@@ -1,4 +1,7 @@
 export const criteria = ['2.1.1', '2.1.2', '2.4.3', '1.4.13', '2.1.4', '3.2.2'];
+// The check names this family reports; the reproduction step finds a check's family by them.
+export const checks = ['keyboard-widget-activation', 'keyboard-button-space', 'escape-closes-popup', 'escape-restores-trigger-focus',
+  'hover-popup-behavior', 'focus-popup-behavior', 'printable-key-context', 'input-change-preserves-context'];
 
 const triggers = '[aria-expanded], [aria-haspopup], [aria-controls], summary, [popovertarget], [aria-describedby], [data-bs-toggle=tooltip], [data-bs-toggle=popover]';
 const popups = 'dialog:visible, [role=dialog]:visible, [role=alertdialog]:visible, [role=menu]:visible, [role=tooltip]:visible, [popover]:visible';
