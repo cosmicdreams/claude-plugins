@@ -38,6 +38,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claims  # noqa: E402
 import criteria as C  # noqa: E402
 import frog_inputs  # noqa: E402
 
@@ -153,7 +154,9 @@ def suppressions(manual, precision):
     return out
 
 
-def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=None, folders=None, precision=None):
+def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=None, folders=None, precision=None,
+           ledger=None):
+    L = ledger or claims.Ledger()
     pages = frog["pages"]
     npages = len(pages)
     crawled = crawl_phrase(npages, page_reach({path_of(u) for u in pages})[0])
@@ -170,14 +173,15 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
     # confident review fails. Causes set aside as false positives decide nothing.
     dismissed = manual.get("dismissals", [])
     kept = [row for row in checks if not (row.get("result") == "fail" and is_dismissed(row, dismissed))]
-    all_causes = root_causes(frog, kept, contrast, list(proposals.values()), folders or {})
+    all_causes = root_causes(frog, kept, contrast, list(proposals.values()), folders or {}, L)
     refs = cause_refs(all_causes)
     hit = {}  # cause id -> the suppress entry that names it by id or alias
     for ref, entry in suppress.items():
         if ref in refs:
             hit.setdefault(refs[ref]["id"], {**entry, "id": refs[ref]["id"], "matched": ref})
     causes = [c for c in all_causes if c["id"] not in hit]
-    set_aside = [{**hit[c["id"]], "title": c["title"], "source": c["source"], "criteria": c["criteria"]}
+    set_aside = [{**hit[c["id"]], "title": c["title"], "source": c["source"], "criteria": c["criteria"],
+                  "rules": c.get("rules") or [c["rule"]], "target": c.get("target")}
                  for c in all_causes if c["id"] in hit]
     unmatched = sorted(set(suppress) - set(refs))
     # A reviewer's note on why a cause happens (manual.json "notes"), shown with the cause.
@@ -213,7 +217,17 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
                 r["sev"].append(c["severity"])
     for (sc, rule), r in by_rule.items():
         e = ev[sc]
-        e["fail"].append(f"{r['issue'].rstrip('.')} (axe {rule}: {n(r['n'], 'instance')} on {pages_phrase(r['pages'])})")
+        # Each rule's count is a claim checked against the raw axe rows of that rule, so a merged
+        # cause's total never stands in for one rule's.
+        key, where = f"crit.{sc}.axe.{rule}", f"criterion {sc} evidence"
+        sel = {"of": "run.violations", "where": {"rule": rule}, "maps_to": sc, "not_set_aside": True}
+        inst = L.count(f"{key}.instances", r["n"], {"count": "items", **sel}, where, "instance")
+        distinct, variants = page_reach(r["pages"])
+        reach = L.count(f"{key}.pages", distinct, {"count": "distinct_pages", **sel, "key": "url"}, where, "page")
+        if variants:
+            reach += ", with " + L.count(f"{key}.variants", variants, {"count": "variants", **sel, "key": "url"},
+                                         where, "filter, sort or search variant")
+        e["fail"].append(f"{r['issue'].rstrip('.')} (axe {rule}: {inst} on {reach})")
         e["pages"] |= r["pages"]; e["sev"] += r["sev"]; e["method"].add("Screaming Frog axe")
 
     # 2. axe "incomplete": the scanner could not decide; a lead, never a failure.
@@ -385,7 +399,8 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
                 conflicts.append(f"{cid}: manual {rv['verdict']} on {rv.get('date', '?')} conflicts with automated failures")
             distinct, variants = page_reach(pages_hit)
             r.update(status="not_compliant", severity=worst(sev) or "Medium", method=" + ".join(sorted(method)),
-                     evidence="; ".join(parts), pages_affected=distinct or None, variants_affected=variants or None,
+                     evidence="; ".join(parts), affected_pages=sorted(pages_hit),
+                     pages_affected=distinct or None, variants_affected=variants or None,
                      templates_affected=len(e["templates"]) or None)
         elif cid in C.STANDARD_PASS:
             r.update(status="compliant", method="Standard", evidence=C.STANDARD_PASS[cid])
@@ -411,6 +426,7 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
                      proposal={k: pr.get(k) for k in ("proposed", "confidence", "rationale", "evidence", "pages",
                                                       "states", "confirm_steps", "source")},
                      manual_steps="; ".join(pr["confirm_steps"]),
+                     affected_pages=sorted(e["auto_pages"]), affected_states=sorted(e["auto_states"]),
                      pages_affected=page_reach(e["auto_pages"])[0] or None,
                      variants_affected=page_reach(e["auto_pages"])[1] or None, states_affected=len(e["auto_states"]) or None)
         elif cid in C.NOT_APPLICABLE_WHEN_ABSENT and absent(C.NOT_APPLICABLE_WHEN_ABSENT[cid]):
@@ -479,6 +495,7 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
     report["suppressed_causes"] = set_aside
     report["suppress_unmatched"] = unmatched
     report["validation"] = validate(report, findings, list(proposals.values()), precision)
+    report["claims"] = L.claims
     return report
 
 
@@ -566,7 +583,7 @@ def _hex(rgb):
 SNAPSHOT_ITEM = re.compile(r'^- (tab|option|menuitem|treeitem) "([^"]*)"(.*)$')
 
 
-def widget_exposure(cause, check_rows):
+def widget_exposure(cause, check_rows, ledger=None):
     """What Playwright's ARIA snapshot still showed of an invalid widget on a sampled page:
     the items and whether one is selected, so a structural defect is not overstated as a widget
     nobody can use. None when no sampled page carries such items."""
@@ -589,14 +606,17 @@ def widget_exposure(cause, check_rows):
     # Each row is a separate read of one control, taken after earlier checks interacted with
     # the page, so several "[selected]" rows do not show simultaneous selection. Only a browser
     # whose reads show exactly one selected item supports a claim about selection.
-    single = sorted(b for b, v in per.items() if sum(v.values()) == 1)
+    single = one_selected(per)
     role = role_of[page]
+    L = ledger or claims.Ledger()
 
-    def joined(bs):
-        return " and ".join(_browsers(bs).rsplit(", ", 1))
-    text = f"Playwright's ARIA snapshot in {joined(full)} still lists all {names} {role}s on {page} by name"
+    def joined(bs, what):
+        src = {"browsers": what, "page": page, "role": role}
+        return L.add(f"widget.{page}.{role}.{what}", bs, src, "root cause consequence", "browser",
+                     " and ".join(_browsers(bs).rsplit(", ", 1)))
+    text = f"Playwright's ARIA snapshot in {joined(full, 'all_items')} still lists all {names} {role}s on {page} by name"
     if single:
-        text += f", with one selected {role} in {joined(single)}"
+        text += f", with one selected {role} in {joined(single, 'one_selected')}"
         for b in sorted(set(per) - set(single)):
             k = sum(per[b].values())
             text += (f"; the run's {_browsers([b])} reads, taken one {role} at a time, showed "
@@ -605,7 +625,12 @@ def widget_exposure(cause, check_rows):
     return text + "."
 
 
-def root_causes(frog, check_rows, contrast, proposals, folders):
+def one_selected(per):
+    """Browsers whose reads of a widget's items show exactly one selected item."""
+    return sorted(b for b, v in per.items() if sum(v.values()) == 1)
+
+
+def root_causes(frog, check_rows, contrast, proposals, folders, ledger=None):
     """Everything to fix, one entry per cause: axe rule and target, browser check and element,
     contrast selector and colour, or a high-confidence review finding."""
     import issues  # issues imports this module; import late
@@ -626,6 +651,7 @@ def root_causes(frog, check_rows, contrast, proposals, folders):
                 "templates": v["templates"], "pages_affected": len(paths), "states_affected": 0,
                 "templates_affected": len(v["templates"]),
                 "instances": v["instances"], "third_party": v["third_party"], "evidence": [],
+                "per_rule": {v["rule"]: {"instances": v["instances"], "title": v["issue"], "criteria": v["criteria"]}},
             })
         elif v["rule"] in C.BEST_PRACTICE_LEADS or "best practice" in guidelines.get(v["rule"], "").lower():
             b = best.setdefault(v["rule"], {"issue": v["issue"], "pages": set(), "templates": set(), "instances": 0,
@@ -645,7 +671,7 @@ def root_causes(frog, check_rows, contrast, proposals, folders):
         })
     causes = merge_axe(causes)
     for c in causes:
-        if set(c.get("rules") or [c["rule"]]) & C.WIDGET_STRUCTURE_RULES and (seen := widget_exposure(c, check_rows)):
+        if set(c.get("rules") or [c["rule"]]) & C.WIDGET_STRUCTURE_RULES and (seen := widget_exposure(c, check_rows, ledger)):
             c["consequence"] = f"{c['consequence'].rstrip('.')}. {seen}"
     for g in issues.group_checks([r for r in check_rows if r.get("check") not in C.LEAD_CHECKS], folders):
         causes.append({
@@ -977,16 +1003,22 @@ def _steps(text):
 SOURCE_SHORT = {"axe": "axe", "contrast": "contrast", "browser": "browser check", "review": "review"}
 
 
-def reach_of(c):
-    """Pages and scripted states counted separately, then templates."""
+def reach_of(c, ledger=None):
+    """Pages and scripted states counted separately, then templates, each a claim on the cause's own lists."""
+    L = ledger or claims.Ledger()
+    ref, key, where = f"root_causes[id={c['id']}]", f"cause.{c['id']}", "root cause reach"
+
+    def claim(field, how, of, word):
+        return L.count(f"{key}.{field}", c[f"{field}_affected"], {"count": how, "of": f"{ref}.{of}"}, where, word)
     bits = []
     if c.get("pages_affected"):
-        bits.append(n(c["pages_affected"], "page") + (
-            f", with {n(c['variants_affected'], 'filter, sort or search variant')}," if c.get("variants_affected") else ""))
+        bits.append(claim("pages", "distinct_pages", "base_pages", "page") + (
+            f", with {claim('variants', 'variants', 'base_pages', 'filter, sort or search variant')},"
+            if c.get("variants_affected") else ""))
     if c.get("states_affected"):
-        bits.append(n(c["states_affected"], "scripted state"))
+        bits.append(claim("states", "distinct", "state_pages", "scripted state"))
     text = " and ".join(bits) or "no page"
-    return text + (f" across {n(c['templates_affected'], 'template')}" if c.get("templates_affected") else "")
+    return text + (f" across {claim('templates', 'distinct', 'templates', 'template')}" if c.get("templates_affected") else "")
 
 
 # Counts a proposal's rationale takes from the run instead of hard-coding them, so a proposal
@@ -1036,16 +1068,27 @@ def timeout_phrase(t):
             + (f" (the same pages completed in {others.replace(', ', ' and ')})" if others else " (not assessed in another browser)"))
 
 
-def next_step(counts):
-    return (f"Next: a person confirms or overrides the {n(counts['proposed'], 'proposed verdict')} and decides the "
-            f"{counts['needs_manual_check']} unassessed criteria with the reviewer worksheet, {WORKSHEET}; "
+# What each status count claims, evaluated on the criterion rows.
+STATUS_SOURCE = {k: {"count": "items", "of": "criteria", "where": {"status": k}} for k in STATUSES}
+STATUS_SOURCE.update({f"proposed_{v}": {"count": "items", "of": "criteria",
+                                        "where": {"status": "proposed", "proposal.proposed": v}}
+                      for v in ("fail", "pass", "not_applicable")})
+
+
+def status_count(counts, key, ledger=None, word=None):
+    return (ledger or claims.Ledger()).count(f"summary.{key}", counts[key], STATUS_SOURCE[key], "first screen", word)
+
+
+def next_step(counts, ledger=None):
+    return (f"Next: a person confirms or overrides the {status_count(counts, 'proposed', ledger, 'proposed verdict')} and decides the "
+            f"{status_count(counts, 'needs_manual_check', ledger)} unassessed criteria with the reviewer worksheet, {WORKSHEET}; "
             "developers fix the confirmed barriers.")
 
 
 WORKSHEET = "manual-worksheet.md"
 
 
-def barriers(causes, counts, anchor, limit=5):
+def barriers(causes, counts, anchor, limit=5, ledger=None):
     """The first screen: the top confirmed barriers in plain language. The next step sits in the
     assessment-state strip above, so it is on the first screen at phone width."""
     top = [c for c in causes if not c.get("provisional") and not c.get("best_practice") and not c.get("third_party")
@@ -1061,7 +1104,7 @@ def barriers(causes, counts, anchor, limit=5):
           <p class="item__key"><strong>{E(c["severity"])}</strong><span class="item__crit">{crit}</span></p>
           <div class="item__body">
             <h3 class="item__h">{E(c["consequence"].rstrip("."))}.</h3>
-            <p class="muted">Affects {E(reach_of(c))}.{example}</p>
+            <p class="muted">Affects {E(reach_of(c, ledger))}.{example}</p>
           </div>
         </li>""")
     return (f"""    <section aria-labelledby="top-h">
@@ -1093,6 +1136,13 @@ def render(report, template):
     causes = report.get("root_causes", [])
     val = report.get("validation")
     m = report.get("meta", {})
+    # Every number printed in the key places comes from a claim; main() verifies them all.
+    L = claims.Ledger()
+    for c in report.get("claims") or []:
+        L.by_id[c["id"]] = c
+
+    def sc(key, word=None):
+        return status_count(counts, key, L, word)
 
     def mark(st):
         return f'<span class="mark mark--{STATUS[st][0]}" aria-hidden="true"></span>'
@@ -1131,14 +1181,15 @@ def render(report, template):
 
     met = counts["compliant"] + counts["not_applicable"]
     if score.get("complete", not (counts["proposed"] or counts["needs_manual_check"])):
-        state = f"assessment complete: {counts['not_compliant']} failing, {met} met or not applicable"
+        state = f"assessment complete: {sc('not_compliant')} failing, {met} met or not applicable"
     else:
         # Proposed passes and not-applicables are counted in the verdict strip below.
-        state = (f"assessment incomplete: {counts['not_compliant']} confirmed failing, "
-                 f"{counts['proposed_fail']} proposed failing, {counts['needs_manual_check']} unassessed")
-    nxt = E(next_step(counts)).replace(WORKSHEET, f'<a href="{WORKSHEET}">{WORKSHEET}</a>')
+        state = (f"assessment incomplete: {sc('not_compliant')} confirmed failing, "
+                 f"{sc('proposed_fail')} proposed failing, {sc('needs_manual_check')} unassessed")
+    nxt = E(next_step(counts, L)).replace(WORKSHEET, f'<a href="{WORKSHEET}">{WORKSHEET}</a>')
+    verdict = L.add("verdict", score["verdict"], {"verdict": "criteria"}, "first screen", "verdict")
     out = [head, f"""<div class="progress" role="region" aria-label="Assessment state">
-    <p class="progress__verdict">{E(score["verdict"])}</p>
+    <p class="progress__verdict">{E(verdict)}</p>
     <div class="progress__bar" aria-hidden="true">
       <span class="seg seg--fail" style="flex-grow:{counts["not_compliant"]}"></span><span class="seg seg--proposed" style="flex-grow:{counts["proposed"]}"></span><span class="seg seg--check" style="flex-grow:{counts["needs_manual_check"]}"></span><span class="seg seg--pass" style="flex-grow:{met}"></span>
     </div>
@@ -1153,16 +1204,29 @@ def render(report, template):
     docs, crashes, disc = cov.get("documents_not_assessed"), cov.get("crashes"), cov.get("pages_discovered")
     reps = report["representatives"]
     distinct = cov.get("distinct_pages_crawled")
-    scanned = (f"<strong>{distinct}</strong> distinct pages ({npages} URLs, including filter, sort and search variants)"
-               if distinct is not None and distinct < npages else f"<strong>{npages}</strong> pages")
+    where = "coverage line"
+    urls = L.count("coverage.urls", npages, {"count": "items", "of": "run.urls"}, where)
+    if distinct is not None:
+        dist = L.count("coverage.distinct_pages", distinct, {"count": "distinct_pages", "of": "run.urls"}, where)
+    if disc is not None:
+        disc_t = L.count("coverage.discovered", disc, {"count": "items", "of": "run.crawl_list"}, where)
+    templates = L.count("coverage.templates", cov["templates_sampled"],
+                        {"count": "distinct", "of": "representatives", "key": "template"}, where)
+    rep_pages = L.count("coverage.representative_pages", len(reps), {"count": "items", "of": "representatives"}, where, "page")
+    if cov.get("states"):
+        states_t = L.count("coverage.states", cov["states"], {"count": "distinct", "of": "run.check_rows", "key": ["page", "state"],
+                                                              "where": {"state": "!null"}}, where, "scripted state")
+    scanned = (f"<strong>{dist}</strong> distinct pages ({urls} URLs, including filter, sort and search variants)"
+               if distinct is not None and distinct < npages else f"<strong>{urls}</strong> pages")
     bits = [f"{scanned} scanned with axe-core"
-            + (f": {npages} of {disc} discovered URLs" if disc is not None and disc != npages else ": every discovered URL"),
-            f"<strong>{cov['templates_sampled']}</strong> templates tested in {_browsers(cov['browsers']) or 'no browser'} "
-            f"through {n(len(reps), 'page')}" + (f" and {n(cov['states'], 'scripted state')}" if cov.get("states") else ""),
+            + (f": {urls} of {disc_t} discovered URLs" if disc is not None and disc != npages else ": every discovered URL"),
+            f"<strong>{templates}</strong> templates tested in {_browsers(cov['browsers']) or 'no browser'} "
+            f"through {rep_pages}" + (f" and {states_t}" if cov.get("states") else ""),
             (n(crashes, "browser crash") if crashes is not None else "browser crashes not recorded")
             + "".join(f"; {timeout_phrase(t)}" for t in cov.get("timeouts") or [])]
     if docs is not None:
-        bits.append(f"<strong>{docs}</strong> documents (PDF and other files) not assessed")
+        docs_t = L.count("coverage.documents", docs, {"count": "items", "of": "run.documents"}, where)
+        bits.append(f"<strong>{docs_t}</strong> documents (PDF and other files) not assessed")
     out.append(f"""    <div class="coverage-banner coverage-banner--info" role="note">
       <span><strong>Coverage:</strong> {"; ".join(bits)}.</span>
     </div>
@@ -1174,18 +1238,18 @@ def render(report, template):
     out.append(f"""    <section class="verdict" aria-labelledby="verdict-h">
       <h2 id="verdict-h" class="verdict__h">{vh}</h2>
       <ul class="verdict__counts">
-        <li>{mark("not_compliant")}<strong>{counts["not_compliant"]}</strong> confirmed failing</li>
-        <li>{mark("proposed")}<strong>{counts["proposed_fail"]}</strong> proposed fail</li>
-        <li>{mark("proposed")}<strong>{counts["proposed_pass"]}</strong> proposed pass</li>
-        <li>{mark("proposed")}<strong>{counts["proposed_not_applicable"]}</strong> proposed not applicable</li>
-        <li>{mark("needs_manual_check")}<strong>{counts["needs_manual_check"]}</strong> unassessed</li>
-        <li>{mark("compliant")}<strong>{counts["compliant"]}</strong> compliant</li>
-        <li>{mark("not_applicable")}<strong>{counts["not_applicable"]}</strong> not applicable</li>
+        <li>{mark("not_compliant")}<strong>{sc("not_compliant")}</strong> confirmed failing</li>
+        <li>{mark("proposed")}<strong>{sc("proposed_fail")}</strong> proposed fail</li>
+        <li>{mark("proposed")}<strong>{sc("proposed_pass")}</strong> proposed pass</li>
+        <li>{mark("proposed")}<strong>{sc("proposed_not_applicable")}</strong> proposed not applicable</li>
+        <li>{mark("needs_manual_check")}<strong>{sc("needs_manual_check")}</strong> unassessed</li>
+        <li>{mark("compliant")}<strong>{sc("compliant")}</strong> compliant</li>
+        <li>{mark("not_applicable")}<strong>{sc("not_applicable")}</strong> not applicable</li>
       </ul>
       <p class="verdict__rule">To conform, all 50 criteria must be compliant or not applicable. Only confirmed evidence fails a criterion: an axe violation, text below the contrast threshold in the rendered pixels, or a person's review. A browser-check failure or a reviewer's reading of the evidence is proposed and counts only after a person confirms it. 4.1.1 Parsing is met by definition under the 2023 errata to WCAG 2.1.</p>
     </section>
 """)
-    out.append(barriers(causes, counts, anchor))
+    out.append(barriers(causes, counts, anchor, ledger=L))
 
     out.append('    <section aria-labelledby="board-h">\n      <h2 class="section" id="board-h">All 50 criteria at a glance</h2>\n      <div class="board">\n')
     words = (("not_compliant", "failing"), ("proposed", "proposed"), ("needs_manual_check", "to check"),
@@ -1237,7 +1301,7 @@ def render(report, template):
             crit = ", ".join(f'<a href="{anchor(x)}">{x}</a>' for x in c["criteria"]) or "best practice"
             if c.get("best_practice"):
                 crit = "advice" + (f", related to {crit}" if c["criteria"] else "")
-            reach = reach_of(c)
+            reach = reach_of(c, L)
             how = SOURCE[c["source"]] + (f" in {_browsers(c['browsers'])}" if c.get("browsers") else "")
             if c.get("states"):
                 how += f" (states: {', '.join(c['states'])})"
@@ -1321,11 +1385,16 @@ def render(report, template):
             if r["status"] == "proposed":
                 label = f'Proposed: {LABEL_VERDICT[r["proposal"]["proposed"]]}' + (
                     " (automated)" if r["proposal"].get("source") == "automated" else "")
-            pages = f'{r["pages_affected"]} of {cov.get("distinct_pages_crawled") or npages}' if r.get("pages_affected") else DASH
+            ref, key = f"criteria[id={r['id']}]", f"crit.{r['id']}"
+
+            def cell(field, how, of, word=None):
+                return L.count(f"{key}.{field}", r[f"{field}_affected"], {"count": how, "of": f"{ref}.{of}"},
+                               "criteria table", word)
+            pages = f'{cell("pages", "distinct_pages", "affected_pages")} of {dist if distinct else urls}' if r.get("pages_affected") else DASH
             if r.get("variants_affected"):
-                pages += f' + {n(r["variants_affected"], "variant")}'
+                pages += f' + {cell("variants", "variants", "affected_pages", "variant")}'
             if r.get("states_affected"):
-                pages += f' + {n(r["states_affected"], "state")}'
+                pages += f' + {cell("states", "distinct", "affected_states", "state")}'
             if r.get("severity"):
                 sev = f'{meter(r["severity"])}{r["severity"]}'
             elif r["status"] == "proposed" and r["proposal"]["proposed"] == "fail":
@@ -1351,14 +1420,17 @@ def render(report, template):
     out.append("        </table>\n      </div>\n    </section>\n\n")
 
     not_sampled = cov["templates_not_sampled"]
+    every = cov["axe_ran_on"] == npages
+    axe_every = L.add("coverage.axe_on_every_url", every, {"all": "axe_ran"}, "method", "universal",
+                      "every one" if every else f'{cov["axe_ran_on"]} of the URLs')
     states = f", plus {n(cov['states'], 'scripted state')} such as opened and applied filters" if cov.get("states") else ""
     skipped = f" {n(len(not_sampled), 'smaller template')} were not tested in the browser." if not_sampled else ""
     out.append(f"""    <section aria-labelledby="method-h">
       <h2 class="section" id="method-h">Method and scope</h2>
       <dl class="facts">
         <div><dt>Site tested</dt><dd>{E(report.get("baseline") or "")}. No public host was contacted.</dd></div>
-        <div><dt>Crawl</dt><dd>Screaming Frog SEO Spider {E(str(m.get("sf_version", "?")))} rendered {E(crawl_phrase(npages, cov.get("distinct_pages_crawled")))} with JavaScript and ran axe-core on {"every one" if cov["axe_ran_on"] == npages else f'{cov["axe_ran_on"]} of the URLs'}. External links were not crawled.</dd></div>
-        <div><dt>Browser checks</dt><dd>Playwright keyboard, focus, zoom, reflow, text-spacing, hover, orientation, shortcut and pixel-contrast checks, with screenshots and crops, in {E(_browsers(cov["browsers"]) or "no browser")}. They ran on {n(len(reps), "page")} from {n(cov["templates_sampled"], "template")}: one typical page per template, and for templates of more than 50 pages also the page with the most words{states}.{skipped} {n(crashes or 0, "browser crash")} recorded. No screen reader was run; Playwright's ARIA snapshot, computed from the page's markup, stands in for one.</dd></div>
+        <div><dt>Crawl</dt><dd>Screaming Frog SEO Spider {E(str(m.get("sf_version", "?")))} rendered {E(crawl_phrase(npages, cov.get("distinct_pages_crawled")))} with JavaScript and ran axe-core on {E(axe_every)}. External links were not crawled.</dd></div>
+        <div><dt>Browser checks</dt><dd>Playwright keyboard, focus, zoom, reflow, text-spacing, hover, orientation, shortcut and pixel-contrast checks, with screenshots and crops, in {E(_browsers(cov["browsers"]) or "no browser")}. They ran on {rep_pages} from {templates} {"template" if cov["templates_sampled"] == 1 else "templates"}: one typical page per template, and for templates of more than 50 pages also the page with the most words{states}.{skipped} {n(crashes or 0, "browser crash")} recorded. No screen reader was run; Playwright's ARIA snapshot, computed from the page's markup, stands in for one.</dd></div>
         <div><dt>Confirmed and proposed</dt><dd>Confirmed evidence fails a criterion: an axe violation not set aside as a false positive, text below the contrast threshold in the rendered pixels, an open recorded finding, or a person's review. A browser-check failure on its own proposes a fail that a person confirms or overrides in manual.json. Missing Space on a control that Enter operates is a note, not a keyboard failure.</dd></div>
         <div><dt>Review step</dt><dd>Each criterion the evidence could not decide went to a review packet: the criterion's intent, a decision rule, the screenshots and crops, the leads and the known Jira issues. The reviewer proposed a verdict, a confidence and the steps to confirm it. A proposal never makes a criterion compliant; a person confirms or overrides it.</dd></div>
         <div><dt>Judgment cost</dt><dd>{E(usage_line(report.get("judgment_usage")))}</dd></div>
@@ -1375,20 +1447,33 @@ def render(report, template):
             label = ("A model classified" if who == ["model"] else "A person classified" if "model" not in who and "unrecorded" not in who
                      else "A reviewer classified")
             mix = ", ".join(f"{k} {SOURCE_SHORT.get(s, 'other')}" for s, k in sorted((ps.get("by_source") or {}).items(), key=lambda x: -x[1]))
-            prec = (f"{label} a sample of {n(ps['size'], 'reported root cause')}" + (f", stratified by source ({mix})" if mix else "")
-                    + f": {ps['true_positive']} real defects, {ps['false_positive']} false positives"
-                    + (f" and {ps['uncertain']} uncertain" if ps["uncertain"] else "")
+            items = "validation.precision_sample.items"
+
+            def pc(key, value, word=None, verdict=None):
+                src = {"count": "items", "of": items, **({"where": {"verdict": verdict}} if verdict else {})}
+                return L.count(f"precision.{key}", value, src, "known issues", word)
+            prec = (f"{label} a sample of {pc('size', ps['size'], 'reported root cause')}" + (f", stratified by source ({mix})" if mix else "")
+                    + f": {pc('true_positive', ps['true_positive'], verdict='true_positive')} real defects, "
+                    + f"{pc('false_positive', ps['false_positive'], verdict='false_positive')} false positives"
+                    + (f" and {pc('uncertain', ps['uncertain'], verdict='uncertain')} uncertain" if ps["uncertain"] else "")
                     + ("; not confirmed by a person" if who == ["model"] else "") + "."
                     + "".join(f" {k} of the {ps['size']} classifications carry over unchanged from run {r}."
                               for r, k in (ps.get("carried_from") or {}).items())
                     + " False positives are set aside above.")
         else:
             prec = "No precision sample was recorded."
-        scoped = (f" Counting only the {val['known_with_criteria']} that name a criterion, it matched "
-                  f"{val['found_with_criteria']}." if val["known_with_criteria"] != val["known"] else "")
+        where = "known issues"
+
+        def jira(key, value, of, filt):
+            return L.count(f"jira.{key}", value, {"count": "items", "of": of, "where": filt}, where, kind="jira")
+        found_t = jira("found", val["found"], "validation.issues", {"found": True})
+        known_t = jira("known", val["known"], "run.open_jira", {})
+        scoped = (f" Counting only the {jira('known_with_criteria', val['known_with_criteria'], 'run.open_jira', {'criteria': '!empty'})} that name a criterion, it matched "
+                  f"{jira('found_with_criteria', val['found_with_criteria'], 'validation.issues', {'found': True, 'criteria': '!empty'})}." if val["known_with_criteria"] != val["known"] else "")
         table = "".join(
-            f'<tr class="tr-c"><th scope="row" class="num"><a href="{anchor(cid)}">{cid}</a></th><td class="num">{v["known"]}</td>'
-            f'<td class="num">{v["found"]}</td><td class="num">{v["missed"]}</td><td class="num">{v["new"]}</td>'
+            f'<tr class="tr-c"><th scope="row" class="num"><a href="{anchor(cid)}">{cid}</a></th>'
+            f'<td class="num">{jira(f"{cid}.known", v["known"], "validation.issues", {"criteria": {"has": cid}})}</td>'
+            f'<td class="num">{jira(f"{cid}.found", v["found"], "validation.issues", {"found_criteria": {"has": cid}})}</td><td class="num">{v["missed"]}</td><td class="num">{v["new"]}</td>'
             f'<td class="st"><span class="st__in">{mark(v["status"])}<span>{STATUS[v["status"]][1]}</span></span></td></tr>'
             for cid, v in val["per_criterion"].items())
         missed = ", ".join(i["key"] for i in val["issues"] if not i["found"]) or "none"
@@ -1396,10 +1481,12 @@ def render(report, template):
         found_note = (f"An issue counts as found under a criterion only when the evidence that matched it supports "
                       f"that criterion, so an issue matched overall can still be missed under another criterion it "
                       f"names. Matches through axe advice (best-practice) rules count as found. "
-                      + (f"One issue can name several criteria, so the Found column sums to {found_sum} "
-                         f"against {n(val['found'], 'issue')} matched. " if found_sum != val["found"] else ""))
+                      + (f"One issue can name several criteria, so the Found column sums to "
+                         f"{L.count('jira.found_sum', found_sum, {'count': 'sum_len', 'of': 'validation.issues', 'key': 'found_criteria'}, where, kind='jira')} "
+                         f"against {L.count('jira.found_issues', val['found'], {'count': 'items', 'of': 'validation.issues', 'where': {'found': True}}, where, 'issue', kind='jira')} matched. "
+                         if found_sum != val["found"] else ""))
         out.append(f"""      <h3 class="subhead" id="validation-h">Checked against known issues</h3>
-      <p>This run matched {val["found"]} of {val["known"]} open Jira accessibility issues.{scoped} The issues decided no criterion, but the reviewers who proposed verdicts could see them, so this is a match count, not the recall of an independent test. {E(prec)} Of the {sum(c["new"] for c in report["root_causes"] if not c.get("third_party"))} root causes with a New badge above, which match no open Jira issue, {len(val["new_findings"])} are rated Medium or higher.</p>
+      <p>This run matched {found_t} of {known_t} open Jira accessibility issues.{scoped} The issues decided no criterion, but the reviewers who proposed verdicts could see them, so this is a match count, not the recall of an independent test. {E(prec)} Of the {sum(c["new"] for c in report["root_causes"] if not c.get("third_party"))} root causes with a New badge above, which match no open Jira issue, {len(val["new_findings"])} are rated Medium or higher.</p>
       <div class="tablewrap" role="region" aria-label="Known issues by criterion, scrollable" tabindex="0">
         <table class="criteria vt">
           <caption>Known issues found and missed, and new root causes, by criterion</caption>
@@ -1411,6 +1498,7 @@ def render(report, template):
 """)
     out.append("    </section>\n\n")
     out.append(tail)
+    report["claims"] = L.claims
     return "".join(out)
 
 
@@ -1507,6 +1595,18 @@ def run_inputs(run):
     return vals
 
 
+def run_data(frog, check_rows, manual, findings, crawl_list, meta_path):
+    """The run's own data that claims are checked against, read apart from the reducer's results."""
+    dismissed = manual.get("dismissals", [])
+    docs = Path(meta_path).parent / "discovery" / "documents.json" if meta_path else None
+    docs = load_json(docs, None) if docs else None
+    return {"urls": list(frog["pages"]), "axe_ran": list(frog["axe_ran"]), "crawl_list": crawl_list,
+            "violations": frog["violations"],
+            "check_rows": [r for r in check_rows if not (r.get("result") == "fail" and is_dismissed(r, dismissed))],
+            "open_jira": [f for f in findings if f.get("source") == "jira" and is_open(f)],
+            "documents": list(docs) if isinstance(docs, (list, dict)) else None}
+
+
 def valid_usage(u):
     """Problems with judgment/usage.json: the model's id and effort, tokens, wall seconds and who classified."""
     if not isinstance(u, dict):
@@ -1548,10 +1648,10 @@ def main(argv=None, *, frog=None, timing=None):
             ap.error(f"--{k} is required (or --run with a recorded {k})")
     a.baseline = a.baseline or ""
 
+    listed = ([u.strip() for u in Path(a.crawl_list).read_text().splitlines() if u.strip()]
+              if a.crawl_list else None)
     if frog is None:
         try:
-            listed = ([u.strip() for u in Path(a.crawl_list).read_text().splitlines() if u.strip()]
-                      if a.crawl_list else None)
             frog = frog_inputs.load(a.frog, page_urls=listed)
         except frog_inputs.ExportError as e:
             sys.exit(f"assess: {e}")
@@ -1580,8 +1680,14 @@ def main(argv=None, *, frog=None, timing=None):
     report.update(site=a.site, run_date=a.run_date, baseline=a.baseline,
                   judgment_usage=None if valid_usage(usage) else usage, meta={**meta, "checks": {
                       k: checks_meta.get(k) for k in ("playwright", "browsers", "startedAt", "endedAt", "crashes")}})
+    page = render(report, Path(a.template).read_text())
+    if bad := claims.verify(report, run_data(frog, check_rows, load_json(a.manual, {}), load_json(a.findings, []),
+                                             listed, a.meta)):
+        for b in bad:
+            print(f"claim: {b}", file=sys.stderr)
+        sys.exit(f"assess: {n(len(bad), 'claim')} in the report do not match the run data; nothing was written")
     (out / "report.json").write_text(json.dumps(report, indent=1))
-    (out / "report.html").write_text(render(report, Path(a.template).read_text()))
+    (out / "report.html").write_text(page)
     (out / "manual-worksheet.md").write_text(worksheet(report))
     if a.pdf:
         started = time.monotonic()
