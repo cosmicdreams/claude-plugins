@@ -227,6 +227,8 @@ async function assess(browser, identity, item) {
       const firstRow = pageRows.length;
       const familyStart = Date.now();
       try {
+        // Each family starts at the desktop size: the layout checks leave a phone viewport behind.
+        await page.setViewportSize(desktop);
         await reset();
         await page.mouse.move(0, 0);
         await family.run({ page, reset, check, browser: identity.browser, focusSample, popupSample, selfTest,

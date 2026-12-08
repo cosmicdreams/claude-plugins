@@ -27,7 +27,10 @@ const focus = page => page.evaluate(() => {
     positive: element.tabIndex > 0,
     // Outside the document or clipped away: a field a person cannot see even after scrolling.
     offscreen: rect.right + scrollX <= 0 || rect.bottom + scrollY <= 0 || style.visibility === 'hidden' ||
-      /rect\(0(px)?,? *0(px)?,? *0(px)?,? *0(px)?\)|inset\(50%\)/.test(`${style.clip} ${style.clipPath}`),
+      // clip applies only to absolutely positioned boxes; a static "visually-hidden focusable"
+      // link that keeps clip: rect(0 0 0 0) on focus is still drawn.
+      /absolute|fixed/.test(style.position) && /rect\(0(px)?,? *0(px)?,? *0(px)?,? *0(px)?\)/.test(style.clip) ||
+      /inset\(50%\)/.test(style.clipPath),
     // Focus scrolls an element into view; one still beside the viewport (an off-canvas menu moved
     // aside with a transform) is out of sight.
     beside: rect.width > 1 && (rect.left >= innerWidth || rect.right <= 0),

@@ -103,7 +103,11 @@ const describeRegion = (page, box) => page.evaluate(({ x, y, width, height }) =>
   const label = node => (node.getAttribute('aria-label') || node.getAttribute('title') || node.innerText || node.value || '').trim().slice(0, 60);
   const visible = node => node.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && node.getClientRects().length;
   const under = document.elementFromPoint(Math.min(innerWidth - 1, x + width / 2), Math.min(innerHeight - 1, y + height / 2));
-  const container = under?.closest('[aria-roledescription=carousel i],[class*=carousel i],[class*=slider i],[class*=slick i],[class*=swiper i],[class*=marquee i],marquee,video,section,figure,article') || under;
+  // The outermost carousel-like box (a BEM child such as alert-carousel__title matches too).
+  const holder = '[aria-roledescription=carousel i],[class*=carousel i],[class*=slider i],[class*=slick i],[class*=swiper i],[class*=marquee i],marquee';
+  let container = under?.closest(holder);
+  while (container?.parentElement?.closest(holder)) container = container.parentElement.closest(holder);
+  container = container || under?.closest('video,section,figure,article') || under;
   // Near the changing region or the box that holds it.
   const outer = container?.getBoundingClientRect();
   const area = outer ? { left: Math.min(x, outer.left), top: Math.min(y, outer.top),
