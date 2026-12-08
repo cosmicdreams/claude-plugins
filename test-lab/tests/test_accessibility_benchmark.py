@@ -100,10 +100,11 @@ class Score(unittest.TestCase):
         self.assertEqual(len(paths), len(set(paths)))
         for page in key["pages"]:
             html = (SKILL / "benchmark" / page["file"]).read_text()
-            self.assertTrue(page["failing"] or page["clean"], page["path"])
-            for item in page["failing"]:
+            leads = page.get("leads", [])
+            self.assertTrue(page["failing"] or page["clean"] or leads, page["path"])
+            for item in page["failing"] + leads:
                 self.assertTrue({"check", "criterion", "element", "match"} <= set(item), item)
-            for item in page["failing"] + page["clean"]:
+            for item in page["failing"] + page["clean"] + leads:
                 # A match on visible text or an id must name something on the page.
                 needle = item["match"].split('"')[-2] if item["match"].startswith('"') else item["match"]
                 self.assertIn(needle, html, (page["path"], item["match"]))

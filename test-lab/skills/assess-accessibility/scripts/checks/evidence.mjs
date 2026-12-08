@@ -4,7 +4,10 @@ import { bounds, crop, pixel } from './pixels.mjs';
 import { captureContrast } from './contrast.mjs';
 
 export function observePage() {
-  const observation = { timers: [], liveChanges: [], seen: new Set() };
+  // `step` is the scripted state step in progress (0 while the page loads), set by states.mjs, so a
+  // change can be tied to the interaction that came before it. `silent` holds text that appeared
+  // after a step outside any live region: a result or message a screen reader would not announce.
+  const observation = { timers: [], liveChanges: [], seen: new Set(), step: 0, silent: [], silentSeen: new Set() };
   window.__assessEvidence = observation;
   for (const method of ['setTimeout', 'setInterval']) {
     const native = window[method];
@@ -18,17 +21,30 @@ export function observePage() {
   }
   const liveSelector = '[aria-live], [role=status], [role=alert], [role=log]';
   new MutationObserver(records => {
+    // A node removed and added again in one batch was moved (a re-sorted list), not new text.
+    const moved = new Set(records.flatMap(record => [...record.removedNodes]));
     for (const record of records) {
       const parent = record.target.nodeType === 1 ? record.target : record.target.parentElement;
       const regions = [parent?.closest(liveSelector), ...[...record.addedNodes].flatMap(node =>
         node.nodeType === 1 ? [node.matches(liveSelector) ? node : null, ...node.querySelectorAll(liveSelector)] : [])];
       for (const node of new Set(regions.filter(Boolean))) {
         const change = { role: node.getAttribute('role'), live: node.getAttribute('aria-live'),
-          text: node.textContent.trim().slice(0, 500), time: Math.round(performance.now()) };
+          text: node.textContent.trim().slice(0, 500), time: Math.round(performance.now()), step: observation.step };
         const key = [change.role, change.live, change.text].join(':');
         if (observation.seen.has(key) || observation.liveChanges.length >= 200) continue;
         observation.seen.add(key);
         observation.liveChanges.push(change);
+      }
+      if (!observation.step || observation.silent.length >= 100) continue;
+      const added = record.type === 'characterData' ? [record.target] : [...record.addedNodes];
+      for (const node of added) {
+        const element = node.nodeType === 1 ? node : node.nodeType === 3 ? node.parentElement : null;
+        if (!element || moved.has(node) || element.closest(liveSelector + ', script, style, noscript, select, option, [hidden], [aria-hidden=true]')) continue;
+        const text = element.textContent.trim().replace(/\s+/g, ' ').slice(0, 200);
+        const key = text.toLowerCase();
+        if (text.length < 3 || observation.silentSeen.has(key)) continue;
+        observation.silentSeen.add(key);
+        observation.silent.push({ node: element, text, step: observation.step, time: Math.round(performance.now()) });
       }
     }
   }).observe(document, { subtree: true, childList: true, characterData: true });
@@ -41,6 +57,11 @@ export async function liveStatus(page) {
       text: node.textContent.trim(),
     })),
     changes: window.__assessEvidence.liveChanges,
+    silent: window.__assessEvidence.silent.map(({ node, text, step, time }) => ({
+      text, step, time, tag: node.localName, id: node.id, role: node.getAttribute('role'),
+      visible: node.isConnected && node.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+        node.getClientRects().length > 0,
+    })),
     selects: [...document.querySelectorAll('select')].map(node => ({
       id: node.id, name: node.name, value: node.value, option: node.selectedOptions[0]?.textContent.trim(),
     })),
@@ -232,6 +253,9 @@ export async function captureEvidence({ page, out, prefix, reset, desktop, state
   await page.evaluate(() => scrollTo(0, 0));
   const content = await page.evaluate(inventory);
   const status = await liveStatus(page);
+  // What the browser exposes to assistive technology, in reading order: the transcript is built from it.
+  const aria = await page.locator('body').ariaSnapshot({ timeout: 10000 }).catch(() => null);
+  if (aria) await writeFile(join(folder, 'aria-snapshot.txt'), aria + '\n');
   const { rows, screenshot } = await captureContrast(page, folder, prefix);
   const thumbnails = [];
   const images = page.locator('img,svg,[role=img]');
@@ -254,11 +278,15 @@ export async function captureEvidence({ page, out, prefix, reset, desktop, state
     screenshots.push(join(prefix, file));
   }
   await page.setViewportSize(desktop);
+  // Changes after the scripted step are read again here, after the screenshots, so an update that
+  // arrives a moment after the step is not missed; the forms step below reloads the page.
+  const late = await liveStatus(page);
+  const finalStatus = { ...status, changes: late.changes, silent: late.silent };
   const validation = await forms(page, reset);
   await writeFile(join(folder, 'evidence.json'), JSON.stringify({
-    ...content, images: thumbnails, screenshots, status, stateTrace, forms: validation,
+    ...content, images: thumbnails, screenshots, status: finalStatus, stateTrace, forms: validation,
     submitMode: 'Browser native validation and client submit events only; navigation and writes are intercepted',
     hoverFocus: 'See hover and focus observations for this page, engine and state in checks.json',
   }, null, 2) + '\n');
-  return rows;
+  return { rows, status: finalStatus };
 }

@@ -50,6 +50,7 @@ import issues  # noqa: E402
 import frog_inputs  # noqa: E402
 import judge  # noqa: E402
 import templates  # noqa: E402
+import transcript  # noqa: E402
 
 CONFIG = SKILL / "config" / "accessibility-local.json"
 TABS = ["Internal:All", "Accessibility:All", "Custom Extraction:All"]
@@ -248,6 +249,8 @@ def main(argv=None):
                                cwd=checks)
         if p.returncode != 0:
             sys.exit(f"{label} failed (exit {p.returncode}); see {target}")
+        if not extra:
+            step(f"{len(transcript.write_all(target))} transcripts written beside the evidence")
 
     if (out / "discovery" / "documents.json").is_file():
         step("checking every discovered document")

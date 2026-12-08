@@ -23,8 +23,10 @@ export function validateStates(states) {
 
 export async function replay(page, state, trace) {
   if (!state) return;
-  for (const step of state.steps) {
+  for (const [index, step] of state.steps.entries()) {
     const [[action, input]] = Object.entries(step);
+    // Tell the page's observer which step is running, so changes after it are tied to it.
+    await page.evaluate(number => { if (window.__assessEvidence) window.__assessEvidence.step = number; }, index + 1).catch(() => {});
     if (action === 'wait') {
       if (typeof input === 'number') await page.waitForTimeout(input);
       else await page.locator(input).first().waitFor({ state: 'visible', timeout: 10000 });

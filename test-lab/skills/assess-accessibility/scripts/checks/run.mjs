@@ -11,6 +11,7 @@ import * as layout from './checks/layout.mjs';
 import * as semantics from './checks/semantics.mjs';
 import * as motion from './checks/motion.mjs';
 import * as forms from './checks/forms.mjs';
+import * as status from './status.mjs';
 import { captureEvidence, observePage } from './evidence.mjs';
 import { replay, validateStates } from './states.mjs';
 
@@ -80,9 +81,15 @@ for (const [index, entry] of extraStates.entries()) {
   }
 }
 
+// Motion, flash and self-navigation readings do not depend on the browser engine, and the six-second
+// watch is the slowest check, so the motion family runs in Chromium only (or in the first browser
+// asked for when Chromium is not one of them). Every other family runs in each browser.
+const motionEngine = requested.includes('chromium') ? 'chromium' : requested[0];
+const runsIn = (family, browser) => family !== 'motion' || browser === motionEngine;
 // Criteria a family only ever leads on (3.3.3) cannot fail, so the self-test does not expect them to.
-const expected = [...new Set(Object.values(families).flatMap(family =>
-  family.criteria.filter(criterion => !(family.leadOnly ?? []).includes(criterion))))].sort();
+const expectedIn = browser => [...new Set(Object.entries(families).filter(([name]) => runsIn(name, browser))
+  .flatMap(([, family]) => family.criteria.filter(criterion => !(family.leadOnly ?? []).includes(criterion))))].sort();
+const expected = expectedIn(motionEngine);
 const startedAt = new Date().toISOString();
 const rows = [];
 const contrast = [];
@@ -224,6 +231,7 @@ async function assess(browser, identity, item) {
 
     for (const [name, family] of Object.entries(families)) {
       if (entry.only && !entry.only.includes(name)) continue;
+      if (!runsIn(name, identity.browser)) continue;
       const firstRow = pageRows.length;
       const familyStart = Date.now();
       try {
@@ -252,7 +260,14 @@ async function assess(browser, identity, item) {
     try {
       await page.setViewportSize(desktop);
       await reset(stateTrace);
-      sampleRows = await captureEvidence({ page, out: options.out, prefix, reset, desktop, stateTrace });
+      const captured = await captureEvidence({ page, out: options.out, prefix, reset, desktop, stateTrace });
+      sampleRows = captured.rows;
+      // 4.1.3: what the scripted state's interaction changed, announced or not (leads only).
+      if (state) {
+        for (const { check: name, evidence } of status.statusReadings(captured.status, stateTrace)) {
+          await check(status.criterion, name, async () => [null, evidence]);
+        }
+      }
     } catch (error) {
       assertLive(error);
       evidence = reason(error);
@@ -314,7 +329,7 @@ try {
             }
             const result = reason(error);
             coverage.push({ ...identity, attempt, evidence: result });
-            for (const criterion of expected) {
+            for (const criterion of expectedIn(name)) {
               rows.push({ ...identity, criterion, check: 'page-execution', viewport: desktopName,
                 result: 'inconclusive', evidence: JSON.stringify({ reason: result }) });
             }
@@ -346,7 +361,7 @@ await write('contrast.json', {
 });
 await write('run-meta.json', {
   playwright: require('playwright/package.json').version,
-  browsers: browserVersions, origin: origin.origin, pages, extraStates, coverage, crashes, startedAt,
+  browsers: browserVersions, motionEngine, origin: origin.origin, pages, extraStates, coverage, crashes, startedAt,
   endedAt: new Date().toISOString(), args,
 });
 if (selfTest) {
@@ -354,6 +369,7 @@ if (selfTest) {
     'narrow-reflow', 'visible-label-in-name', 'printable-key-context', 'tab-stop-order',
     'tab-traversal-exit', 'form-control-label', 'focus-pixel-difference', 'hover-popup-behavior',
     'focus-lost-to-body', 'auto-moving-content', 'flash-threshold', 'self-navigation', 'form-error-text'];
+  const motionChecks = ['auto-moving-content', 'flash-threshold', 'self-navigation'];
   const missing = requested.flatMap(browser => {
     const failures = rows.filter(row => row.browser === browser && row.result === 'fail' &&
       [fixturePath, motionPath, reloadPath].includes(row.page));
@@ -382,8 +398,9 @@ if (selfTest) {
     // A delayed focus move is traced back to the element that caused it.
     const deferredCause = failures.some(row => row.check === 'tab-focus-preserves-context' &&
       JSON.parse(row.evidence).deferred && JSON.parse(row.evidence).expected?.text === 'Delayed focus move');
-    const missingCriteria = expected.filter(criterion => !failures.some(row => row.criterion === criterion));
-    const missingChecks = negativeChecks.filter(check => !failures.some(row => row.check === check));
+    const missingCriteria = expectedIn(browser).filter(criterion => !failures.some(row => row.criterion === criterion));
+    const missingChecks = negativeChecks.filter(check => (runsIn('motion', browser) || !motionChecks.includes(check)) &&
+      !failures.some(row => row.check === check));
     const sampleFailures = contrast.filter(row => row.browser === browser && row.result === 'fail');
     const missingContrast = ['text', 'control-border', 'focus-outline'].filter(kind =>
       !sampleFailures.some(row => (row.kind ?? 'text') === kind));
@@ -401,7 +418,7 @@ if (selfTest) {
       ...(crashRetry ? [] : ['renderer-crash-retry']), ...(stableText ? [] : ['stable-text-contrast'])]
       .map(item => `${browser}:${item}`);
   });
-  await write('negative-control.json', { expected, negativeChecks, missing, passed: !missing.length });
+  await write('negative-control.json', { expected, motionEngine, negativeChecks, missing, passed: !missing.length });
   console.log(missing.length ? `Self-test failed: ${missing.join(', ')}` : 'Self-test passed');
   if (missing.length) process.exitCode = 1;
 }

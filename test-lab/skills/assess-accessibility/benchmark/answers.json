@@ -1,5 +1,5 @@
 {
- "description": "Static pages with planted defects and deliberately clean look-alikes for the browser checks and pixel contrast. A failing item is found when a row of that check and criterion fails on that page in that browser and its evidence contains match. A clean item names an element that must not fail any check; match is searched the same way. Contrast rows use the checks contrast-text (1.4.3), contrast-control-border and contrast-focus-outline (1.4.11).",
+ "description": "Static pages with planted defects and deliberately clean look-alikes for the browser checks and pixel contrast. A failing item is found when a row of that check and criterion fails on that page in that browser and its evidence contains match. A clean item names an element that must not fail any check; match is searched the same way. Contrast rows use the checks contrast-text (1.4.3), contrast-control-border and contrast-focus-outline (1.4.11). A lead item (`leads`) is found when an inconclusive row of that check and criterion on that page has evidence containing match; the 4.1.3 status-message checks report leads, never failures, so the pages that plant them have no failing item.",
  "pages": [
   {
    "path": "/keyboard-trap.html",
@@ -550,6 +550,56 @@
      "check": "form-error-text",
      "element": "Form with text errors tied to each field",
      "match": "text-errors-form"
+    }
+   ]
+  },
+  {
+   "path": "/status-live.html",
+   "file": "pages/status-live.html",
+   "template": "status-live",
+   "states": [
+    {
+     "name": "Apply the filter",
+     "steps": [
+      {
+       "click": "#apply"
+      }
+     ]
+    }
+   ],
+   "failing": [],
+   "clean": [],
+   "leads": [
+    {
+     "check": "status-message-live",
+     "criterion": "4.1.3",
+     "element": "Results count updated inside a status region",
+     "match": "12 results found"
+    }
+   ]
+  },
+  {
+   "path": "/status-silent.html",
+   "file": "pages/status-silent.html",
+   "template": "status-silent",
+   "states": [
+    {
+     "name": "Apply the filter",
+     "steps": [
+      {
+       "click": "#apply"
+      }
+     ]
+    }
+   ],
+   "failing": [],
+   "clean": [],
+   "leads": [
+    {
+     "check": "status-message-silent",
+     "criterion": "4.1.3",
+     "element": "Results count that appears in a plain paragraph",
+     "match": "12 results found"
     }
    ]
   }

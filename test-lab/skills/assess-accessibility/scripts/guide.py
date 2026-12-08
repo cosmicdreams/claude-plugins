@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 import criteria as C
+import transcript
 
 FORMAT = "assess-accessibility-guide-answers/1"
 FILE = "expert-guide.html"
@@ -193,6 +194,9 @@ def _item(i, origin, out, check_rows, guide):
                              f'false positives</summary><ul>{lis}</ul></details>')
     if r.get("leads"):
         parts.append("<h5>Leads from the tool</h5><ul>" + "".join(f"<li>{E(x)}</li>" for x in r["leads"][:8]) + "</ul>")
+    if r.get("transcripts"):
+        parts.append('<p class="muted">Transcripts, ' + E(transcript.LABEL.rstrip(".")) + ": " +
+                     ", ".join(f'<a href="{E(x["txt"])}">{E(x["label"])}</a>' for x in r["transcripts"]) + ".</p>")
     if (out / "judgment" / f"{cid}.md").is_file():
         parts.append(f'<p class="muted">Everything the tool captured: <a href="judgment/{cid}.md">judgment/{cid}.md</a></p>')
     parts.append(_fill(cid, i["kind"]))

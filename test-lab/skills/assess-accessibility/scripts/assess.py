@@ -46,6 +46,7 @@ import documents  # noqa: E402
 import frog_inputs  # noqa: E402
 import guide  # noqa: E402
 import jira_draft  # noqa: E402
+import transcript  # noqa: E402
 
 BROWSERS = {"chromium", "firefox", "webkit"}
 STATUSES = ("not_compliant", "proposed", "needs_manual_check", "compliant", "not_applicable")
@@ -278,9 +279,12 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
                                 "inconclusive": 0, "dismissed": 0, "seen": set(),
                                 "combos": set(), "pass_combos": set(), "pass_templates": set(), "pass_states": set()})
     space_only, jumps = set(), set()
+    status_states = defaultdict(set)  # status-message check -> the (page, state) pairs it was seen on
     for row in checks:
         if row.get("check") in C.LEAD_CHECKS:
-            if row.get("check") == "focus-order-visual-jump":
+            if row.get("check") in C.STATUS_CHECKS:
+                status_states[row["check"]].add((row.get("page"), row.get("state")))
+            elif row.get("check") == "focus-order-visual-jump":
                 jumps.add((row.get("page"), row.get("state")))
             elif _spec(row).get("spaceOnly") or row.get("result") == "fail":
                 space_only.add(str(_spec(row).get("element")))
@@ -310,6 +314,14 @@ def reduce(frog, pages_doc, checks, findings, manual, contrast=None, proposals=N
         # page can be the intended order.
         ev["2.4.3"]["leads"].append(f"Focus moves well up the page within one region on {n(len(jumps), 'sampled page-state')}: "
                                     "see focus-order.json and page-focus-order.png in the evidence folders")
+    if status_states["status-message-live"]:
+        ev["4.1.3"]["leads"].append(
+            f"A live region changed after an interaction on {n(len(status_states['status-message-live']), 'sampled page-state')}: "
+            "a proposed pass lead, and a person confirms it is the right message (see the transcripts)")
+    if status_states["status-message-silent"]:
+        ev["4.1.3"]["leads"].append(
+            f"Text appeared after an interaction with no live region on {n(len(status_states['status-message-silent']), 'sampled page-state')}: "
+            "a lead for a failure, and a person decides (see the transcripts)")
     if space_only:
         ev["4.1.2"]["leads"].append(f"{n(len(space_only), 'button')} respond to Enter but not Space: a role-expectation "
                                     "note to review, not a keyboard failure")
@@ -1232,6 +1244,15 @@ def documents_line(d, L, where):
     return f'<strong>{checked}</strong> checked, {failing} with failures (from {urls}{rest}; see <a href="#docs-h">Documents</a>)'
 
 
+def transcript_links(r):
+    """Links to a few page-state transcripts for a criterion row: what the browser exposes to assistive technology."""
+    t = r.get("transcripts")
+    if not t:
+        return ""
+    links = ", ".join(f'<a href="{E(x["txt"])}">{E(x["label"])}</a>' for x in t)
+    return f'<p class="muted">Transcripts ({E(transcript.LABEL.rstrip("."))}): {links}.</p>'
+
+
 def doc_lead(r, L):
     """A criterion row's lead from the documents: they never change its status."""
     k = r.get("documents_failing")
@@ -1590,7 +1611,7 @@ def render(report, template):
           <td>{r["level"]}</td>
           <td class="st"><span class="st__in">{mark(r["status"])}<span>{label}</span></span></td>
           <td>{E(r["method"])}</td>
-          <td>{E(r["evidence"])}{doc_lead(r, L)}</td>
+          <td>{E(r["evidence"])}{doc_lead(r, L)}{transcript_links(r)}</td>
           <td class="num">{pages}</td>
           <td class="sev">{sev}</td>
           <td>{tks}</td>
@@ -1606,12 +1627,15 @@ def render(report, template):
                       "every one" if every else f'{cov["axe_ran_on"]} of the URLs')
     states = f", plus {n(cov['states'], 'scripted state')} such as opened and applied filters" if cov.get("states") else ""
     skipped = f" {n(len(not_sampled), 'smaller template')} were not tested in the browser." if not_sampled else ""
+    engine = ((report.get("meta") or {}).get("checks") or {}).get("motionEngine")
+    motion_note = (f" Motion, flash and self-navigation were measured in {E(_browsers([engine]))} only, because those readings"
+                   " do not depend on the browser engine." if engine else "")
     out.append(f"""    <section aria-labelledby="method-h">
       <h2 class="section" id="method-h">Method and scope</h2>
       <dl class="facts">
         <div><dt>Site tested</dt><dd>{E(report.get("baseline") or "")}. No public host was contacted.</dd></div>
         <div><dt>Crawl</dt><dd>Screaming Frog SEO Spider {E(str(m.get("sf_version", "?")))} rendered {E(crawl_phrase(npages, cov.get("distinct_pages_crawled")))} with JavaScript and ran axe-core on {E(axe_every)}. External links were not crawled.</dd></div>
-        <div><dt>Browser checks</dt><dd>Playwright keyboard, focus, zoom, reflow, text-spacing, hover, orientation, shortcut and pixel-contrast checks, with screenshots and crops, in {E(_browsers(cov["browsers"]) or "no browser")}. They ran on {rep_pages} from {templates} {"template" if cov["templates_sampled"] == 1 else "templates"}: one typical page per template, and for templates of more than 50 pages also the page with the most words{states}.{skipped} {n(crashes or 0, "browser crash")} recorded. No screen reader was run; Playwright's ARIA snapshot, computed from the page's markup, stands in for one.</dd></div>
+        <div><dt>Browser checks</dt><dd>Playwright keyboard, focus, zoom, reflow, text-spacing, hover, orientation, shortcut and pixel-contrast checks, with screenshots and crops, in {E(_browsers(cov["browsers"]) or "no browser")}. They ran on {rep_pages} from {templates} {"template" if cov["templates_sampled"] == 1 else "templates"}: one typical page per template, and for templates of more than 50 pages also the page with the most words{states}.{skipped} {n(crashes or 0, "browser crash")} recorded.{motion_note} No screen reader was run; Playwright's ARIA snapshot, computed from the page's markup, stands in for one.</dd></div>
         <div><dt>Confirmed and proposed</dt><dd>Confirmed evidence fails a criterion: an axe violation not set aside as a false positive, text below the contrast threshold in the rendered pixels, an open recorded finding, or a person's review. A browser-check failure on its own proposes a fail that a person confirms or overrides in manual.json. Missing Space on a control that Enter operates is a note, not a keyboard failure.</dd></div>
         <div><dt>Review step</dt><dd>Each criterion the evidence could not decide went to a review packet: the criterion's intent, a decision rule, the screenshots and crops, the leads and the known Jira issues. The reviewer proposed a verdict, a confidence and the steps to confirm it. A proposal never makes a criterion compliant; a person confirms or overrides it.</dd></div>
         <div><dt>Judgment cost</dt><dd>{E(usage_line(report.get("judgment_usage")))}</dd></div>
@@ -1873,11 +1897,12 @@ def main(argv=None, *, frog=None, timing=None):
                     proposals=proposals, folders=folders, precision=load_json(a.precision, []),
                     jira_links=load_json(a.jira_links, []) if a.jira_links else None)
     report["coverage"].update(extras)
+    transcript.attach(report, checks_dir, out)
     documents.attach(report, load_json(out / "documents.json", None))
     usage = load_json(out / "judgment" / "usage.json", None)
     report.update(site=a.site, run_date=a.run_date, baseline=a.baseline,
                   judgment_usage=None if valid_usage(usage) else usage, meta={**meta, "checks": {
-                      k: checks_meta.get(k) for k in ("playwright", "browsers", "startedAt", "endedAt", "crashes")}})
+                      k: checks_meta.get(k) for k in ("playwright", "browsers", "motionEngine", "startedAt", "endedAt", "crashes")}})
     page = render(report, Path(a.template).read_text())
     if bad := claims.verify(report, run_data(frog, check_rows, load_json(a.manual, {}), load_json(a.findings, []),
                                              listed, a.meta, out)):

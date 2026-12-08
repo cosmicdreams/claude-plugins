@@ -12,6 +12,14 @@ check, criterion and element. Inconclusive rows are not findings; a planted defe
 drew inconclusive rows is counted as a lead beside the miss. A false positive on an element the
 key lists as clean is named, so a known trap shows by name.
 
+The motion checks run in one browser (the run's `motionEngine` in run-meta.json, Chromium unless it was not
+asked for), because their result does not depend on the engine. In every other browser they are neither
+expected nor counted, so a Chromium-only run is scored on the same planted defects as before.
+
+A planted lead (`leads` in the key: a check whose answer is a lead for a person, not a failure, such as the
+4.1.3 status-message checks) is found when an inconclusive row has its check, criterion and `match`; an
+inconclusive row of such a check that matches no planted lead is a false positive.
+
 Contrast samples are scored as the checks contrast-text (1.4.3), contrast-control-border and
 contrast-focus-outline (1.4.11).
 """
@@ -54,29 +62,36 @@ def element_of(row):
     return ""
 
 
-def score(answers, checks, contrast):
+MOTION_CHECKS = {"auto-moving-content", "flash-threshold", "self-navigation"}
+
+
+def score(answers, checks, contrast, motion_engine=None):
     rows = checks + contrast_rows(contrast)
+    lead_checks = {i["check"] for p in answers["pages"] for i in p.get("leads", [])}
     pages = {p["path"]: p for p in answers["pages"]}
     browsers = sorted({r["browser"] for r in rows if r.get("page") in pages and r.get("browser")})
     found, missed, false_pos = [], [], {}
     for browser in browsers:
-        mine = [r for r in rows if r.get("browser") == browser and r.get("page") in pages]
+        skip = MOTION_CHECKS if motion_engine and browser != motion_engine else set()
+        mine = [r for r in rows if r.get("browser") == browser and r.get("page") in pages and r.get("check") not in skip]
         for path, page in pages.items():
             here = [r for r in mine if r["page"] == path]
             claimed = set()
-            for item in page.get("failing", []):
+            planted = [(i, "fail") for i in page.get("failing", []) if i["check"] not in skip]
+            planted += [(i, "inconclusive") for i in page.get("leads", [])]
+            for item, wanted in planted:
                 same = [i for i, r in enumerate(here) if r["check"] == item["check"] and r["criterion"] == item["criterion"]
                         and item.get("match", "") in (r.get("evidence") or "")]
-                hits = [i for i in same if here[i]["result"] == "fail"]
+                hits = [i for i in same if here[i]["result"] == wanted]
                 claimed.update(hits)
                 unit = {"browser": browser, "page": path, "check": item["check"], "criterion": item["criterion"],
                         "element": item["element"]}
                 if hits:
                     found.append(unit)
                 else:
-                    missed.append({**unit, "lead": any(here[i]["result"] == "inconclusive" for i in same)})
+                    missed.append({**unit, "lead": wanted == "fail" and any(here[i]["result"] == "inconclusive" for i in same)})
             for i, r in enumerate(here):
-                if r["result"] != "fail" or i in claimed:
+                if i in claimed or r["result"] != ("inconclusive" if r["check"] in lead_checks else "fail"):
                     continue
                 trap = next((c["element"] for c in page.get("clean", [])
                              if c.get("check", r["check"]) == r["check"] and c.get("match", "") in (r.get("evidence") or "")), None)
@@ -148,7 +163,8 @@ def main(argv=None):
     run = Path(a.run)
     if not (run / "checks.json").is_file():
         sys.exit(f"no checks.json in {run}")
-    result = score(load_json(a.answers, None), load_json(run / "checks.json", []), load_json(run / "contrast.json", {}))
+    result = score(load_json(a.answers, None), load_json(run / "checks.json", []), load_json(run / "contrast.json", {}),
+                   load_json(run / "run-meta.json", {}).get("motionEngine"))
     Path(a.out or run / "benchmark.json").write_text(json.dumps(result, indent=1) + "\n")
     print(render(result))
 

@@ -227,7 +227,10 @@ def contrast_severity(ratio):
 
 # Checks whose result is only ever a lead. Missing Space on a control Enter operates satisfies
 # 2.1.1 and is at most a role-expectation note under 4.1.2.
-LEAD_CHECKS = {"keyboard-button-space", "focus-order-visual-jump"}
+# Status-message checks (4.1.3) report what a scripted state's interaction changed: a live-region update
+# is a lead toward a pass, text that appeared with no live region a lead toward a failure.
+STATUS_CHECKS = {"status-message-live", "status-message-silent"}
+LEAD_CHECKS = {"keyboard-button-space", "focus-order-visual-jump"} | STATUS_CHECKS
 
 # axe rules that describe one widget's role structure. On exactly the same pages they are one
 # defect (for example a tab list built from list markup), so they are one root cause.
