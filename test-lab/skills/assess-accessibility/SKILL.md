@@ -59,16 +59,19 @@ The run folder defaults to `<project>/analysis-reports/accessibility-<date-time>
 | `report.pdf` | The same report printed to Letter: tagged, with bookmarks and page numbers. Links to files in the run folder become plain text with a note saying where the evidence is; Jira and WCAG links stay live. `judge.py apply` reprints it |
 | `report.json` | Everything the report says, including `root_causes` and `validation`, for comparison and other tools |
 | `manual-worksheet.md` | Proposed verdicts to confirm and criteria a person must decide, with steps and automated leads |
-| `judgment/` | `<criterion>.md` review packets, `precision-sample.md`, `README.md`; the reviewer adds `proposals.json` and `precision.json` |
-| `assess-args.json` | The reducer's arguments, so `judge.py apply` can re-render the report |
+| `judgment/` | `<criterion>.md` review packets, `precision-sample.md`, `README.md`; the reviewer adds `proposals.json`, `precision.json` and `usage.json` |
+| `run.json` | The reducer's inputs (frog exports, pages, checks, site, baseline, meta, run date, findings, manual, crawl list) and a manifest of what produced the run: the tool's git commit, Screaming Frog, axe rules, Playwright and browser versions, the SHA-256 of the crawl config and crawl list, the DDEV project and the site commit. Paths inside the run folder are relative. `assess.py --run` and `judge.py apply` re-render from it |
+| `assess-args.json` | The same reducer arguments as command-line flags, kept for runs that predate `run.json` |
 | `frog/` | Screaming Frog exports and log; `frog-result.json` holds the wrapper result |
 | `discovery/` | `crawl-list.txt`, `discovery.json` with page sources and exclusions, and `documents.json` with local non-HTML URLs |
 | `pages.json` | Sampled templates and reasons for choosing their representative pages |
 | `inventory.json` | Per-page rendered counts for media, autoplay, motion tags, refresh, search, forms, input types, autocomplete, personal-data inputs, language attributes, access keys, PDF links and navigation landmarks |
 | `issues.json` | Axe violations and incomplete leads grouped separately by rule and normalized target, with raw and distinct counts, criteria, affected pages and templates, and a third-party indicator |
-| `run-meta.json` | Counts of fetched stylesheets and scripts, rendered pages with a fetched stylesheet, axe coverage and inventory coverage |
+| `run-meta.json` | Counts of fetched stylesheets and scripts, rendered pages with a fetched stylesheet, axe coverage and inventory coverage, and `timing`: wall seconds for discovery, crawl, verify, selftest, checks, reduce, pdf and judge_prepare |
 | `checks/`, `checks-selftest/` | Playwright results (`checks.json`), pixel contrast (`contrast.json`), screenshots and crops under `evidence/<template>/<page-state>/<browser>/` with `evidence.json`, and `run-meta.json` with coverage and crashes; the self-test must fail every detector first |
 | `comparison.md` | With `--compare-to`: status changes, pages affected and coverage, before and after |
+
+To re-render a run, never retype its flags: `python3 $scripts/assess.py --run <run folder>` reads `run.json` (or `assess-args.json`), adds `judgment/proposals.json` and `judgment/precision.json` when they exist, keeps the run's own date, and writes into the run folder. A flag you pass still overrides what the run recorded. Without `--run`, the date defaults to today and proposals are dropped unless you pass `--proposals`.
 
 `--crawl-list <file>` bypasses discovery and accepts only URLs on the primary DDEV origin. Use `--search-sample <term>` to override the discovery keyword (`parking` by default), or `--no-drupal-inventory` for sitemap and link discovery alone. `--skip-crawl <frog export folder>` reuses exports that contain the required stylesheet and inventory evidence.
 
@@ -111,9 +114,11 @@ The agent running this skill decides every packet. Where the host allows, use re
   "confirm_steps": ["Hover Our Properties", "Press Escape; the menu stays open"], "severity": "High"}]
 ```
 
-Write counts from the browser checks as tokens, which `judge.py apply` fills from the run's data, so a proposal reused in a later run cannot carry stale numbers: `{{rows:<check>:<result>[:<browser>]}}`, `{{combos:<check>[:<result>]}}` (distinct page-and-state combinations), `{{clean:<check>}}` (combinations where every reading passed, so "every page" claims follow the data), `{{pages:<check>[:<result>]}}` and `{{timeouts}}`. `apply` rejects an unknown or malformed token.
+Write counts from the browser checks as tokens, which `judge.py apply` fills from the run's data, so a proposal reused in a later run cannot carry stale numbers: `{{rows:<check>:<result>[:<browser>]}}`, `{{combos:<check>[:<result>]}}` (distinct page-and-state combinations), `{{clean:<check>}}` (combinations where every reading passed, so "every page" claims follow the data), `{{pages:<check>[:<result>]}}` and `{{timeouts}}`. `apply` rejects an unknown or malformed token. It also rejects a rationale with a bare number of 2 or more that no token supplies, because nothing keeps it current. Criterion numbers (1.4.3), ratios (4.5:1), sizes (320px, 320-pixel, 200%), viewport sizes (390×844), issue keys (MWS-502), years and dates, and quoted text are not counted.
 
 `proposed` is `fail`, `pass`, `not_applicable` or `undecided`; `confidence` is `high`, `medium` or `low`. Rationale is written for a client. Evidence paths are relative to the run folder and must exist. `confirm_steps` is required for any verdict. `judge.py apply` rejects proposals for criteria the evidence already decided.
+
+When the judgment is done, write `judgment/usage.json`: `{"model": "<exact model id>", "effort": "high", "input_tokens": 120000, "output_tokens": 30500, "wall_seconds": 754, "classified_by": "model"}`, from what the host reports. `apply` rejects a malformed file and warns on standard error when it is missing. The report's Method section says "Judgment: <model> (<effort>), N tokens, M minutes", or "Judgment: not recorded".
 
 A proposal becomes the status "proposed", never compliant on its own. An `undecided` proposal leaves the criterion to check by hand, with the reviewer's note as a lead. A proposed fail with high confidence, pages and an element is also listed as a root cause labelled "Found by review, awaiting confirmation".
 

@@ -1,6 +1,10 @@
 """Tests for the Jira converter, browser-check and contrast grouping, proposals, validation and
 the judge.py prepare and apply steps of test-lab:assess-accessibility."""
+import contextlib
+import hashlib
+import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -13,6 +17,7 @@ import assess  # noqa: E402
 import issues  # noqa: E402
 import jira_findings  # noqa: E402
 import judge  # noqa: E402
+import run_assessment  # noqa: E402
 
 
 def check(criterion, check_id, page, browser, evidence, result="fail", template=None, state=None):
@@ -335,7 +340,7 @@ class CouncilFixes(Proposals):
         self.assertEqual(mix, {"axe": 6, "contrast": 1, "browser": 12, "review": 1})
 
 
-class JudgeSteps(T.Base):
+class JudgeFixture(T.Base):
     def setUp(self):
         super().setUp()
         root = Path(T.TMP.name)
@@ -359,6 +364,26 @@ class JudgeSteps(T.Base):
         (self.run_dir / "assess-args.json").write_text(json.dumps(args))
         assess.main(args)
 
+    GOOD = [{"criterion": "2.4.2", "proposed": "pass", "confidence": "high", "rationale": "Titles name pages.",
+             "evidence": ["checks/evidence/front/1-0/chromium/page-1280.png"], "pages": ["/"],
+             "confirm_steps": ["Read each title"]}]
+
+    def apply_good(self, usage=True):
+        judge.prepare(self.run_dir)
+        (self.run_dir / "judgment" / "proposals.json").write_text(json.dumps(self.GOOD))
+        if usage:
+            (self.run_dir / "judgment" / "usage.json").write_text(json.dumps(GOOD_USAGE))
+        judge.apply(self.run_dir)
+
+    def report(self, run=None):
+        return json.loads(((run or self.run_dir) / "report.json").read_text())
+
+
+GOOD_USAGE = {"model": "claude-opus-5-5", "effort": "high", "input_tokens": 120000, "output_tokens": 30500,
+              "wall_seconds": 754, "classified_by": "model"}
+
+
+class JudgeSteps(JudgeFixture):
     def test_automated_proposals_get_no_packet_and_reject_review_proposals(self):
         checks = self.run_dir / "checks" / "checks.json"
         checks.write_text(json.dumps(T.check_rows("1.3.4") + [check("2.4.7", "focus-pixel-difference", "/", "chromium",
@@ -660,3 +685,163 @@ class WidgetExposure(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunState(JudgeFixture):
+    def test_rerender_with_only_run_reproduces_what_apply_wrote(self):
+        self.apply_good()
+        applied = (self.run_dir / "report.json").read_text()
+        self.assertEqual(self.report()["criteria"][[r["id"] for r in self.report()["criteria"]].index("2.4.2")]["status"],
+                         "proposed")
+        assess.main(["--run", str(self.run_dir)])
+        self.assertEqual((self.run_dir / "report.json").read_text(), applied)
+
+    def test_the_flags_alone_drop_the_proposals_and_run_keeps_them(self):
+        self.apply_good()
+        def status():
+            return {r["id"]: r["status"] for r in self.report()["criteria"]}["2.4.2"]
+        assess.main(json.loads((self.run_dir / "assess-args.json").read_text()))
+        self.assertEqual(status(), "needs_manual_check")
+        assess.main(["--run", str(self.run_dir)])
+        self.assertEqual(status(), "proposed")
+        assess.main(["--run", str(self.run_dir), "--proposals", str(self.run_dir / "none.json")])
+        self.assertEqual(status(), "needs_manual_check")
+
+    def test_run_date_is_the_runs_own_and_flags_override(self):
+        self.apply_good()
+        self.assertEqual(self.report()["run_date"], "2026-12-04")
+        assess.main(["--run", str(self.run_dir)])
+        self.assertEqual(self.report()["run_date"], "2026-12-04")
+        doc = {"frog": str(Path(T.TMP.name)), "pages": "../pages.json", "checks": "checks", "site": "demo",
+               "baseline": "", "meta": None, "run_date": "2025-01-02", "pdf": False,
+               "findings": None, "manual": None, "crawl_list": None}
+        (self.run_dir / "assess-args.json").unlink()
+        (self.run_dir / "run.json").write_text(json.dumps(doc))
+        assess.main(["--run", str(self.run_dir)])
+        self.assertEqual(self.report()["run_date"], "2025-01-02")
+        assess.main(["--run", str(self.run_dir), "--run-date", "2026-01-01"])
+        self.assertEqual(self.report()["run_date"], "2026-01-01")
+
+    def test_a_copy_of_a_run_renders_from_itself(self):
+        self.apply_good()
+        before = (self.run_dir / "report.json").read_text()
+        copy = Path(T.TMP.name) / "copy"
+        shutil.copytree(self.run_dir, copy)
+        (copy / "report.json").unlink()
+        assess.main(["--run", str(copy)])
+        self.assertEqual((self.run_dir / "report.json").read_text(), before)
+        again = json.loads((copy / "report.json").read_text())
+        original = json.loads(before)
+        self.assertEqual([(r["id"], r["status"]) for r in again["criteria"]],
+                         [(r["id"], r["status"]) for r in original["criteria"]])
+        self.assertEqual([c["id"] for c in again["root_causes"]], [c["id"] for c in original["root_causes"]])
+
+    def test_run_needs_a_recorded_run(self):
+        empty = Path(T.TMP.name) / "empty"
+        empty.mkdir()
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            assess.main(["--run", str(empty)])
+
+
+class Manifest(T.Base):
+    def test_manifest_pins_the_tool_dependencies_and_inputs(self):
+        crawl_list = Path(T.TMP.name) / "crawl-list.txt"
+        crawl_list.write_text("https://demo.ddev.site/\n")
+        data = {"violations": [{"help_url": "https://dequeuniversity.com/rules/axe/4.10/label?application=SF"}],
+                "incomplete": []}
+        m = run_assessment.manifest({"sf_version": "25.1", "ddev_project": "demo", "commit": "abc1234"},
+                                    {"playwright": "1.65.1", "browsers": {"chromium": "159.0"}}, data, crawl_list)
+        self.assertEqual({k: m[k] for k in ("screaming_frog", "axe_rules", "playwright", "browsers", "ddev_project",
+                                            "site_commit")},
+                         {"screaming_frog": "25.1", "axe_rules": "4.10", "playwright": "1.65.1",
+                          "browsers": {"chromium": "159.0"}, "ddev_project": "demo", "site_commit": "abc1234"})
+        self.assertEqual(m["config_sha256"], hashlib.sha256(run_assessment.CONFIG.read_bytes()).hexdigest())
+        self.assertEqual(m["crawl_list_sha256"], hashlib.sha256(crawl_list.read_bytes()).hexdigest())
+        self.assertIn("tool_commit", m)
+        none = run_assessment.manifest({}, {}, {"violations": [], "incomplete": []}, None)
+        self.assertIsNone(none["axe_rules"])
+        self.assertIsNone(none["crawl_list_sha256"])
+
+    def test_run_json_paths_inside_the_run_are_relative(self):
+        out = Path(T.TMP.name).resolve() / "run"
+        self.assertEqual(run_assessment.inside(out / "frog" / "2026", out), "frog/2026")
+        self.assertEqual(run_assessment.inside("/elsewhere/manual.json", out), str(Path("/elsewhere/manual.json").resolve()))
+
+
+class Timing(T.Base):
+    def test_stages_accumulate_and_land_in_run_meta(self):
+        out = Path(T.TMP.name)
+        (out / "run-meta.json").write_text(json.dumps({"commit": "abc"}))
+        timing = {}
+        with run_assessment.timed(timing, "crawl"):
+            pass
+        with run_assessment.timed(timing, "crawl"):
+            pass
+        timing.update(checks=12.5, pdf=1.5)
+        with self.assertRaises(ValueError), run_assessment.timed(timing, "reduce"):
+            raise ValueError("a failed stage still records its time")
+        run_assessment.record_timing(out, timing)
+        meta = json.loads((out / "run-meta.json").read_text())
+        self.assertEqual(meta["commit"], "abc")
+        self.assertEqual(set(meta["timing"]), {"crawl", "checks", "pdf", "reduce", "total"})
+        self.assertAlmostEqual(meta["timing"]["total"], 14.0, delta=0.5)
+
+
+class Usage(JudgeFixture):
+    def method(self):
+        return (self.run_dir / "report.html").read_text()
+
+    def test_shape_is_validated(self):
+        self.assertEqual(assess.valid_usage(GOOD_USAGE), [])
+        for bad in ({**GOOD_USAGE, "model": ""}, {**GOOD_USAGE, "input_tokens": "9"}, {**GOOD_USAGE, "output_tokens": True},
+                    {**GOOD_USAGE, "wall_seconds": -1}, {k: v for k, v in GOOD_USAGE.items() if k != "effort"}, []):
+            self.assertTrue(assess.valid_usage(bad), bad)
+
+    def test_report_states_the_judgment_cost_or_that_it_is_not_recorded(self):
+        self.apply_good(usage=True)
+        self.assertIn("Judgment: claude-opus-5-5 (high), 150,500 tokens, 12.6 minutes.", self.method())
+        self.assertEqual(self.report()["judgment_usage"], GOOD_USAGE)
+        (self.run_dir / "judgment" / "usage.json").unlink()
+        assess.main(["--run", str(self.run_dir)])
+        self.assertIn("Judgment: not recorded.", self.method())
+        self.assertIsNone(self.report()["judgment_usage"])
+
+    def test_apply_warns_when_usage_is_missing_and_rejects_a_bad_shape(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.apply_good(usage=False)
+        self.assertIn("usage.json is missing", err.getvalue())
+        self.assertIn("Judgment: not recorded.", self.method())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.apply_good(usage=True)
+        self.assertNotIn("usage.json", err.getvalue())
+        (self.run_dir / "judgment" / "usage.json").write_text(json.dumps({**GOOD_USAGE, "output_tokens": "many"}))
+        with self.assertRaisesRegex(SystemExit, "usage.json rejected"):
+            judge.apply(self.run_dir)
+
+    def test_prepare_readme_asks_for_usage(self):
+        judge.prepare(self.run_dir)
+        readme = (self.run_dir / "judgment" / "README.md").read_text()
+        for part in ("judgment/usage.json", '"input_tokens"', '"wall_seconds"', '"classified_by"'):
+            self.assertIn(part, readme)
+
+
+class BareNumbers(T.Base):
+    def proposal(self, text):
+        return [{"criterion": "1.3.4", "proposed": "pass", "confidence": "high", "rationale": text,
+                 "confirm_steps": ["x"]}]
+
+    def test_a_count_typed_into_prose_is_rejected(self):
+        self.assertEqual(judge.bare_numbers("Found on 12 pages and 3 templates, 1,204 rows; 1 page."), ["12", "3", "1,204"])
+        problems = judge.check_proposals(self.proposal("The check passed on 12 pages."), Path(T.TMP.name), None)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("bare number 12", problems[0])
+
+    def test_tokens_criteria_ratios_sizes_dates_keys_and_quotes_are_not_counts(self):
+        text = ("{{rows:phone-orientation:pass}} passes on {{pages:phone-orientation}} pages under 1.4.3 and 2.4.11; "
+                "contrast is 4.5:1 and 3:1; at 320px, a 320-pixel or 320 CSS pixels viewport (390×844) and 200% zoom; "
+                "reviewed 2026-12-04 in 2026; ticket MWS-502; the tag \"24-Hour\" and \u201c12 stops\u201d; "
+                "one page, 0 errors, 1 trap.")
+        self.assertEqual(judge.bare_numbers(text), [])
+        self.assertEqual(judge.check_proposals(self.proposal(text), Path(T.TMP.name), None), [])

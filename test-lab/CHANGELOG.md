@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `assess-accessibility`: a run records its own state. `run_assessment.py` writes `run.json` with the reducer's inputs and a manifest of the tool commit, Screaming Frog, axe, Playwright and browser versions, config and crawl-list hashes, DDEV project and site commit. `assess.py --run <folder>` re-renders from it with the proposals, precision file and run date the run already has, so a re-render no longer drops proposals or resets the date to today. `judge.py apply` uses it.
+- `assess-accessibility`: `run-meta.json` records wall time per stage. The judging agent writes `judgment/usage.json` (model, effort, tokens, wall time); `apply` warns when it is missing and the report's Method section shows the cost or "not recorded".
+- `assess-accessibility`: `judge.py apply` rejects a proposal rationale that types a count (a bare number of 2 or more) instead of using a run-data token.
+
 ## 0.8.0 — 2026-11-24
 
 - New `assess-accessibility` skill: a WCAG 2.1 Level AA assessment of a local DDEV site.

@@ -18,13 +18,20 @@ Steps, each output kept in the run folder:
                 run judge.py apply <run> to merge the proposals into the report.
   7. comparison.md when --compare-to names an earlier run.
 
+run.json holds the reducer's inputs and a manifest of what produced the run, so `assess.py --run <folder>`
+re-renders it without the original flags. run-meta.json `timing` holds wall seconds per stage.
+
 The target always comes from DDEV; there is no URL argument.
 """
 import argparse
+import contextlib
 import datetime as dt
+import hashlib
 import json
+import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -56,24 +63,78 @@ def git_commit(root):
     return p.stdout.strip() if p.returncode == 0 else None
 
 
-def crawl(args, out):
+def git_dirty(root):
+    p = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--", str(root)], capture_output=True, text=True)
+    return bool(p.stdout.strip()) if p.returncode == 0 else None
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest() if path and Path(path).is_file() else None
+
+
+def axe_version(data):
+    """axe-core's rules version (major.minor) from the Deque help URLs in the exports; None when absent."""
+    for row in (data.get("violations") or []) + (data.get("incomplete") or []):
+        if m := re.search(r"/rules/axe/(\d+(?:\.\d+)*)/", row.get("help_url") or ""):
+            return m[1]
+    return None
+
+
+def manifest(meta, checks_meta, data, url_list):
+    """What produced this run: the tool, its dependencies' versions and the inputs' hashes."""
+    return {"tool_commit": git_commit(SKILL), "tool_dirty": git_dirty(SKILL),
+            "screaming_frog": meta.get("sf_version"), "axe_rules": axe_version(data),
+            "playwright": checks_meta.get("playwright"), "browsers": checks_meta.get("browsers"),
+            "config_sha256": sha256(CONFIG), "crawl_list_sha256": sha256(url_list),
+            "ddev_project": meta.get("ddev_project"), "site_commit": meta.get("commit")}
+
+
+def inside(path, out):
+    """A path as run.json records it: relative to the run folder when it lives there."""
+    path = Path(path).expanduser().resolve()
+    try:
+        return str(path.relative_to(out))
+    except ValueError:
+        return str(path)
+
+
+@contextlib.contextmanager
+def timed(timing, stage):
+    started = time.monotonic()
+    try:
+        yield
+    finally:
+        timing[stage] = round(timing.get(stage, 0) + time.monotonic() - started, 1)
+
+
+def record_timing(out, timing):
+    """Wall seconds per stage, in run-meta.json under `timing`."""
+    path = Path(out) / "run-meta.json"
+    meta = json.loads(path.read_text()) if path.is_file() else {}
+    meta["timing"] = {**timing, "total": round(sum(timing.values()), 1)}
+    path.write_text(json.dumps(meta, indent=1))
+
+
+def crawl(args, out, timing):
     import frog_crawl  # the shared wrapper: test-lab/scripts/frog/frog_crawl.py
     try:
         target = frog_crawl.ddev_guard.resolve(args.project, start=False)
         url_list = args.crawl_list
         if not url_list:
             step("discovering local HTML pages and documents")
-            url_list, count, warnings = discover.discover(
-                target, out / "discovery", sample=args.search_sample,
-                use_drupal=not args.no_drupal_inventory,
-            )
+            with timed(timing, "discovery"):
+                url_list, count, warnings = discover.discover(
+                    target, out / "discovery", sample=args.search_sample,
+                    use_drupal=not args.no_drupal_inventory,
+                )
             for warning in warnings:
                 step(warning)
             step(f"discovered {count} HTML pages")
         step("crawling with Screaming Frog")
-        res = frog_crawl.crawl(args.project, out / "frog", str(CONFIG), url_list=url_list,
-                               tabs=TABS, bulk=BULK, required=REQUIRED, start=False, strict_origin=True,
-                               verify_after_retry=True)
+        with timed(timing, "crawl"):
+            res = frog_crawl.crawl(args.project, out / "frog", str(CONFIG), url_list=url_list,
+                                   tabs=TABS, bulk=BULK, required=REQUIRED, start=False, strict_origin=True,
+                                   verify_after_retry=True)
     except (frog_crawl.FrogError, frog_crawl.ddev_guard.GuardError, ValueError, OSError) as e:
         sys.exit(f"crawl refused or failed: {e}")
     (out / "frog-result.json").write_text(json.dumps(res, indent=1))
@@ -106,6 +167,7 @@ def main(argv=None):
     stamp = dt.datetime.now().strftime("%Y-%m-%d-%H%M")
     out = Path(a.out).expanduser().resolve() if a.out else project / "analysis-reports" / f"accessibility-{stamp}"
     out.mkdir(parents=True, exist_ok=True)
+    timing = {}
 
     if a.skip_crawl:
         frog_dir = Path(a.skip_crawl).expanduser().resolve()
@@ -118,7 +180,7 @@ def main(argv=None):
         discovery_dir = earlier / "discovery"
         step(f"reusing crawl exports in {frog_dir}")
     else:
-        res, url_list = crawl(a, out)
+        res, url_list = crawl(a, out, timing)
         frog_dir = Path(res["output_dir"])
         discovery_dir = out / "discovery"
         meta = {k: res.get(k) for k in ("sf_version", "crawl_db_id", "crawl_urls", "ddev_project", "target_url",
@@ -130,6 +192,7 @@ def main(argv=None):
             doc = json.loads((discovery_dir / name).read_text())
             meta[key] = len(doc["pages"]) if key == "discovered_pages" else len(doc)
 
+    verifying = time.monotonic()
     try:
         listed = [url.strip() for url in Path(url_list).read_text().splitlines() if url.strip()] if url_list else None
         data = frog_inputs.load(frog_dir, page_urls=listed)
@@ -162,6 +225,7 @@ def main(argv=None):
     except frog_inputs.ExportError as e:
         sys.exit(f"exports unusable: {e}")
     (out / "pages.json").write_text(json.dumps(pages_doc, indent=1))
+    timing["verify"] = round(time.monotonic() - verifying, 1)
     step(f"{len(data['pages'])} HTML pages crawled; axe ran on {len(data['axe_ran'])}; "
          f"{rendered['css_fetches']} CSS and {rendered['js_fetches']} JS resources fetched; "
          f"{pages_doc['templates_sampled']} templates sampled using {len(pages_doc['pages'])} pages")
@@ -173,23 +237,36 @@ def main(argv=None):
         step(f"running {label}")
         target = out / ("checks-selftest" if extra else "checks")
         states = ["--states", str(Path(a.states).expanduser().resolve())] if a.states and not extra else []
-        p = subprocess.run(["node", "run.mjs", "--pages", str(out / "pages.json"), "--out", str(target),
-                            "--browsers", a.browsers, "--jobs-per-browser", a.jobs_per_browser, *states, *extra],
-                           cwd=checks)
+        with timed(timing, "selftest" if extra else "checks"):
+            p = subprocess.run(["node", "run.mjs", "--pages", str(out / "pages.json"), "--out", str(target),
+                                "--browsers", a.browsers, "--jobs-per-browser", a.jobs_per_browser, *states, *extra],
+                               cwd=checks)
         if p.returncode != 0:
             sys.exit(f"{label} failed (exit {p.returncode}); see {target}")
 
     site = a.site or meta.get("ddev_project") or project.name
     baseline = f"local DDEV {meta.get('ddev_project') or project.name}" + (f", commit {meta['commit']}" if meta.get("commit") else "")
+    run_date = dt.date.today().isoformat()
     cli = ["--frog", str(frog_dir), "--pages", str(out / "pages.json"), "--checks", str(out / "checks"),
            "--out", str(out), "--site", site, "--baseline", baseline, "--meta", str(out / "run-meta.json"), "--pdf",
-           "--run-date", dt.date.today().isoformat()]
-    for flag, val in (("--findings", a.findings), ("--manual", a.manual), ("--crawl-list", url_list)):
+           "--run-date", run_date]
+    run = {"frog": inside(frog_dir, out), "pages": "pages.json", "checks": "checks", "site": site,
+           "baseline": baseline, "meta": "run-meta.json", "run_date": run_date, "pdf": True,
+           "findings": None, "manual": None, "crawl_list": None}
+    for flag, key, val in (("--findings", "findings", a.findings), ("--manual", "manual", a.manual),
+                           ("--crawl-list", "crawl_list", url_list)):
         if val:
             cli += [flag, str(Path(val).expanduser().resolve())]
+            run[key] = inside(val, out)
+    run["manifest"] = manifest(meta, assess.load_json(out / "checks" / "run-meta.json", {}), data, url_list)
     (out / "assess-args.json").write_text(json.dumps(cli, indent=1))
-    assess.main(cli, frog=data)
-    judge.prepare(out)
+    (out / "run.json").write_text(json.dumps(run, indent=1))
+    reducing = time.monotonic()
+    assess.main(cli, frog=data, timing=timing)
+    timing["reduce"] = round(time.monotonic() - reducing - timing.get("pdf", 0), 1)
+    with timed(timing, "judge_prepare"):
+        judge.prepare(out)
+    record_timing(out, timing)
 
     if a.compare_to:
         before = Path(a.compare_to).expanduser() / "report.json"

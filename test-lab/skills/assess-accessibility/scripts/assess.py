@@ -8,6 +8,9 @@ Usage:
             --site <name> [--findings findings.json] [--manual manual.json]
             [--proposals judgment/proposals.json] [--precision judgment/precision.json]
             [--crawl-list urls.txt] [--baseline "<what was tested>"] [--meta run-meta.json]
+  assess.py --run <run folder>    re-render a run from its run.json (or assess-args.json), with
+                                  judgment/proposals.json and precision.json when present and the
+                                  run's own date; any flag above overrides
 
 Statuses:
   not_compliant       a confirmed failure: an axe violation of a WCAG-tagged rule, a Playwright
@@ -28,6 +31,7 @@ import math
 import re
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
@@ -1311,6 +1315,7 @@ def render(report, template):
         <div><dt>Browser checks</dt><dd>Playwright keyboard, focus, zoom, reflow, text-spacing, hover, orientation, shortcut and pixel-contrast checks, with screenshots and crops, in {E(_browsers(cov["browsers"]) or "no browser")}. They ran on {n(len(reps), "page")} from {n(cov["templates_sampled"], "template")}: one typical page per template, and for templates of more than 50 pages also the page with the most words{states}.{skipped} {n(crashes or 0, "browser crash")} recorded. No screen reader was run; Playwright's ARIA snapshot, computed from the page's markup, stands in for one.</dd></div>
         <div><dt>Confirmed and proposed</dt><dd>Confirmed evidence fails a criterion: an axe violation not set aside as a false positive, text below the contrast threshold in the rendered pixels, an open recorded finding, or a person's review. A browser-check failure on its own proposes a fail that a person confirms or overrides in manual.json. Missing Space on a control that Enter operates is a note, not a keyboard failure.</dd></div>
         <div><dt>Review step</dt><dd>Each criterion the evidence could not decide went to a review packet: the criterion's intent, a decision rule, the screenshots and crops, the leads and the known Jira issues. The reviewer proposed a verdict, a confidence and the steps to confirm it. A proposal never makes a criterion compliant; a person confirms or overrides it.</dd></div>
+        <div><dt>Judgment cost</dt><dd>{E(usage_line(report.get("judgment_usage")))}</dd></div>
         <div><dt>Not applicable</dt><dd>{"Decided from a full-crawl inventory of media, forms and inputs, or by a recorded review." if cov["inventory_available"] else "No inventory columns in the crawl, so nothing was marked not applicable automatically."}</dd></div>
         <div><dt>Severity</dt><dd>Velir scale from axe-core impact: critical is Critical, serious is High, moderate and minor are Medium, best practice is Low. Pixel-contrast text below 3:1 is High; from 3:1 up to the 4.5:1 (or large-text 3:1) threshold it is Medium. Browser-check and review findings are unrated until a person confirms them.</dd></div>
         <div><dt>Out of scope</dt><dd>WCAG 2.2 and AAA results{f" ({n(cov['out_of_scope_rules'], 'axe rule')})" if cov.get("out_of_scope_rules") else ""}, and the documents in the coverage line.</dd></div>
@@ -1397,24 +1402,105 @@ def coverage_extras(frog, meta, checks_meta):
             "out_of_scope_rules": len(out_of_scope)}
 
 
-def main(argv=None, *, frog=None):
+# Flag name, argparse destination, for the reducer inputs a run records in run.json.
+RUN_PATHS = ("frog", "pages", "checks", "meta", "findings", "manual", "crawl_list")
+RUN_VALUES = RUN_PATHS + ("site", "baseline", "run_date", "pdf")
+
+
+def parser():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--frog", required=True)
-    ap.add_argument("--pages", required=True)
-    ap.add_argument("--checks", required=True, help="folder holding checks.json, contrast.json and run-meta.json")
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--site", required=True)
+    ap.add_argument("--run", help="a run folder: read its run.json (or assess-args.json), add judgment/proposals.json "
+                    "and precision.json when present, and keep the recorded run date; other flags override")
+    ap.add_argument("--frog")
+    ap.add_argument("--pages")
+    ap.add_argument("--checks", help="folder holding checks.json, contrast.json and run-meta.json")
+    ap.add_argument("--out")
+    ap.add_argument("--site")
     ap.add_argument("--findings")
     ap.add_argument("--manual")
     ap.add_argument("--proposals", help="judgment/proposals.json written by the review step")
     ap.add_argument("--precision", help="judgment/precision.json: sampled root causes classified by a reviewer")
     ap.add_argument("--crawl-list", help="limit the crawl exports to these URLs, as the runner did")
-    ap.add_argument("--baseline", default="")
+    ap.add_argument("--baseline")
     ap.add_argument("--meta", help="JSON with sf_version, crawl_db_id, commit, ...")
-    ap.add_argument("--run-date", default=date.today().isoformat())
-    ap.add_argument("--pdf", action="store_true", help="also print report.pdf (needs the browser checks' node_modules)")
+    ap.add_argument("--run-date", help="default today, except with --run, which keeps the run's own date")
+    ap.add_argument("--pdf", action="store_true", default=None,
+                    help="also print report.pdf (needs the browser checks' node_modules)")
     ap.add_argument("--template", default=str(Path(__file__).resolve().parent.parent / "template" / "accessibility-report.html"))
+    return ap
+
+
+def run_inputs(run):
+    """The reducer inputs a run recorded: run.json, or assess-args.json for runs made before it existed.
+    Paths inside the run's recorded folder follow the run folder, so a copy re-renders from itself."""
+    run = Path(run).resolve()
+    doc = load_json(run / "run.json", None)
+    if doc is not None:
+        vals = {k: doc.get(k) for k in RUN_VALUES}
+        old = run
+    else:
+        args = load_json(run / "assess-args.json", None)
+        if args is None:
+            sys.exit(f"assess: {run} has no run.json or assess-args.json; run run_assessment.py first")
+        ns = parser().parse_args(args)
+        vals = {k: getattr(ns, k) for k in RUN_VALUES}
+        old = Path(ns.out).resolve() if ns.out else run
+    for k in RUN_PATHS:
+        if vals[k]:
+            p = Path(vals[k])
+            if not p.is_absolute():
+                p = run / p
+            else:
+                try:
+                    p = run / p.relative_to(old)
+                except ValueError:
+                    pass
+            vals[k] = str(p)
+    if not vals["run_date"]:
+        vals["run_date"] = (load_json(run / "report.json", {}) or {}).get("run_date")
+    return vals
+
+
+def valid_usage(u):
+    """Problems with judgment/usage.json: the model's id and effort, tokens, wall seconds and who classified."""
+    if not isinstance(u, dict):
+        return ["usage.json must be an object"]
+    bad = [f"{k} must be a non-empty string" for k in ("model", "effort", "classified_by")
+           if not isinstance(u.get(k), str) or not u[k].strip()]
+    bad += [f"{k} must be a number of 0 or more" for k, kind in
+            (("input_tokens", int), ("output_tokens", int), ("wall_seconds", (int, float)))
+            if isinstance(u.get(k), bool) or not isinstance(u.get(k), kind) or u[k] < 0]
+    return bad
+
+
+def usage_line(u):
+    """'Judgment: <model> (<effort>), N tokens, M minutes.' or 'Judgment: not recorded.'"""
+    if not u or valid_usage(u):
+        return "Judgment: not recorded."
+    minutes = f"{u['wall_seconds'] / 60:.1f}".removesuffix(".0")
+    return (f"Judgment: {u['model']} ({u['effort']}), {u['input_tokens'] + u['output_tokens']:,} tokens, "
+            f"{minutes} {'minute' if minutes == '1' else 'minutes'}.")
+
+
+def main(argv=None, *, frog=None, timing=None):
+    ap = parser()
     a = ap.parse_args(argv)
+    if a.run:
+        run = Path(a.run).expanduser().resolve()
+        for k, v in run_inputs(run).items():
+            if getattr(a, k) is None:
+                setattr(a, k, v)
+        a.out = a.out or str(run)
+        for k, name in (("proposals", "proposals.json"), ("precision", "precision.json")):
+            if getattr(a, k) is None and (run / "judgment" / name).is_file():
+                setattr(a, k, str(run / "judgment" / name))
+        if not a.run_date:
+            sys.exit(f"assess: {run} records no run date; pass --run-date")
+    a.run_date = a.run_date or date.today().isoformat()
+    for k in ("frog", "pages", "checks", "out", "site"):
+        if not getattr(a, k):
+            ap.error(f"--{k} is required (or --run with a recorded {k})")
+    a.baseline = a.baseline or ""
 
     if frog is None:
         try:
@@ -1444,13 +1530,18 @@ def main(argv=None, *, frog=None):
                     load_json(a.findings, []), load_json(a.manual, {}), contrast=contrast,
                     proposals=proposals, folders=folders, precision=load_json(a.precision, []))
     report["coverage"].update(extras)
-    report.update(site=a.site, run_date=a.run_date, baseline=a.baseline, meta={**meta, "checks": {
-        k: checks_meta.get(k) for k in ("playwright", "browsers", "startedAt", "endedAt", "crashes")}})
+    usage = load_json(out / "judgment" / "usage.json", None)
+    report.update(site=a.site, run_date=a.run_date, baseline=a.baseline,
+                  judgment_usage=None if valid_usage(usage) else usage, meta={**meta, "checks": {
+                      k: checks_meta.get(k) for k in ("playwright", "browsers", "startedAt", "endedAt", "crashes")}})
     (out / "report.json").write_text(json.dumps(report, indent=1))
     (out / "report.html").write_text(render(report, Path(a.template).read_text()))
     (out / "manual-worksheet.md").write_text(worksheet(report))
     if a.pdf:
+        started = time.monotonic()
         pdf_report(out)
+        if timing is not None:
+            timing["pdf"] = round(time.monotonic() - started, 1)
     s, c = report["score"], report["summary"]
     rc = [x for x in report["root_causes"] if not x.get("third_party")]
     advice = sum(bool(x.get("best_practice")) for x in rc)

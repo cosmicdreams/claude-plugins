@@ -14,6 +14,7 @@ or records their own verdict.
 import argparse
 import hashlib
 import json
+import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -85,6 +86,11 @@ SCHEMA = {"criterion": "1.4.13", "proposed": "fail | pass | not_applicable | und
           "evidence": ["checks/evidence/<template>/<n-s>/<browser>/<file>.png"], "pages": ["/path"],
           "element": "the element at fault, for a fail", "jira": ["MWS-000"],
           "confirm_steps": ["what a person does to confirm it"], "severity": "Critical | High | Medium | Low (fails only)"}
+
+
+USAGE = {"model": "exact model id, e.g. claude-opus-5-5", "effort": "low | medium | high | ...",
+         "input_tokens": 0, "output_tokens": 0, "wall_seconds": 0,
+         "classified_by": "model | <person who classified the precision sample>"}
 
 
 def _load(run):
@@ -289,11 +295,37 @@ def prepare(run):
                "where every reading passed), `{{pages:<check>[:<result>]}}`",
                "and `{{timeouts}}`. Example: \"{{rows:phone-orientation:pass}} orientation checks passed across",
                "{{combos:phone-orientation}} page and state combinations; {{timeouts}}.\"", "",
+               "Write a count in a rationale only as a token; `apply` rejects a bare number of 2 or more outside a",
+               "token. WCAG numbers (1.4.3), ratios (4.5:1), sizes (320px, 200%), years and quoted text are fine.", "",
+               "When you finish, record what the judgment cost in judgment/usage.json, so the report's Method",
+               "section can say it: the exact model id, the effort, the tokens the host reported, and the wall time.", "",
+               "```json", json.dumps(USAGE, indent=2), "```", "",
                "Then run `judge.py apply <run>`. A proposed fail with high confidence, pages and an element is",
                "listed as a defect labelled 'found by review, awaiting confirmation'.", ""]
     (out / "README.md").write_text("\n".join(readme))
     print(f"{len(todo)} packets and a {len(sample)}-item precision sample -> {out}")
     return todo
+
+
+# A count in a rationale comes from a token. What is left after tokens, quoted text and the exemptions
+# below is a bare number that nothing keeps current.
+QUOTED = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d')
+EXEMPT = re.compile(r"""
+    \b\d+(?:\.\d+)+\b                                              # WCAG criterion numbers and versions: 1.4.3, 2.1
+  | \b\d+(?:\.\d+)?:\d+\b                                          # contrast ratios: 4.5:1
+  | \b\d+(?:\.\d+)?[-\s]?(?:px|pixels?|CSS\s+pixels?|percent)(?!\w)  # sizes: 320px, 320-pixel, 320 CSS pixels
+  | \b\d+(?:\.\d+)?%                                              # 200%
+  | \b\d+\s?[\u00d7x]\s?\d+\b                                        # viewport sizes: 390x844
+  | \b[A-Z][A-Z0-9]+-\d+\b                                          # issue keys: MWS-502
+  | \b(?:19|20)\d\d\b(?:-\d\d(?:-\d\d)?)?                           # years and ISO dates
+""", re.X)
+BARE = re.compile(r"(?<![\w.])\d+(?:,\d{3})*(?![\w])")
+
+
+def bare_numbers(text):
+    """Integers of 2 or more in prose that no run-data token supplies and no exemption covers."""
+    text = EXEMPT.sub(" ", QUOTED.sub(" ", assess.TOKEN.sub(" ", text or "")))
+    return [m[0] for m in BARE.finditer(text) if int(m[0].replace(",", "") or 0) >= 2]
 
 
 def check_proposals(proposals, run, todo_ids):
@@ -316,28 +348,29 @@ def check_proposals(proposals, run, todo_ids):
             problems.append(f"{where}: confirm_steps are required")
         if bad := assess.token_problems(p["rationale"]):
             problems.append(f"{where}: unknown or malformed run-data token {', '.join(bad)}")
+        if bare := bare_numbers(p["rationale"]):
+            problems.append(f"{where}: bare number {', '.join(bare)} in the rationale; take a count from a token "
+                            "({{rows:...}}, {{combos:...}}, {{clean:...}}, {{pages:...}}, {{timeouts}})")
     return problems
 
 
 def apply(run):
     report, args = _load(run)
-    if not args:
-        sys.exit(f"judge: {run / 'assess-args.json'} is missing; run run_assessment.py first")
+    if not args and not (run / "run.json").is_file():
+        sys.exit(f"judge: {run / 'run.json'} is missing; run run_assessment.py first")
     proposals = assess.load_json(run / "judgment" / "proposals.json", None)
     if proposals is None:
         sys.exit(f"judge: no {run / 'judgment' / 'proposals.json'}")
     todo = {r["id"] for r in awaiting_review(report)}
     if problems := check_proposals(proposals, run, todo):
         sys.exit("judge: proposals rejected:\n  " + "\n  ".join(problems))
-    cli = [a for a in args]
-    for flag in ("--proposals", "--precision"):
-        if flag in cli:
-            i = cli.index(flag)
-            del cli[i:i + 2]
-    cli += ["--proposals", str(run / "judgment" / "proposals.json")]
-    if (run / "judgment" / "precision.json").is_file():
-        cli += ["--precision", str(run / "judgment" / "precision.json")]
-    assess.main(cli)
+    usage = assess.load_json(run / "judgment" / "usage.json", None)
+    if usage is None:
+        print(f"judge: {run / 'judgment' / 'usage.json'} is missing; the report will say the judgment cost was "
+              "not recorded", file=sys.stderr)
+    elif problems := assess.valid_usage(usage):
+        sys.exit("judge: usage.json rejected:\n  " + "\n  ".join(problems))
+    assess.main(["--run", str(run)])
 
 
 def main(argv=None):
