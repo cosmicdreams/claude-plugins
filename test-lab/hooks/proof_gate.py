@@ -1,0 +1,138 @@
+"""Opt-in PreToolUse check. Never runs a profile command or a publishing tool."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+
+POLICY = Path.home() / ".config/test-lab/projects.json"
+RUNNER = Path(__file__).resolve().parents[1] / "scripts/verify_change.py"
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def git(tree, *args):
+    return subprocess.check_output(["git", "-C", tree, *args], text=True,
+                                   stderr=subprocess.DEVNULL, timeout=3).strip()
+
+
+def shell_request(command):
+    # Accept one literal command. Values such as a title cannot supply flags.
+    words = shlex.split(command)
+    require(len(words) >= 3 and Path(words[0]).name == "gh" and words[1:3] == ["pr", "create"]
+            and not any(c in command for c in "\n`$;&|<>"),
+            "run gh pr create directly in the verified checkout, with a body file")
+    options = {}
+    args = iter(words[3:])
+    for word in args:
+        if word in ("--draft", "--fill"):
+            continue
+        key, sep, value = word.partition("=")
+        key = {"-R": "--repo", "-B": "--base", "-H": "--head", "-t": "--title",
+               "-F": "--body-file", "-b": "--body"}.get(key, key)
+        require(key in ("--repo", "--base", "--head", "--title", "--body-file", "--body")
+                and key not in options, "unsupported or repeated gh option")
+        if not sep:
+            value = next(args, "")
+        require(value and not value.startswith("-"), "missing gh option value")
+        options[key] = value
+    return {k[2:]: v for k, v in options.items()}
+
+
+def explicit_repositories(command):
+    """Recognize repository selectors before rejecting out-of-workspace creation."""
+    words = shlex.split(command)
+    for i, word in enumerate(words):
+        if word in ("-R", "--repo"):
+            value = words[i+1] if i+1 < len(words) else ""
+        elif word.startswith("--repo="):
+            value = word[7:]
+        elif word.startswith("-R"):
+            value = word[2:].removeprefix("=")
+        else:
+            continue
+        yield value.casefold().removeprefix("github.com/")
+
+
+def check(event, policy):
+    tool = event["tool_name"]
+    shell = tool == "Bash"
+    data = event["tool_input"]
+    if shell:
+        cmd = data["command"].replace("\\\n", "")
+        if not re.search(r"\bgh\b.*?\bpr\s+create\b", cmd, re.S):
+            return
+    elif tool != "pull_request_create" and not tool.endswith("__pull_request_create"):
+        return
+    cwd = Path(event["cwd"]).resolve(strict=True)
+    projects = json.loads(policy.read_text())
+    require(isinstance(projects, dict), "expected a workspace map")
+    matches = [Path(path) for path in projects if cwd.is_relative_to(Path(path))]
+    if not matches:
+        if shell:
+            enrolled = {entry["repo"].casefold() for entry in projects.values()}
+            require(enrolled.isdisjoint(explicit_repositories(cmd)),
+                    "run gh pr create from the enrolled repository's verified checkout")
+        return
+    workspace = max(matches, key=lambda p: len(p.parts))
+    project = projects[str(workspace)]
+    request = shell_request(cmd) if shell else data
+    head, base = request.get("head"), request.get("base")
+    require(head and base and head != base, "supply explicit, distinct head and base branches")
+    entry = project["branches"].get(head)
+    require(entry and entry["base"] == base, "no reviewed profile for this branch and target")
+    tree = Path(entry["tree"]).resolve(strict=True)
+    require(tree.is_relative_to(workspace) and tree != workspace and
+            Path(git(tree, "rev-parse", "--show-toplevel")).resolve() == tree,
+            "unexpected candidate checkout")
+    require(cwd.is_relative_to(tree) or (not shell and cwd == workspace),
+            "run in the verified checkout")
+    repo = project["repo"]
+    require(re.fullmatch(r"[\w.-]+/[\w.-]+", repo), "invalid project repository")
+    origin = git(tree, "remote", "get-url", "origin").removesuffix(".git")
+    require(origin in ("https://github.com/" + repo, "git@github.com:" + repo),
+            "origin differs from enrolled repository")
+    require(git(tree, "branch", "--show-current") == head, "wrong checkout branch")
+    if shell:
+        require(request.get("repo") == repo and os.environ.get("GH_HOST", "github.com") == "github.com",
+                "specify the enrolled GitHub repository with --repo")
+        require(git(tree, "rev-parse", "--verify", "refs/remotes/origin/" + head)
+                == git(tree, "rev-parse", "HEAD"), "origin tracking branch differs from HEAD")
+    else:
+        require(not request.get("environmentId") and not request.get("private"),
+                "cross-environment or private delivery needs separate verification")
+    profile = Path(entry["profile"])
+    receipt = Path(entry["receipt"])
+    require(profile.is_absolute() and receipt.is_absolute(), "use absolute evidence paths")
+    require(hashlib.sha256(profile.read_bytes()).hexdigest() == entry["sha256"],
+            "profile changed since review")
+    result = subprocess.run([sys.executable, "-I", RUNNER, "--tree", tree, "--profile", profile,
+                             "--base", "refs/remotes/origin/" + base, "--verify", receipt, "--delivery"],
+                            capture_output=True, timeout=6)
+    if result.returncode:
+        diagnostic = result.stderr.decode(errors="replace").strip()
+        if diagnostic.startswith(("UNVERIFIED | conflicting clean", "UNVERIFIED | a newer attempt")):
+            raise ValueError(diagnostic[:300])
+        raise ValueError("missing, stale or unsuccessful proof. Check verify_change.py --verify with --delivery")
+
+
+def main():
+    try:
+        policy = POLICY
+        if not os.path.lexists(policy):
+            return 0
+        check(json.load(sys.stdin), policy)
+        return 0
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+        print("Blocked (test-lab proof):", exc, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

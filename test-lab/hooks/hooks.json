@@ -1,0 +1,13 @@
+{
+  "description": "Check local change evidence before pull request creation in enrolled workspaces.",
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "^(Bash|mcp__.*__pull_request_create|pull_request_create)$",
+      "hooks": [{
+        "type": "command",
+        "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/proof_gate.py\"",
+        "timeout": 10
+      }]
+    }]
+  }
+}

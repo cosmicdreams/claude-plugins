@@ -1,0 +1,190 @@
+"""Exercise the shipped hook as a subprocess, without publishing anything."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+PLUGIN = Path(__file__).resolve().parents[1]
+COMMAND = "gh pr create --repo example/site --base main --head fix --title 'Test change' --draft"
+
+
+class Gate(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.home = Path(tmp.name).resolve()
+        cls.workspace = cls.home / "site"
+        cls.tree = cls.workspace / "worktrees/fix"
+        cls.env = dict(os.environ, HOME=str(cls.home), GH_HOST="github.com")
+        cls.policy = cls.home / ".config/test-lab/projects.json"
+        cls.policy.parent.mkdir(parents=True)
+        cls.profile = cls.home / "profile.json"
+        cls.profile.write_text(json.dumps({"checks": [
+            dict(name="exact", kind="assert", paths=["*"], expect="right",
+                 argv=[sys.executable, "-c", "print('right')"])]}))
+        subprocess.run(["git", "clone", "-q", "--local", "--single-branch", "--no-checkout", PLUGIN.parent, cls.tree],
+                       check=True, env=cls.env)
+        def git(*args):
+            subprocess.run(["git", "-C", cls.tree, *args], check=True, env=cls.env)
+        git("checkout", "-q", "-b", "fix", "HEAD")
+        git("remote", "set-url", "origin", "https://github.com/example/site.git")
+        git("update-ref", "refs/remotes/origin/main", "HEAD^")
+        git("update-ref", "refs/remotes/origin/fix", "HEAD")
+        output = subprocess.check_output([sys.executable, "-I", PLUGIN / "scripts/verify_change.py",
+                                          "--tree", cls.tree, "--profile", cls.profile,
+                                          "--base", "refs/remotes/origin/main"], env=cls.env, text=True)
+        cls.receipt = Path(output.strip().split(" | ")[-1])
+        hook = json.loads((PLUGIN / "hooks/hooks.json").read_text())["hooks"]["PreToolUse"][0]
+        cls.matcher = hook["matcher"]
+        cls.command = shlex.split(hook["hooks"][0]["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGIN)))
+
+    def setUp(self):
+        self.entry = dict(tree=str(self.tree), base="main", profile=str(self.profile),
+                          sha256=hashlib.sha256(self.profile.read_bytes()).hexdigest(),
+                          receipt=str(self.receipt))
+        self.project = dict(repo="example/site", branches={"fix": self.entry})
+        self.save()
+
+    def save(self):
+        self.policy.write_text(json.dumps({str(self.workspace): self.project}))
+
+    def invoke(self, code, command=COMMAND, cwd=None, **request):
+        tool = "Bash" if command else "mcp__t3_code__pull_request_create"
+        self.assertRegex(tool, self.matcher)
+        payload = dict(command=command) if command else dict({"base":"main","head":"fix"}, **request)
+        event = dict(tool_name=tool, tool_input=payload, cwd=str(cwd or self.tree))
+        result = subprocess.run(self.command, input=json.dumps(event), env=self.env,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, code, result.stderr)
+        if code:
+            self.assertIn("Blocked (test-lab proof)", result.stderr)
+
+    def test_current(self):
+        self.invoke(0)
+        self.invoke(0, None, self.workspace)
+
+    def test_clean_failure_invalidates_old_and_warm_pass(self):
+        # The external local fixture simulates a first visit returning a warning.
+        profile = self.home / "cold.json"
+        fixture = self.home / "rendered.txt"
+        check = dict(name="page", kind="assert", paths=["*"], expect="clean",
+                     argv=[sys.executable, "-c", "import sys;print(open(sys.argv[1]).read())",
+                           str(fixture)])
+        profile.write_text(json.dumps(dict(checks=[check])))
+        self.entry.update(profile=str(profile), sha256=hashlib.sha256(profile.read_bytes()).hexdigest())
+
+        def run(text, code):
+            fixture.write_text(text)
+            result = subprocess.run([sys.executable, "-I", PLUGIN / "scripts/verify_change.py",
+                                     "--tree", self.tree, "--profile", profile,
+                                     "--base", "refs/remotes/origin/main"],
+                                    env=self.env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            return result.stdout.strip().split(" | ")[-1]
+
+        self.entry["receipt"] = run("clean", 0)
+        self.save()
+        self.invoke(0)
+        run("warning", 1)
+        self.invoke(2)
+        self.invoke(2, None)
+        for _ in range(2):
+            self.entry["receipt"] = run("clean", 0)
+            self.save()
+            self.invoke(2)
+            self.invoke(2, None)
+
+    def test_missing_and_wrong_profile(self):
+        self.entry["receipt"] = str(self.home / "absent")
+        self.save()
+        self.invoke(2)
+        self.entry.update(receipt=str(self.receipt), sha256="0"*64)
+        self.save()
+        self.invoke(2, None)
+
+    def test_dirty_and_stale(self):
+        dirty = self.tree / "untracked.txt"
+        dirty.write_text("unreviewed")
+        try:
+            self.invoke(2)
+            self.invoke(2, None)
+        finally:
+            dirty.unlink()
+        def move(ref):
+            subprocess.run(["git", "-C", self.tree, "update-ref", "refs/remotes/origin/main", ref],
+                           check=True, env=self.env)
+        try:
+            move("HEAD")
+            self.invoke(2)
+            self.invoke(2, None)
+        finally:
+            move("HEAD^")
+
+    def test_failed_and_modified_evidence(self):
+        for name, content in (("proof.json", json.dumps(dict(
+                json.loads((self.receipt / "proof.json").read_text()), status="FAIL"))),
+                ("0.out", "wrong")):
+            artifact = self.receipt / name
+            original = artifact.read_bytes()
+            try:
+                artifact.write_text(content)
+                self.invoke(2)
+                self.invoke(2, None)
+            finally:
+                artifact.write_bytes(original)
+
+    def test_changed_head_with_matching_tracking_ref(self):
+        def git(*args):
+            subprocess.run(["git", "-C", self.tree, *args], check=True, env=self.env)
+        self.project["branches"]["earlier"] = self.entry
+        self.save()
+        git("checkout", "-q", "-b", "earlier", "HEAD^")
+        try:
+            git("update-ref", "refs/remotes/origin/earlier", "HEAD")
+            self.invoke(2, COMMAND.replace("fix", "earlier"))
+            self.invoke(2, None, head="earlier")
+        finally:
+            git("checkout", "-q", "fix")
+
+    def test_unpublished_head(self):
+        def move(ref):
+            subprocess.run(["git", "-C", self.tree, "update-ref", "refs/remotes/origin/fix", ref],
+                           check=True, env=self.env)
+        try:
+            move("HEAD^")
+            self.invoke(2)
+            self.invoke(0, None)
+        finally:
+            move("HEAD")
+
+    def test_wrong_request(self):
+        for cmd in (COMMAND.replace("example/site","elsewhere/site"), COMMAND+" --base main",
+                    "cd /tmp && "+COMMAND, COMMAND.replace("fix","other"), "gh pr create",
+                    COMMAND.replace("--head fix", "--body '--head fix'")):
+            self.invoke(2, cmd)
+        self.invoke(2, None, base="release")
+        self.invoke(2, None, head="other")
+        self.invoke(2, None, environmentId="other")
+
+    def test_enrolled_repository_from_another_workspace(self):
+        self.entry["receipt"] = str(self.home / "missing")
+        self.save()
+        for option in ["--repo example/site", "--repo=EXAMPLE/site", "-R example/site",
+                       "-Rexample/site", "--repo github.com/example/site"]:
+            with self.subTest(option=option):
+                self.invoke(2, COMMAND.replace("--repo example/site", option), cwd=self.home)
+        self.invoke(2, "gh -R example/site pr create --head fix --base main", cwd=self.home)
+        self.invoke(0, "gh pr create --repo other/site --title 'example/site'", cwd=self.home)
+
+    def test_no_effect_on_other_work(self):
+        for cmd in ("gh pr view", "git push origin fix", "gh pr list"):
+            self.invoke(0, cmd)
+        self.invoke(0, COMMAND.replace("example/site", "other/site"), cwd=self.home)
+        self.policy.unlink()
+        self.invoke(0, "gh pr create")
