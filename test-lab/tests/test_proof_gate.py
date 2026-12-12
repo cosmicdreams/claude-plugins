@@ -28,12 +28,14 @@ class Gate(unittest.TestCase):
         cls.profile.write_text(json.dumps({"checks": [
             dict(name="exact", kind="assert", paths=["*"], expect="right",
                  argv=[sys.executable, "-c", "print('right')"])]}))
-        subprocess.run(["git", "clone", "-q", "--local", "--single-branch", "--no-checkout", PLUGIN.parent, cls.tree],
-                       check=True, env=cls.env)
+        # Fetch only HEAD so source branches like fix/topic cannot collide with fix.
+        cls.tree.mkdir(parents=True)
         def git(*args):
             subprocess.run(["git", "-C", cls.tree, *args], check=True, env=cls.env)
-        git("checkout", "-q", "-b", "fix", "HEAD")
-        git("remote", "set-url", "origin", "https://github.com/example/site.git")
+        git("init", "-q")
+        git("fetch", "-q", "--no-tags", "--depth=2", str(PLUGIN.parent), "HEAD")
+        git("checkout", "-q", "-b", "fix", "FETCH_HEAD")
+        git("remote", "add", "origin", "https://github.com/example/site.git")
         git("update-ref", "refs/remotes/origin/main", "HEAD^")
         git("update-ref", "refs/remotes/origin/fix", "HEAD")
         output = subprocess.check_output([sys.executable, "-I", PLUGIN / "scripts/verify_change.py",
@@ -181,6 +183,18 @@ class Gate(unittest.TestCase):
                 self.invoke(2, COMMAND.replace("--repo example/site", option), cwd=self.home)
         self.invoke(2, "gh -R example/site pr create --head fix --base main", cwd=self.home)
         self.invoke(0, "gh pr create --repo other/site --title 'example/site'", cwd=self.home)
+
+    def test_only_standalone_help_skips_proof(self):
+        self.entry["receipt"] = str(self.home / "absent")
+        self.save()
+        for flag in ("--help", "-h"):
+            help_cmd = "gh pr create " + flag
+            with self.subTest(flag=flag):
+                self.invoke(0, help_cmd, cwd=self.workspace)
+                self.invoke(2, help_cmd + " && " + COMMAND)
+                self.invoke(2, COMMAND + " --body " + flag)
+        self.invoke(2)
+        self.invoke(2, None)
 
     def test_no_effect_on_other_work(self):
         for cmd in ("gh pr view", "git push origin fix", "gh pr list"):

@@ -223,4 +223,6 @@ A clean FAIL followed by a PASS on the same checkout, commit, target, runner and
 
 The check is offline. It trusts local tracking refs, the reviewed profile and local evidence storage. A remote change after fetch can escape detection. Outside the workspace, commands without an explicit repository can escape detection. Aliases, indirect scripts, alternate publishing tools and hosts that omit the event can also escape detection. Replay the actual host event before relying on enforcement. A passing subprocess test establishes the hook decision only.
 
-Run the offline integration tests with `python3 -B -m unittest discover -s test-lab/tests -p test_proof_gate.py -v`. These invoke the configured hook command under a temporary home and disposable local clone. No request is sent.
+Standalone `gh pr create --help` and `gh pr create -h` work without proof. Adding a help flag to a longer command does not exempt it from the gate.
+
+Run the offline integration tests with `python3 -B -m unittest discover -s test-lab/tests -p test_proof_gate.py -v`. These invoke the configured hook command under a temporary home in a disposable repository populated from the local checkout. No request is sent.

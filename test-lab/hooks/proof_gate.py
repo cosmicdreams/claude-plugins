@@ -68,6 +68,8 @@ def check(event, policy):
         cmd = data["command"].replace("\\\n", "")
         if not re.search(r"\bgh\b.*?\bpr\s+create\b", cmd, re.S):
             return
+        if re.fullmatch(r"gh[ \t]+pr[ \t]+create[ \t]+(?:--help|-h)", cmd.strip()):
+            return
     elif tool != "pull_request_create" and not tool.endswith("__pull_request_create"):
         return
     cwd = Path(event["cwd"]).resolve(strict=True)
