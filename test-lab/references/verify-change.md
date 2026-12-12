@@ -225,4 +225,6 @@ The check is offline. It trusts local tracking refs, the reviewed profile and lo
 
 Standalone `gh pr create --help` and `gh pr create -h` work without proof. Adding a help flag to a longer command does not exempt it from the gate.
 
+The gate matches the command's words, not its text. A commit message or log line that only mentions the subcommand is not a request. Quoted text still counts when an interpreter such as `bash -c`, `eval` or `python3 -c` could run it, and an unparseable command is refused.
+
 Run the offline integration tests with `python3 -B -m unittest discover -s test-lab/tests -p test_proof_gate.py -v`. These invoke the configured hook command under a temporary home in a disposable repository populated from the local checkout. No request is sent.

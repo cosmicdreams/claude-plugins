@@ -60,13 +60,42 @@ def explicit_repositories(command):
         yield value.casefold().removeprefix("github.com/")
 
 
+PHRASE = re.compile(r"\bgh\b.*?\bpr\s+create\b", re.S)
+# Programs that run a string argument as code, so a quoted phrase can still be a request.
+INTERPRETER = re.compile(r"(?:ba|z|da|k|fi)?sh|eval|xargs|source|\.|exec|perl|ruby|node|osascript"
+                         r"|python[\d.]*")
+
+
+def is_request(cmd):
+    """Word-level match. Quoted text is a request only when an interpreter could run it."""
+    if not PHRASE.search(cmd):
+        return False
+    lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        words = list(lexer)
+    except ValueError:
+        return True  # Unparseable: fail closed.
+    for i, word in enumerate(words):
+        if Path(word).name == "gh":
+            rest = []
+            for w in words[i+1:]:
+                if w and set(w) <= set(";&|()<>"):
+                    break
+                rest.append(w)
+            if any(rest[j:j+2] == ["pr", "create"] for j in range(len(rest))):
+                return True
+    return (any(INTERPRETER.fullmatch(Path(w).name) for w in words)
+            and any(PHRASE.search(w) for w in words))
+
+
 def check(event, policy):
     tool = event["tool_name"]
     shell = tool == "Bash"
     data = event["tool_input"]
     if shell:
         cmd = data["command"].replace("\\\n", "")
-        if not re.search(r"\bgh\b.*?\bpr\s+create\b", cmd, re.S):
+        if not is_request(cmd):
             return
         if re.fullmatch(r"gh[ \t]+pr[ \t]+create[ \t]+(?:--help|-h)", cmd.strip()):
             return

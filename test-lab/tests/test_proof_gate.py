@@ -196,6 +196,24 @@ class Gate(unittest.TestCase):
         self.invoke(2)
         self.invoke(2, None)
 
+    def test_mention_in_quoted_text_is_not_a_request(self):
+        # Without proof, only a real request may be refused.
+        self.entry["receipt"] = str(self.home / "absent")
+        self.save()
+        for cmd in ("git commit -m 'fix: let gh pr create --help through'",
+                    "printf '%s\\n' 'blocked on gh pr create' >> notes.txt",
+                    'echo "gh pr create"'):
+            with self.subTest(cmd=cmd):
+                self.invoke(0, cmd)
+        for cmd in ("bash -c '" + COMMAND + "'", 'sh -c "' + COMMAND + '"',
+                    'eval "' + COMMAND + '"', "true;" + COMMAND, "env " + COMMAND,
+                    "/usr/local/bin/gh pr create --head fix",
+                    # Text handed to the hook as input. Nothing here is executed.
+                    "python3 -c \"import os; os.system('" + COMMAND + "')\"",
+                    'echo "unbalanced && ' + COMMAND):
+            with self.subTest(cmd=cmd):
+                self.invoke(2, cmd)
+
     def test_no_effect_on_other_work(self):
         for cmd in ("gh pr view", "git push origin fix", "gh pr list"):
             self.invoke(0, cmd)
