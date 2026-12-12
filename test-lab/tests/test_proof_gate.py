@@ -210,7 +210,11 @@ class Gate(unittest.TestCase):
                     "/usr/local/bin/gh pr create --head fix",
                     # Text handed to the hook as input. Nothing here is executed.
                     "python3 -c \"import os; os.system('" + COMMAND + "')\"",
-                    'echo "unbalanced && ' + COMMAND):
+                    'echo "unbalanced && ' + COMMAND,
+                    # Substitution, indirection and non-allowlisted programs fail closed.
+                    'echo "$(' + COMMAND + ')"', 'echo "`' + COMMAND + '`"',
+                    "x=gh; $x pr create --head fix", "awk 'BEGIN{print \"gh pr create\"}'",
+                    "git -c core.editor='gh pr create' commit", "echo ok && make 'gh pr create'"):
             with self.subTest(cmd=cmd):
                 self.invoke(2, cmd)
 
