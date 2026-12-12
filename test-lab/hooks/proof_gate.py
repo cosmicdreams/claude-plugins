@@ -71,30 +71,27 @@ def mentions_only(words):
 
 
 def is_request(cmd):
-    """Fail closed. A mention passes only as data for echo, printf or git commit."""
+    """Fail closed. A mention passes only as quoted data in one echo, printf or git commit."""
     if not PHRASE.search(cmd):
         return False
-    if "$" in cmd or "`" in cmd:
-        return True  # Substitution or variable indirection could run or hide the request.
+    if any(c in cmd for c in "$`\n\r"):
+        # Substitution or indirection could run or hide the request, and a newline starts
+        # another command that the lexer would read as plain whitespace.
+        return True
     lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:
         words = list(lexer)
     except ValueError:
         return True  # Unparseable.
-    segment, mentioned = [], False
-    for word in words + [";"]:
-        if word and set(word) <= set(";&|()"):
-            if mentioned and not mentions_only(segment):
-                return True
-            segment, mentioned = [], False
-            continue
-        segment.append(word)
-        if PHRASE.search(word) or Path(word).name == "gh":
-            mentioned = True
-    # Every mention was data. If no single word holds the phrase, it spans words (an alias
-    # or other indirection), so treat it as a request.
-    return not any(PHRASE.search(w) for w in words)
+    for i, word in enumerate(words):
+        if Path(word).name == "gh" and ["pr", "create"] in (words[j:j+2] for j in range(i+1, len(words))):
+            return True  # A gh word followed by pr create is a request wherever it appears.
+    # One simple command only: no pipes, lists, subshells or input. Output to a file is data.
+    if any(set(w) <= set(";&|()<>") and w not in (">", ">>") for w in words):
+        return True
+    # If no single word holds the phrase, it spans words (an alias or other indirection).
+    return not (mentions_only(words) and any(PHRASE.search(w) for w in words))
 
 
 def check(event, policy):

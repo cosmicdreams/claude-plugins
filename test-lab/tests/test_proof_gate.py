@@ -214,7 +214,14 @@ class Gate(unittest.TestCase):
                     # Substitution, indirection and non-allowlisted programs fail closed.
                     'echo "$(' + COMMAND + ')"', 'echo "`' + COMMAND + '`"',
                     "x=gh; $x pr create --head fix", "awk 'BEGIN{print \"gh pr create\"}'",
-                    "git -c core.editor='gh pr create' commit", "echo ok && make 'gh pr create'"):
+                    "git -c core.editor='gh pr create' commit", "echo ok && make 'gh pr create'",
+                    # Allowlisted output must not flow into anything that could run it.
+                    "echo '" + COMMAND + "' | sh", "printf '%s' '" + COMMAND + "' | xargs -0 sh -c",
+                    "echo '" + COMMAND + "'; sh", "echo '" + COMMAND + "' > >(sh)",
+                    "echo '" + COMMAND + "' &> /dev/null & sh",
+                    # A newline separates commands even though the lexer treats it as space.
+                    "echo 'gh pr create'\n" + COMMAND, "echo 'gh pr create'\r\n" + COMMAND,
+                    "echo note gh pr create --head fix"):
             with self.subTest(cmd=cmd):
                 self.invoke(2, cmd)
 
