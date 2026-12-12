@@ -221,7 +221,10 @@ class Gate(unittest.TestCase):
                     "echo '" + COMMAND + "' &> /dev/null & sh",
                     # A newline separates commands even though the lexer treats it as space.
                     "echo 'gh pr create'\n" + COMMAND, "echo 'gh pr create'\r\n" + COMMAND,
-                    "echo note gh pr create --head fix"):
+                    "echo note gh pr create --head fix",
+                    # Characters the lexer drops or reads differently from the shell.
+                    "echo 'gh pr create' x#; " + COMMAND, "echo 'gh pr create' \\; x",
+                    "echo 'gh pr create' {a,b}"):
             with self.subTest(cmd=cmd):
                 self.invoke(2, cmd)
 

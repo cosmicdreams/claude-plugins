@@ -74,12 +74,13 @@ def is_request(cmd):
     """Fail closed. A mention passes only as quoted data in one echo, printf or git commit."""
     if not PHRASE.search(cmd):
         return False
-    if any(c in cmd for c in "$`\n\r"):
-        # Substitution or indirection could run or hide the request, and a newline starts
-        # another command that the lexer would read as plain whitespace.
+    if any(c in cmd for c in "$`\n\r#{}"):
+        # Substitution or indirection could run or hide the request. A newline starts another
+        # command, and the lexer reads # and braces differently from the shell.
         return True
     lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
+    lexer.commenters = ""
     try:
         words = list(lexer)
     except ValueError:
