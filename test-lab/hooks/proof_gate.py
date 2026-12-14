@@ -95,6 +95,24 @@ def is_request(cmd):
     return not (mentions_only(words) and any(PHRASE.search(w) for w in words))
 
 
+def default_entry(default, workspace, head, base):
+    """Build a branch entry from a project-level enrollment: the checkout of head, latest receipt."""
+    require(isinstance(default, dict) and set(default) <= {"reference", "profile", "sha256", "bases"},
+            "invalid project default")
+    require(base in default.get("bases", [base]), "no reviewed profile for this branch and target")
+    reference = Path(default["reference"]).resolve(strict=True)
+    require(reference.is_relative_to(workspace), "unexpected reference checkout")
+    trees, tree = [], None
+    for line in git(reference, "worktree", "list", "--porcelain").splitlines() + [""]:
+        if line.startswith("worktree "):
+            tree = line[9:]
+        elif line == "branch refs/heads/" + head:
+            trees.append(tree)
+    require(len(trees) == 1, "no single checkout of this branch in the workspace")
+    return dict(tree=trees[0], base=base, profile=default["profile"], sha256=default["sha256"],
+                receipt="latest")
+
+
 def check(event, policy):
     tool = event["tool_name"]
     shell = tool == "Bash"
@@ -123,6 +141,8 @@ def check(event, policy):
     head, base = request.get("head"), request.get("base")
     require(head and base and head != base, "supply explicit, distinct head and base branches")
     entry = project["branches"].get(head)
+    if entry is None and "default" in project:
+        entry = default_entry(project["default"], workspace, head, base)
     require(entry and entry["base"] == base, "no reviewed profile for this branch and target")
     tree = Path(entry["tree"]).resolve(strict=True)
     require(tree.is_relative_to(workspace) and tree != workspace and
@@ -146,7 +166,8 @@ def check(event, policy):
                 "cross-environment or private delivery needs separate verification")
     profile = Path(entry["profile"])
     receipt = Path(entry["receipt"])
-    require(profile.is_absolute() and receipt.is_absolute(), "use absolute evidence paths")
+    require(profile.is_absolute() and (receipt.is_absolute() or entry["receipt"] == "latest"),
+            "use absolute evidence paths")
     require(hashlib.sha256(profile.read_bytes()).hexdigest() == entry["sha256"],
             "profile changed since review")
     result = subprocess.run([sys.executable, "-I", RUNNER, "--tree", tree, "--profile", profile,

@@ -194,7 +194,9 @@ For repeated offline checks, put the comparison in an `assert` step expecting `p
 
 The opt-in hook in `hooks/hooks.json` calls `hooks/proof_gate.py` before a direct `gh pr create` or a `pull_request_create` tool event. It returns 2 to refuse and 0 to continue. It never runs the checks, pushes, posts or grants permission to publish. Plain pushes are outside this gate.
 
-In a host that loads this hook, enroll an outer workspace in the private file `~/.config/test-lab/projects.json`. Use canonical absolute paths. The key contains the sibling worktrees. An enrolled workspace refuses unlisted branches. Direct GitHub creation commands that name an enrolled repository from outside its workspace are refused. A missing policy file disables the hook.
+The simple way in is `test-lab:enroll`, which runs `scripts/enroll.py`. It writes a project `default`: one reviewed profile for every branch in the workspace, an optional `bases` list of allowed targets, and the `reference` checkout. For a branch without its own entry, the gate finds that branch's single checkout in the workspace and uses the latest receipt for exactly that checkout, commit, target, profile and runner (`verify_change.py --verify latest`). `enroll.py unenroll` and `enroll.py status` opt out and list. Every write keeps a timestamped backup of the policy.
+
+Per-branch entries still work and take precedence. In a host that loads this hook, enroll an outer workspace in the private file `~/.config/test-lab/projects.json`. Use canonical absolute paths. The key contains the sibling worktrees. An enrolled workspace refuses unlisted branches. Direct GitHub creation commands that name an enrolled repository from outside its workspace are refused. A missing policy file disables the hook.
 
 ```json
 {

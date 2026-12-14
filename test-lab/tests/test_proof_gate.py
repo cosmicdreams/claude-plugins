@@ -102,6 +102,40 @@ class Gate(unittest.TestCase):
             self.invoke(2)
             self.invoke(2, None)
 
+    def use_default(self, **extra):
+        # One project-level entry instead of a per-branch entry with a receipt path.
+        self.project = dict(repo="example/site", branches={}, default=dict(
+            dict(reference=str(self.tree), profile=str(self.profile),
+                 sha256=hashlib.sha256(self.profile.read_bytes()).hexdigest()), **extra))
+        self.save()
+
+    def test_project_default_finds_the_latest_receipt(self):
+        self.use_default()
+        self.invoke(0)
+        self.invoke(0, None, self.workspace)
+
+    def test_project_default_refuses_stale_work_and_other_branches(self):
+        self.use_default()
+        dirty = self.tree / "untracked.txt"
+        dirty.write_text("unreviewed")
+        try:
+            self.invoke(2)
+            self.invoke(2, None)
+        finally:
+            dirty.unlink()
+        self.invoke(2, None, head="other")
+        self.invoke(2, COMMAND.replace("--head fix", "--head other"))
+
+    def test_project_default_limits_targets_and_pins_profile(self):
+        self.use_default(bases=["release"])
+        self.invoke(2)
+        self.use_default()
+        self.project["default"]["sha256"] = "0" * 64
+        self.save()
+        self.invoke(2, None)
+        self.use_default(receipt="/tmp/elsewhere")
+        self.invoke(2)
+
     def test_missing_and_wrong_profile(self):
         self.entry["receipt"] = str(self.home / "absent")
         self.save()

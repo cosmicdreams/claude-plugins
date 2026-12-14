@@ -266,7 +266,7 @@ def main():
     parser.add_argument("--tree", default=".")
     parser.add_argument("--profile", required=True, type=Path)
     parser.add_argument("--base", required=True)
-    parser.add_argument("--verify", type=Path, help="recheck a previous run directory without executing checks")
+    parser.add_argument("--verify", type=Path, help="recheck a previous run directory, or latest, without executing checks")
     parser.add_argument("--delivery", action="store_true",
                         help="require the latest receipt and no conflicting clean failure")
     args = parser.parse_args()
@@ -276,6 +276,9 @@ def main():
     raw = args.profile.read_bytes()
     require(hashlib.sha256(raw).hexdigest() == state["profile"], "profile changed")
     selected, uncovered = select(json.loads(raw), state["files"])
+    if args.verify == Path("latest"):
+        # The most recent attempt for exactly this checkout, commit, target, profile and runner.
+        args.verify = Path((delivery_history(state) / "latest").read_text())
     if args.verify:
         verify(args.verify, state, selected, uncovered)
         if args.delivery:
