@@ -40,12 +40,30 @@ def profile_for(file, projects):
     workspace = max(matches, key=lambda p: len(p.parts))
     project = projects[str(workspace)]
     tree = Path(git(file.parent, "rev-parse", "--show-toplevel")).resolve()
-    if not tree.is_relative_to(workspace):
+    if not tree.is_relative_to(workspace) or tree == workspace:
+        return None
+    # Same checkout rules as the gate: only the enrolled repository's own worktrees run checks.
+    repo = project.get("repo", "")
+    try:
+        origin = git(tree, "remote", "get-url", "origin").removesuffix(".git")
+    except subprocess.CalledProcessError:
+        return None
+    if origin not in ("https://github.com/" + repo, "git@github.com:" + repo):
         return None
     branch = git(tree, "branch", "--show-current")
-    entry = project.get("branches", {}).get(branch) or project.get("default")
-    if not entry:
-        return None
+    entry = project.get("branches", {}).get(branch)
+    if entry:
+        if Path(entry["tree"]).resolve() != tree:
+            return None
+    else:
+        entry = project.get("default")
+        if not entry:
+            return None
+        reference = Path(entry["reference"]).resolve(strict=True)
+        listed = {Path(line[9:]).resolve() for line in git(reference, "worktree", "list", "--porcelain").splitlines()
+                  if line.startswith("worktree ")}
+        if not reference.is_relative_to(workspace) or tree not in listed:
+            return None
     profile = Path(entry["profile"])
     raw = profile.read_bytes()
     if hashlib.sha256(raw).hexdigest() != entry["sha256"]:

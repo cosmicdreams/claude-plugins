@@ -28,6 +28,8 @@ class QuickCheck(unittest.TestCase):
         (self.tree / "src").mkdir(parents=True)
         self.env = dict(os.environ, HOME=str(self.home))
         subprocess.run(["git", "-C", self.tree, "init", "-q", "-b", "fix"], check=True, env=self.env)
+        subprocess.run(["git", "-C", self.tree, "remote", "add", "origin", "https://github.com/example/site.git"],
+                       check=True, env=self.env)
         self.file = self.tree / "src/a.php"
         self.file.write_text("<?php\n")
         self.policy = self.home / ".config/test-lab/projects.json"
@@ -73,6 +75,20 @@ class QuickCheck(unittest.TestCase):
         self.assertEqual(self.invoke(outside), {})
         self.assertRegex("Write", self.matcher)
         self.assertNotRegex("Bash", self.matcher)
+
+    def test_only_enrolled_repository_checkouts_run_checks(self):
+        self.enroll([check("fail", [sys.executable, "-c", "raise SystemExit(1)"], ["edit"])])
+        self.assertEqual(self.invoke()["decision"], "block")
+        stray = self.workspace / "stray"
+        (stray / "src").mkdir(parents=True)
+        subprocess.run(["git", "-C", stray, "init", "-q"], check=True, env=self.env)
+        subprocess.run(["git", "-C", stray, "remote", "add", "origin", "https://github.com/example/site.git"],
+                       check=True, env=self.env)
+        (stray / "src/a.php").write_text("")
+        self.assertEqual(self.invoke(stray / "src/a.php"), {})
+        subprocess.run(["git", "-C", self.tree, "remote", "set-url", "origin", "https://github.com/other/site.git"],
+                       check=True, env=self.env)
+        self.assertEqual(self.invoke(), {})
 
     def test_changed_profile_is_reported_not_run(self):
         self.enroll([check("fail", [sys.executable, "-c", "raise SystemExit(1)"], ["edit"])], sha="0" * 64)
