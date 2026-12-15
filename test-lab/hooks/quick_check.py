@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""After an agent edits a file in an enrolled workspace, run the profile's quick "edit" checks for it.
+
+Feedback only: it never writes a receipt, so it cannot stand in for the full proof the gate requires.
+See test-lab/references/verify-change.md.
+"""
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+from verify_change import select  # noqa: E402
+
+POLICY = Path.home() / ".config/test-lab/projects.json"
+BUDGET = 20
+TAIL = 3000
+
+
+def git(tree, *args):
+    return subprocess.check_output(["git", "-C", str(tree), *args], timeout=5,
+                                   stderr=subprocess.DEVNULL).decode().rstrip("\n")
+
+
+def edited_file(event):
+    data = event.get("tool_input") or {}
+    path = data.get("file_path") or data.get("notebook_path")
+    return Path(path) if isinstance(path, str) and path else None
+
+
+def profile_for(file, projects):
+    """The reviewed profile for the checkout holding file, or None when it is not enrolled."""
+    matches = [Path(p) for p in projects if file.is_relative_to(Path(p))]
+    if not matches:
+        return None
+    workspace = max(matches, key=lambda p: len(p.parts))
+    project = projects[str(workspace)]
+    tree = Path(git(file.parent, "rev-parse", "--show-toplevel")).resolve()
+    if not tree.is_relative_to(workspace):
+        return None
+    branch = git(tree, "branch", "--show-current")
+    entry = project.get("branches", {}).get(branch) or project.get("default")
+    if not entry:
+        return None
+    profile = Path(entry["profile"])
+    raw = profile.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != entry["sha256"]:
+        raise ValueError("profile changed since review: " + str(profile))
+    return tree, json.loads(raw)
+
+
+def run(tree, check, rel, budget):
+    argv = [a.replace("{file}", rel) for a in check["argv"]]
+    cwd = (tree / check.get("cwd", ".")).resolve()
+    if not cwd.is_relative_to(tree):
+        raise ValueError("working directory outside project")
+    process = subprocess.Popen(argv, cwd=cwd, start_new_session=True, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        output, _ = process.communicate(timeout=min(check.get("timeout", 60), budget))
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        return None, ""
+    return process.returncode, output.decode(errors="replace")
+
+
+def main():
+    if not POLICY.exists():
+        return 0
+    event = json.load(sys.stdin)
+    file = edited_file(event)
+    if file is None or not file.is_absolute() or not file.is_file():
+        return 0
+    file = file.resolve()
+    found = profile_for(file, json.loads(POLICY.read_text()))
+    if found is None:
+        return 0
+    tree, config = found
+    rel = str(file.relative_to(tree))
+    if rel.startswith("-"):
+        return 0
+    checks, _ = select(config, [rel], "edit")
+    failures, skipped = [], []
+    deadline = time.monotonic() + BUDGET
+    for check in checks:
+        left = deadline - time.monotonic()
+        if left < 1:
+            skipped.append(check["name"])
+            continue
+        code, output = run(tree, check, rel, left)
+        if code is None:
+            skipped.append(check["name"])
+        elif code:
+            hint = check.get("hint", "")
+            failures.append(f"FAIL {check['name']} (exit {code}) for {rel}\n{hint}\n{output[-TAIL:]}".strip())
+    if failures:
+        note = f"\nOver the {BUDGET}s budget, not run: {', '.join(skipped)}" if skipped else ""
+        print(json.dumps({"decision": "block", "reason": "\n\n".join(failures) + note}))
+    elif skipped:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
+                          f"Quick checks over the {BUDGET}s budget, not run: {', '.join(skipped)}"}}))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+        # Feedback hooks must never stop the agent's work; say what broke instead.
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                                 "additionalContext": f"test-lab quick check unavailable: {exc}"}}))
+        sys.exit(0)

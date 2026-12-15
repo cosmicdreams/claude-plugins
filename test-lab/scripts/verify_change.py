@@ -56,17 +56,24 @@ def strings(value):
     return isinstance(value, list) and value and all(isinstance(s, str) and s for s in value)
 
 
-def select(config, files):
+def select(config, files, event="ready"):
+    """Checks that run on event for these files. Only ready checks count towards coverage."""
     require(set(config) == {"checks"} and isinstance(config["checks"], list), "expected checks list")
     selected, names, uncovered = [], set(), set(files)
     for index, check in enumerate(config["checks"]):
-        require(not set(check) - {"name", "paths", "argv", "timeout", "kind", "cases",
+        require(not set(check) - {"name", "paths", "argv", "timeout", "kind", "cases", "on",
                                   "cwd", "inputs", "hint", "expect", "artifacts", "observe_after"}, "unknown check option")
         name, kind = check["name"], check["kind"]
         require(isinstance(name, str) and name and name not in names, "invalid or duplicate check")
         names.add(name)
         require(kind in ("command", "preflight", "playwright", "junit", "assert"), "unknown check kind")
         require(strings(check["paths"]) and strings(check["argv"]), "expected paths and argv lists")
+        on = check.get("on", ["ready"])
+        require(strings(on) and set(on) <= {"edit", "ready"} and len(on) == len(set(on)), "invalid on events")
+        # Edit checks give quick feedback on one file; they never produce a receipt.
+        require("edit" not in on or (kind == "command" and not any(
+            "{base}" in a or "{evidence}" in a for a in check["argv"])), "edit checks must be plain commands")
+        require("ready" not in on or not any("{file}" in a for a in check["argv"]), "{file} is for edit-only checks")
         require(isinstance(check.get("hint", ""), str), "invalid hint")
         require(isinstance(check.get("inputs", {}), dict) and
                 all(path and isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
@@ -92,7 +99,7 @@ def select(config, files):
                     and previous["paths"] == check["paths"],
                     "observer must immediately follow its named browser check with identical paths")
         matched = {f for f in files if any(fnmatch.fnmatchcase(f, p) for p in check["paths"])}
-        if matched:
+        if matched and event in on:
             selected.append(check)
             if kind not in ("preflight", "command") and "observe_after" not in check:
                 uncovered -= matched

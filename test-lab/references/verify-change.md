@@ -47,6 +47,12 @@ Set the project's local site and role using its own configuration before running
 
 For visual checks, capture references separately on the reviewed base. Pin each reference and other ignored fixture files in the check's `inputs` object, mapping paths relative to the checkout to lowercase SHA-256 hashes. Obtain hashes from the base before running the candidate. The runner does not discover fixture dependencies. It disables snapshot updates, requests structured results and retains failure traces in the run directory. Check the project's own configuration for snapshot suppression. Traces and reports may contain private data.
 
+### Quick checks after each edit
+
+A check may list the events it runs on: `"on": ["ready"]` (the default) for the full proof, `["edit"]` for quick feedback after the agent edits a matching file, or both. Edit checks must be plain `command` checks without `{base}` or `{evidence}`. An edit-only check may use `{file}`, which expands to the edited file's repository-relative path, for example to lint just that file. Only ready checks run in `verify_change.py` or count towards coverage.
+
+In an enrolled workspace, the `quick_check.py` PostToolUse hook runs the edit checks that match the edited file, in profile order, within a 20 second budget. A failure goes back to the agent with the check's hint and the end of its output. A check over budget is skipped and named. A pass is silent. The hook never writes a receipt, so it cannot replace the full proof the gate requires. It reads the same reviewed profile as the gate and refuses one whose digest changed. On DDEV with Mutagen, make `ddev mutagen sync` the first edit check, or the container checks stale files. The hook covers Claude Code edit tools; Codex edits are not yet covered.
+
 ## Interpret the result
 
 | Exit | Meaning |

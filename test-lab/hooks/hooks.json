@@ -1,13 +1,29 @@
 {
-  "description": "Check local change evidence before pull request creation in enrolled workspaces.",
+  "description": "Check local change evidence before pull request creation, and run quick checks after edits, in enrolled workspaces.",
   "hooks": {
-    "PreToolUse": [{
-      "matcher": "^(Bash|mcp__.*__pull_request_create|pull_request_create)$",
-      "hooks": [{
-        "type": "command",
-        "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/proof_gate.py\"",
-        "timeout": 10
-      }]
-    }]
+    "PreToolUse": [
+      {
+        "matcher": "^(Bash|mcp__.*__pull_request_create|pull_request_create)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/proof_gate.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(Edit|Write|MultiEdit|NotebookEdit)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/quick_check.py\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
   }
 }
