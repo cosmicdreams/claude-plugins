@@ -105,12 +105,18 @@ def main():
     checks, _ = select(config, [rel], "edit")
     failures, skipped = [], []
     deadline = time.monotonic() + BUDGET
-    for check in checks:
+    for index, check in enumerate(checks):
         left = deadline - time.monotonic()
         if left < 1:
             skipped.append(check["name"])
             continue
         code, output = run(tree, check, rel, left)
+        if check["kind"] == "preflight" and code != 0:
+            # The environment is not ready (for example DDEV stopped): say so, start nothing, block nothing.
+            rest = ", ".join(c["name"] for c in checks[index + 1:]) or "none"
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
+                              f"Quick checks not run ({check['name']} did not pass; {check.get('hint', '')}): {rest}"}}))
+            return 0
         if code is None:
             skipped.append(check["name"])
         elif code:

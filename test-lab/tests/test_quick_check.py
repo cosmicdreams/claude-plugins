@@ -101,6 +101,18 @@ class QuickCheck(unittest.TestCase):
         out = self.invoke()
         self.assertIn("not run: slow", out["hookSpecificOutput"]["additionalContext"])
 
+    def test_failed_preflight_stops_quietly(self):
+        marker = self.home / "ran"
+        self.enroll([dict(check("env", [sys.executable, "-c", "raise SystemExit(2)"], ["edit"]), kind="preflight",
+                          hint="ddev start"),
+                     check("lint", [sys.executable, "-c", f"open({str(marker)!r}, 'w'); raise SystemExit(1)"], ["edit"])])
+        out = self.invoke()
+        self.assertNotIn("decision", out)
+        context = out["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("ddev start", context)
+        self.assertIn("lint", context)
+        self.assertFalse(marker.exists())
+
     def test_profile_rules(self):
         files = ["src/a.php"]
         both = check("both", ["true"], ["edit", "ready"])

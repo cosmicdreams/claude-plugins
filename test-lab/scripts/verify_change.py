@@ -71,8 +71,8 @@ def select(config, files, event="ready"):
         on = check.get("on", ["ready"])
         require(strings(on) and set(on) <= {"edit", "ready"} and len(on) == len(set(on)), "invalid on events")
         # Edit checks give quick feedback on one file; they never produce a receipt.
-        require("edit" not in on or (kind == "command" and not any(
-            "{base}" in a or "{evidence}" in a for a in check["argv"])), "edit checks must be plain commands")
+        require("edit" not in on or (kind in ("command", "preflight") and not any(
+            "{base}" in a or "{evidence}" in a for a in check["argv"])), "edit checks must be plain commands or preflights")
         require("ready" not in on or not any("{file}" in a for a in check["argv"]), "{file} is for edit-only checks")
         require(isinstance(check.get("hint", ""), str), "invalid hint")
         require(isinstance(check.get("inputs", {}), dict) and
