@@ -57,8 +57,8 @@ def strings(value):
     return isinstance(value, list) and value and all(isinstance(s, str) and s for s in value)
 
 
-def select(config, files, event="ready"):
-    """Checks that run on event for these files. Only ready checks count towards coverage."""
+def select(config, files, event="ready", everything=False):
+    """Checks that run on event for these files, or every one for event. Only ready checks count towards coverage."""
     require(set(config) == {"checks"} and isinstance(config["checks"], list), "expected checks list")
     selected, names, uncovered = [], set(), set(files)
     for index, check in enumerate(config["checks"]):
@@ -100,7 +100,7 @@ def select(config, files, event="ready"):
                     and previous["paths"] == check["paths"],
                     "observer must immediately follow its named browser check with identical paths")
         matched = {f for f in files if any(fnmatch.fnmatchcase(f, p) for p in check["paths"])}
-        if matched and event in on:
+        if (matched or everything) and event in on:
             selected.append(check)
             if kind not in ("preflight", "command") and "observe_after" not in check:
                 uncovered -= matched
@@ -275,15 +275,21 @@ def main():
     parser.add_argument("--profile", required=True, type=Path)
     parser.add_argument("--base", required=True)
     parser.add_argument("--verify", type=Path, help="recheck a previous run directory, or latest, without executing checks")
+    parser.add_argument("--all", action="store_true",
+                        help="run every ready check whatever changed, for a health run; never valid for delivery")
     parser.add_argument("--delivery", action="store_true",
                         help="require the latest receipt and no conflicting clean failure")
     args = parser.parse_args()
     require(not args.delivery or args.verify, "--delivery requires --verify")
+    require(not (args.delivery and args.all), "--all is never delivery evidence")
     root = Path(git(args.tree, "rev-parse", "--show-toplevel"))
     state = snapshot(root, args.base, args.profile)
+    if args.all:
+        # A different state, so a health run can never be presented as delivery evidence.
+        state["all"] = True
     raw = args.profile.read_bytes()
     require(hashlib.sha256(raw).hexdigest() == state["profile"], "profile changed")
-    selected, uncovered = select(json.loads(raw), state["files"])
+    selected, uncovered = select(json.loads(raw), state["files"], everything=args.all)
     if args.verify == Path("latest"):
         # The most recent attempt for exactly this checkout, commit, target, profile and runner.
         args.verify = Path((delivery_history(state) / "latest").read_text())
@@ -323,18 +329,23 @@ def run(root, args, state, selected, uncovered, folder, history=None):
         print(row["status"], row["name"], row["seconds"], "s", flush=True)
         if row.get("detail"):
             print(row["detail"])
-        if failed:
+        if failed and not args.all:
             # Keep the browser verdict and log location even if the observer fails.
             break
         if row["status"] != "PASS":
-            proof["status"] = row["status"]
-            reason = check.get("hint") or row.get("reason") or f"inspect {index}.out and {index}.err"
+            if not failed:
+                proof["status"] = row["status"]
+                reason = check.get("hint") or row.get("reason") or f"inspect {index}.out and {index}.err"
+            # A health run records every check, unless the environment itself is not ready.
+            if args.all and check["kind"] != "preflight":
+                failed = True
+                continue
             if index + 1 < len(selected) and selected[index + 1].get("observe_after") == check["name"]:
                 failed = True
                 continue
             break
     else:
-        if selected:
+        if selected and not failed:
             if uncovered or state["dirty"]:
                 proof["status"] = "PARTIAL"
                 reason = f"{len(uncovered)} uncovered paths, dirty={state['dirty']}"
@@ -346,7 +357,7 @@ def run(root, args, state, selected, uncovered, folder, history=None):
         except ERRORS as error:
             proof["status"], reason = "UNVERIFIED", str(error)
             break
-    if snapshot(root, args.base, args.profile) != state:
+    if dict(snapshot(root, args.base, args.profile), **({"all": True} if args.all else {})) != state:
         proof["status"], reason = "UNVERIFIED", "checkout or profile changed during run"
     proof.update(seconds=round(time.monotonic()-start, 3), reason=reason, extra=extra_evidence(folder))
     if history is not None:
