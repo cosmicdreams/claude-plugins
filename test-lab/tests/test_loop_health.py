@@ -41,8 +41,17 @@ class Summary(unittest.TestCase):
         self.assertEqual(unit["missing"], ["A/gone"])
         self.assertEqual(unit["new"], ["A/new"])
         self.assertEqual(unit["statuses"], ["FAIL", "PASS"])
+        self.assertEqual(unit["skipped"], [])
         self.assertEqual(draft["checks"][0]["cases"], ["A/new", "A/one", "A/two"])
         self.assertEqual(config["checks"][0]["cases"], ["A/one", "A/two", "A/gone"])
+
+    def test_cases_skipped_in_every_run_are_reported(self):
+        config = {"checks": [dict(name="unit", kind="junit", paths=["*"], argv=["x"],
+                                  cases=["A/one", "A/two", "A/new"])]}
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = [run_folder(tmp, 1, "<skipped/>", "FAIL"), run_folder(tmp, 2, "<skipped/>", "FAIL")]
+            checks, _ = summarize(config, runs)
+        self.assertEqual(checks[0]["skipped"], ["A/two"])
 
     def test_consistent_failure_is_not_flaky(self):
         config = {"checks": [dict(name="unit", kind="junit", paths=["*"], argv=["x"],

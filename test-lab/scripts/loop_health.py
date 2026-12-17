@@ -87,6 +87,7 @@ def summarize(config, runs):
             expected = set(check["cases"])
             entry["flaky"] = sorted(n for n, o in seen.items() if "passed" in o and "failed" in o)
             entry["failing"] = sorted(n for n, o in seen.items() if "failed" in o and "passed" not in o)
+            entry["skipped"] = sorted(n for n, o in seen.items() if set(o) == {"skipped"})
             entry["missing"] = sorted(expected - set(seen))
             entry["new"] = sorted(set(seen) - expected)
             if seen and (entry["missing"] or entry["new"]):
@@ -105,6 +106,8 @@ def report_text(workspace, base, head, runs, checks):
                            ("missing", "in profile, not run"), ("new", "ran, not in profile")):
             for name in c.get(key, []):
                 lines.append(f"    {label}: {name}")
+        if c.get("skipped"):
+            lines.append(f"    skipped every run: {len(c['skipped'])} cases, for example {c['skipped'][0]}")
         for problem in c.get("unreadable", []):
             lines.append(f"    unreadable report: {problem}")
     return "\n".join(lines) + "\n"
@@ -130,7 +133,7 @@ def health(workspace, night, out, runs_wanted):
     runs = [prove(tree, profile, base) for _ in range(runs_wanted)]
     checks, draft = summarize(json.loads(raw), runs)
     healthy = all(p["status"] == "PASS" for _, p in runs) and not any(
-        c.get(k) for c in checks for k in ("flaky", "failing", "missing", "new"))
+        c.get(k) for c in checks for k in ("flaky", "failing", "skipped", "missing", "new"))
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     report = dict(workspace=str(workspace), base=base, head=head, healthy=healthy,
                   runs=[dict(folder=str(f), status=p["status"], seconds=p["seconds"]) for f, p in runs],
