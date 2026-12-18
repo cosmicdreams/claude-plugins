@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Orientation</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<style>
+  /* Defect: the heading and its content vanish in landscape on a phone. */
+  @media (orientation: landscape) and (max-height: 450px) { h1, #portrait-only { display: none; } }
+</style>
+<main>
+  <h1>Orientation</h1>
+  <p id="portrait-only">Rotate your phone to portrait to read this.</p>
+</main></html>

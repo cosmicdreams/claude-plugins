@@ -1,5 +1,9 @@
 # Changelog
 
+## 5.1.1 — 2026-12-07
+
+- `install` dependency map lists what `test-lab:assess-accessibility` needs: a licensed Screaming Frog SEO Spider, DDEV, and its own Playwright browsers.
+
 ## 5.1.0 — 2026-11-27
 
 - `create-worktree`: in T3 Code, a worktree for a Jira key links the thread to the issue with `link_issue` once the input is validated.

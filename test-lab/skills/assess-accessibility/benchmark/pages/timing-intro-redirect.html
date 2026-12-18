@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Focus redirect while the intro plays</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  a { color: #0b4ea2; }
+  a:focus, input:focus { outline: 3px solid #0b4ea2; outline-offset: 2px; }
+  input { font: inherit; border: 1px solid #333; padding: 4px; }
+  @keyframes intro { from { opacity: 0.2; } to { opacity: 1; } }
+  #banner { animation: intro 0.4s ease 5s both; }
+</style>
+<main>
+  <h1>Focus redirect while the intro plays</h1>
+  <p id="banner">Welcome to the airport.</p>
+  <p><a id="departures" href="#d">Departures</a></p>
+  <p><label for="flight">Find a flight</label> <input id="flight"></p>
+</main>
+<script>
+  // Timing trap: a late script that acts only once, while the 5 s intro animation runs: focusing
+  // Departures sends focus to the flight search. Once the intro has finished it never does again,
+  // so a check run on the settled page sees no change of context.
+  let intro = true;
+  document.getElementById('banner').addEventListener('animationend', () => { intro = false; });
+  document.getElementById('departures').addEventListener('focus', () => {
+    if (intro) setTimeout(() => document.getElementById('flight').focus(), 10);
+  });
+</script></html>

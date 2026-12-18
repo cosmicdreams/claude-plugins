@@ -1,0 +1,293 @@
+{
+  "crawlConfig": {
+    "crawlerMode": "RENDER",
+    "inspectAccessibility": true,
+    "crawlExternalLinks": false,
+    "storeExternalLinks": false,
+    "followInternalNoFollow": true,
+    "respectNoindex": false,
+    "robotsTxtMode": "IGNORE_AND_REPORT",
+    "crawlSitemaps": false,
+    "allowRenderScreenShots": false,
+    "crawlTotalLimit": 20000,
+    "renderWindowConfig": {
+      "width": 1280,
+      "height": 800,
+      "isMobile": false,
+      "touchEnabled": false
+    },
+    "crawlCSS": true,
+    "crawlJavaScript": true
+  },
+  "excludeManager": {
+    "rawExcludeListString": "^https?://[^/]+/(?:user|admin)(?:[/?#].*)?$\n^https?://[^/]+/media/oembed(?:[/?#].*)?$"
+  },
+  "customExtractionConfig": {
+    "filters": [
+      {
+        "name": "video",
+        "extractionType": "XPATH",
+        "expression": "count(//video)",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "audio",
+        "extractionType": "XPATH",
+        "expression": "count(//audio)",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "captions",
+        "extractionType": "XPATH",
+        "expression": "count(//track[@kind='captions' or @kind='subtitles'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "media_iframe",
+        "extractionType": "XPATH",
+        "expression": "count(//iframe[contains(@src,'youtube') or contains(@src,'youtu.be') or contains(@src,'/media/oembed') or contains(@src,'vimeo') or contains(@src,'brightcove') or contains(@src,'kaltura') or contains(@src,'wistia')])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "iframe",
+        "extractionType": "XPATH",
+        "expression": "count(//iframe)",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "autoplay",
+        "extractionType": "XPATH",
+        "expression": "count(//*[@autoplay])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "form",
+        "extractionType": "XPATH",
+        "expression": "count(//form)",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input",
+        "extractionType": "XPATH",
+        "expression": "count(//input[not(@type='hidden') and not(@type='submit') and not(@type='button')] | //select | //textarea)",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "personal_input",
+        "extractionType": "XPATH",
+        "expression": "count(//input[@type='email' or @type='tel' or contains(@name,'name') or contains(@name,'mail') or contains(@name,'phone') or contains(@name,'address') or contains(@name,'zip')])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "search",
+        "extractionType": "XPATH",
+        "expression": "count(//form[@role='search' or contains(@action,'search')] | //input[@type='search'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "accesskey",
+        "extractionType": "XPATH",
+        "expression": "count(//*[@accesskey])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "meta_refresh",
+        "extractionType": "XPATH",
+        "expression": "count(//meta[translate(@http-equiv,'REFSH','refsh')='refresh'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "body_class",
+        "extractionType": "XPATH",
+        "expression": "//body/@class",
+        "dataType": "INNER_TEXT"
+      },
+      {
+        "name": "track",
+        "extractionType": "XPATH",
+        "expression": "count(//track)",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "marquee_blink",
+        "extractionType": "XPATH",
+        "expression": "count(//marquee | //blink)",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "autocomplete",
+        "extractionType": "XPATH",
+        "expression": "count(//*[@autocomplete])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "lang_elements",
+        "extractionType": "XPATH",
+        "expression": "count(//*[@lang])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "pdf_links",
+        "extractionType": "XPATH",
+        "expression": "count(//a[contains(translate(@href,'PDF','pdf'),'.pdf')])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "nav_landmark",
+        "extractionType": "XPATH",
+        "expression": "count(//nav[not(@role) or @role='navigation'] | //*[@role='navigation'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "error_heading",
+        "extractionType": "XPATH",
+        "expression": "//main//h1 | //*[@role='main']//h1",
+        "dataType": "INNER_TEXT"
+      },
+      {
+        "name": "stylesheet_href",
+        "extractionType": "XPATH",
+        "expression": "//link[contains(concat(' ',normalize-space(@rel),' '),' stylesheet ') and not(@disabled) and not(@media='print')]/@href",
+        "dataType": "INNER_TEXT"
+      },
+      {
+        "name": "input_button",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='button'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_checkbox",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='checkbox'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_color",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='color'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_date",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='date'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_datetime-local",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='datetime-local'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_email",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='email'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_file",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='file'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_hidden",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='hidden'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_image",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='image'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_month",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='month'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_number",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='number'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_password",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='password'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_radio",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='radio'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_range",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='range'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_reset",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='reset'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_search",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='search'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_submit",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='submit'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_tel",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='tel'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_time",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='time'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_url",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='url'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_week",
+        "extractionType": "XPATH",
+        "expression": "count(//input[translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='week'])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "input_text",
+        "extractionType": "XPATH",
+        "expression": "count(//input[not(@type) or translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')='text' or translate(@type,'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')=''])",
+        "dataType": "FUNCTION_VALUE"
+      },
+      {
+        "name": "error_body",
+        "extractionType": "XPATH",
+        "dataType": "FUNCTION_VALUE",
+        "expression": "count(//*[self::main or @role='main']//*[self::h1 or self::h2 or self::p][normalize-space(.)='Access denied' or normalize-space(.)='Page not found' or starts-with(normalize-space(.),'You are not authorized to access this page')])"
+      }
+    ]
+  }
+}

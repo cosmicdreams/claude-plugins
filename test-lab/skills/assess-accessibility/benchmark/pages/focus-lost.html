@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Focus lost to the page</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<main>
+  <h1>Focus lost to the page</h1>
+  <p><a href="#a">Before the drop</a></p>
+  <!-- Planted: taking focus, the button blurs itself, so focus falls to the page body. -->
+  <button type="button" id="drop">Drops focus</button>
+  <p><a href="#b">After the drop</a></p>
+</main>
+<script>document.getElementById('drop').addEventListener('focus', event => event.target.blur());</script></html>

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Text resize and spacing</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<style>
+  html { font-size: 16px; }
+  #zoom { font-size: 1rem; height: 22px; overflow: hidden; max-width: 600px; }
+  #zoom span { display: block; }
+  #spacing { width: 150px; overflow: hidden; white-space: nowrap; }
+  #fluid { max-width: 40em; }
+</style>
+<main>
+  <h1>Text resize and spacing</h1>
+  <!-- Defect: a fixed-height box clips its second line at 200% text. -->
+  <div id="zoom"><span>Opening hours</span><span>Daily from six until midnight</span></div>
+  <!-- Defect: a fixed-width, unwrapped label is clipped with WCAG text spacing. -->
+  <p id="spacing">Spacing sample text</p>
+  <!-- Clean: fluid text reflows at any size. -->
+  <p id="fluid">Fluid paragraph that wraps freely at any text size or spacing.</p>
+</main></html>

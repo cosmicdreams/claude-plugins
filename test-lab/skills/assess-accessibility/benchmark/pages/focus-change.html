@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Focus changes</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<main>
+  <h1>Focus changes</h1>
+  <!-- Defect: taking focus changes the address. -->
+  <button type="button" id="focus-move">Moves focus</button>
+  <!-- Clean: pulls focus into an off-screen field after a delay, as an expanding search does. -->
+  <button type="button" id="deferred">Delayed focus</button>
+  <input id="deferred-target" aria-label="Off-screen field" style="position:absolute;left:-9999px">
+  <button type="button">Plain button</button>
+  <p id="target">Target</p>
+</main>
+<script>
+  document.getElementById('focus-move').addEventListener('focus', () => { location.hash = 'target'; });
+  document.getElementById('deferred').addEventListener('focus', () => {
+    setTimeout(() => document.getElementById('deferred-target').focus(), 250);
+  });
+</script></html>

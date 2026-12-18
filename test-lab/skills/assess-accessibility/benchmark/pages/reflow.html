@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Reflow</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<style>
+  #fixed { width: 640px; border: 1px solid #333; }
+  .scroller { overflow-x: auto; }
+  .scroller table { width: 700px; border-collapse: collapse; }
+</style>
+<main>
+  <h1>Reflow</h1>
+  <!-- Defect: a fixed 640 px box forces horizontal scrolling at 320 px. -->
+  <div id="fixed">Fixed width announcement banner</div>
+  <!-- Clean: a wide data table in its own scroll container is an exception. -->
+  <div class="scroller"><table><tr><th>Flight</th><th>Gate</th><th>Status</th><th>Time</th></tr>
+    <tr><td>BA 212</td><td>E7</td><td>On time</td><td>18:40</td></tr></table></div>
+</main></html>

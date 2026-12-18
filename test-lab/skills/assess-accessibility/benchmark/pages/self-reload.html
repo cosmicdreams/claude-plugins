@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Reloads itself</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<main>
+  <h1>Reloads itself</h1>
+  <!-- Planted: the page reloads three seconds after loading, with no warning and no control. -->
+  <p>Departures update automatically.</p>
+</main>
+<script>setTimeout(() => location.reload(), 3000);</script></html>
