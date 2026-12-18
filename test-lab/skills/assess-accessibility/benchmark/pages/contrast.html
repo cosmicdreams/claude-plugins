@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Contrast</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<style>
+  #low-text { color: #aaa; }
+  #large-ok { color: #8a8a8a; font-size: 24px; font-weight: bold; }
+  #low-focus:focus { outline: 2px solid #eee; outline-offset: 2px; }
+  #good-focus:focus { outline: 2px solid #1a5fb4; outline-offset: 2px; }
+</style>
+<main>
+  <h1>Contrast</h1>
+  <!-- Defect: grey text at about 2.3:1. -->
+  <p id="low-text">Low contrast text sample</p>
+  <!-- Clean: large bold text at about 3.4:1 meets the 3:1 large-text threshold. -->
+  <p id="large-ok">Large text that passes</p>
+  <p id="body-ok">Body text in near black</p>
+  <!-- Defect: a focus outline at about 1.2:1 against white. -->
+  <button type="button" id="low-focus">Pale focus outline</button>
+  <!-- Clean: a blue focus outline well over 3:1. -->
+  <button type="button" id="good-focus">Blue focus outline</button>
+</main></html>

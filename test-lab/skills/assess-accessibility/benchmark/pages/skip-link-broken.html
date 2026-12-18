@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Broken skip link</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<!-- Defect: the skip link points at an id that does not exist, and the page has no landmarks. -->
+<a class="skip" href="#main-content">Skip to main content</a>
+<div><a href="#a">Arrivals</a> <a href="#b">Departures</a> <a href="#c">Parking</a></div>
+<div>
+  <h1>Broken skip link</h1>
+  <p><a href="#d">First link in the content</a></p>
+</div></html>

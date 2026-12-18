@@ -47,6 +47,7 @@
   --status-check-bg: var(--color-tint-yellow);
   --status-pass: var(--color-tertiary);
   --status-na: var(--color-text-muted);
+  --status-proposed: var(--color-primary);
   --focus: var(--color-secondary);
 }
 
@@ -134,10 +135,14 @@ p { margin: 0 0 var(--space-md); }
 .progress__verdict { font-weight: 600; color: var(--color-text-strong); }
 .progress__counts { color: var(--color-text-soft); font-variant-numeric: tabular-nums; }
 .progress__counts strong { color: var(--color-text-strong); font-weight: 600; }
-.progress__bar { display: flex; gap: 2px; height: 10px; }
+.progress__bar { display: flex; gap: 2px; height: 10px; min-width: 7rem; }
 .seg { display: block; min-width: 2px; }
 .seg--pass { background: var(--color-surface); box-shadow: inset 0 0 0 2px var(--status-pass); }
 .seg--fail { background: var(--status-fail); }
+.seg--proposed {
+  background: linear-gradient(135deg, var(--status-proposed) 0 50%, var(--color-surface) 50% 100%);
+  box-shadow: inset 0 0 0 1px var(--status-proposed);
+}
 .seg--check {
   background: var(--status-check-bg)
     repeating-linear-gradient(135deg, var(--status-check) 0 1.5px, transparent 1.5px 5px);
@@ -157,6 +162,9 @@ p { margin: 0 0 var(--space-md); }
   border: 1px solid var(--color-border);
   font-size: var(--font-body-sm-size);
 }
+
+.coverage-banner--info { background: var(--color-tint-blue); color: var(--color-primary); }
+.coverage-banner strong { font-weight: 600; }
 
 h2.section {
   font-size: var(--font-h2-size); font-weight: 600; line-height: 1.3;
@@ -182,6 +190,11 @@ h2.section {
 }
 .mark--pass { box-shadow: inset 0 0 0 2px var(--status-pass); }
 .mark--na { border: 1.5px dashed var(--status-na); }
+/* Proposed: half filled, half decided. */
+.mark--proposed {
+  background: linear-gradient(135deg, var(--status-proposed) 0 50%, var(--color-surface) 50% 100%);
+  box-shadow: inset 0 0 0 1.5px var(--status-proposed);
+}
 
 /* ── Verdict strip ──────────────────────────────────────────────── */
 .verdict {
@@ -236,6 +249,7 @@ h2.section {
   box-shadow: inset 0 0 0 2px var(--status-check);
 }
 .cell .mark--na { border-width: 2px; }
+.cell .mark--proposed { box-shadow: inset 0 0 0 2px var(--status-proposed); }
 .cell__id { font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
 .cell:hover { background: var(--color-surface-alt); color: var(--color-text-strong); }
 .cell:hover .cell__id { text-decoration: underline; }
@@ -271,6 +285,28 @@ h2.section {
 .item__key span { color: var(--color-text-muted); }
 .item__body h4, .item__body .item__h { margin: 0 0 var(--space-xs); font-size: 1rem; font-weight: 600; color: var(--color-text-strong); }
 .item__body p { margin: 0 0 var(--space-sm); font-size: var(--font-body-sm-size); }
+.item__key .jira { font-family: var(--font-mono); font-size: 0.8125rem; font-weight: 600; }
+.item__crit { display: block; margin-top: var(--space-xs); font-size: var(--font-label-size); }
+.item__crit a { display: inline; font-size: inherit; font-weight: 400; }
+.tag {
+  display: inline-block; padding: 1px var(--space-sm); border-radius: var(--rounded-sm);
+  background: var(--color-surface-alt); color: var(--color-text-strong);
+  font-size: var(--font-label-size); font-weight: 600; line-height: 1.5;
+}
+.tag--new, .item__key .tag--new { background: var(--color-tint-mint); color: var(--color-tertiary); }
+.tag--regression, .item__key .tag--regression { background: var(--color-tint-yellow); color: var(--color-severity-warning-text); }
+.flag {
+  display: inline-block; margin: 0 0 var(--space-xs) !important; padding: 1px var(--space-sm);
+  border-radius: var(--rounded-sm); background: var(--color-tint-yellow);
+  color: var(--color-severity-warning-text); font-size: var(--font-label-size) !important; font-weight: 600;
+}
+.subhead {
+  font-size: var(--font-h3-size); font-weight: 600; color: var(--color-text-strong);
+  margin: var(--space-xl) 0 0; padding-bottom: var(--space-sm);
+  border-bottom: 2px solid var(--color-text-strong);
+}
+code { font-family: var(--font-mono); font-size: 0.8125rem; overflow-wrap: anywhere; }
+.vt { min-width: 420px; max-width: 34rem; table-layout: auto; margin-bottom: var(--space-sm); }
 .tickets { list-style: none; margin: 0; padding: 0; font-size: var(--font-body-sm-size); }
 .tickets li { display: grid; grid-template-columns: 5.25rem 1fr; gap: var(--space-sm); padding: 1px 0; }
 .tickets a, .tks a { font-family: var(--font-mono); font-size: 0.8125rem; white-space: nowrap; }
@@ -320,7 +356,7 @@ h2.section {
   padding: var(--space-sm) 0; border-top: 1px solid var(--color-border);
 }
 .facts dt { font-weight: 600; color: var(--color-text-strong); }
-.facts dd { margin: 0; }
+.facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .pages { margin: var(--space-sm) 0 0; padding-left: 1.1em; columns: 3; column-gap: var(--space-lg); }
 
 .footer {
@@ -341,7 +377,7 @@ h2.section {
   .board__row, .item, .facts > div, .sevkey div { grid-template-columns: 1fr; gap: var(--space-xs); }
   .board__row { gap: var(--space-sm); }
   .board__cells { gap: var(--space-sm) var(--space-md); }
-  .pages { columns: 2; }
+  .pages { columns: 1; }
 }
 
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
@@ -364,7 +400,10 @@ h2.section {
   .cell { width: 40px; }
   .cell .mark { width: 22px; height: 22px; }
   .page-body { padding-top: var(--space-lg); padding-bottom: 0; }
-  h2.section { margin-top: var(--space-lg); }
+  .coverage-banner--info { background: var(--color-tint-blue); color: var(--color-primary); }
+.coverage-banner strong { font-weight: 600; }
+
+h2.section { margin-top: var(--space-lg); }
   .verdict { padding: var(--space-sm) 0; }
   .screen-only { display: none; }
   h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
@@ -374,7 +413,10 @@ h2.section {
   .item__h, .item__body h4 { break-after: auto; }
   .board__p { break-after: auto; page-break-after: auto; }
   section[aria-labelledby="detail-h"] { break-before: page; page-break-before: always; }
-  section[aria-labelledby="detail-h"] h2.section { margin-top: 0; }
+  section[aria-labelledby="detail-h"] .coverage-banner--info { background: var(--color-tint-blue); color: var(--color-primary); }
+.coverage-banner strong { font-weight: 600; }
+
+h2.section { margin-top: 0; }
   .criteria { min-width: 0; font-size: 7.5pt; }
   .criteria thead { display: table-header-group; }
   .tr-p, .tr-g { break-after: avoid; page-break-after: avoid; }
@@ -382,6 +424,7 @@ h2.section {
   .criteria td a { color: inherit; text-decoration: none; }
   .page-header__scope a::after, .facts a::after { content: " (" attr(href) ")"; font-size: 0.85em; }
   .footer { background: none; border-top: 1px solid var(--color-border); }
+  .tr-c .sev, .criteria tbody .num { white-space: normal; }
 }
 
 

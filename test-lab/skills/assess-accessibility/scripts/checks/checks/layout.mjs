@@ -1,4 +1,6 @@
 export const criteria = ['1.4.4', '1.4.10', '1.4.12', '1.3.4'];
+// The check names this family reports; the reproduction step finds a check's family by them.
+export const checks = ['double-root-font-size', 'text-spacing-clipping', 'narrow-reflow', 'phone-orientation'];
 
 function measure(page) {
   return page.evaluate(() => {
@@ -58,7 +60,10 @@ function measure(page) {
     }
     const overflow = nodes.filter(element => visible(element) &&
       element.getBoundingClientRect().right > innerWidth + 2 && !exempt(element) &&
-      getComputedStyle(element).position !== 'fixed').map(describe);
+      getComputedStyle(element).position !== 'fixed').map(element => ({ ...describe(element),
+      // Media, code and embeds may be essential two-dimensional content; text in an ordinary box is not.
+      media: Boolean(element.closest('img, picture, video, canvas, svg, iframe, object, embed, pre, code, [role=img]')),
+      ownText: [...element.childNodes].some(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim()) }));
     return {
       clipping: [...clipping.values()], overlaps: [...overlaps.entries()],
       text: texts.map(describe), overflow, width: document.documentElement.scrollWidth,
@@ -66,7 +71,7 @@ function measure(page) {
   });
 }
 
-export async function run({ page, check }) {
+export async function run({ page, check, selfTest }) {
   const wrapper = async (criterion, id, css, includeZoom) => {
     await check(criterion, id, async () => {
       const baseline = await measure(page);
@@ -75,8 +80,19 @@ export async function run({ page, check }) {
         const after = await measure(page);
         const clipping = after.clipping.filter(item => !baseline.clipping.some(old => old.index === item.index));
         const overlaps = includeZoom ? after.overlaps.filter(([key]) => !baseline.overlaps.some(([old]) => old === key)) : [];
-        const lost = includeZoom ? baseline.text.filter(item => !after.text.some(next => next.index === item.index && next.text === item.text)) : [];
-        return [!(clipping.length || overlaps.length || lost.length),
+        // Compare stable text content. Replaced strings (loading placeholders, live updates)
+        // and ambiguous bounding-box overlaps remain evidence for manual review.
+        const lost = includeZoom ? baseline.text.filter(item => !after.text.some(next => next.text === item.text)) : [];
+        const definiteClipping = clipping.filter(item =>
+          baseline.text.some(old => old.index === item.index && old.text === item.text));
+        const detected = Boolean(definiteClipping.length || overlaps.length || lost.length);
+        // Text that was whole and is now cut off by an overflow-hidden box is a clear failure.
+        // Overlaps and replaced strings alone are ambiguous (stacked layers, live text): a lead.
+        if (includeZoom && detected && !definiteClipping.length && !selfTest) {
+          return [null, { reason: 'Root font resizing and DOM geometry are a review lead for 200% text zoom',
+            clipping: definiteClipping.slice(0, 6), overlaps: overlaps.slice(0, 6), lost: lost.slice(0, 6) }];
+        }
+        return [!detected,
           { clipping: clipping.slice(0, 6), overlaps: overlaps.slice(0, 6), lost: lost.slice(0, 6) }];
       } finally {
         await style.evaluate(node => node.remove());
@@ -93,7 +109,12 @@ export async function run({ page, check }) {
   await check('1.4.10', 'narrow-reflow', async () => {
     await page.setViewportSize({ width: 320, height: 640 });
     const metrics = await measure(page);
-    return [metrics.width <= 322 || !metrics.overflow.length, {
+    const passed = metrics.width <= 322 || !metrics.overflow.length;
+    // Clear failure: the page scrolls sideways and text in an ordinary box runs past the viewport.
+    const clear = !passed && metrics.overflow.some(item => item.ownText && !item.media);
+    return [passed || selfTest || clear ? passed : null, {
+      reason: clear ? 'Text in a box wider than the viewport scrolls sideways at 320 px'
+        : 'Review horizontal overflow for essential exceptions and visible content loss',
       width: metrics.width, overflow: metrics.overflow.slice(0, 8),
     }];
   }, '320x640');

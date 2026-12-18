@@ -3,8 +3,11 @@
 Fixture CSV headers are the literal headers Screaming Frog SEO Spider 25.1.0 wrote on
 2026-11-24, including the UTF-8 byte-order mark.
 """
+import contextlib
 import csv
+import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -186,13 +189,75 @@ class Reducer(Base):
         self.assertEqual(rows["1.2.2"]["status"], "needs_manual_check")
 
     def test_decisive_check_needs_every_template_in_three_browsers(self):
+        _, rows = run(checks=check_rows("1.4.12"))
+        self.assertEqual(rows["1.4.12"]["status"], "compliant")
+        _, rows = run(checks=check_rows("1.4.12", browsers=("chromium", "firefox")))
+        self.assertEqual(rows["1.4.12"]["status"], "needs_manual_check")
+        _, rows = run(checks=check_rows("1.4.12", paths=["/", "/news/a"]))
+        self.assertEqual(rows["1.4.12"]["status"], "needs_manual_check")
+        _, rows = run(checks=check_rows("1.4.12") + check_rows("1.4.12", "inconclusive", ("webkit",), ["/"]))
+        self.assertEqual(rows["1.4.12"]["status"], "needs_manual_check")
+
+    def test_partial_check_passing_everywhere_proposes_a_pass_never_compliant(self):
+        baseline, _ = run()
+        for sc in C.PROPOSED_PASS_CHECKS:
+            report, rows = run(checks=check_rows(sc))
+            self.assertEqual(rows[sc]["status"], "proposed", sc)
+            self.assertEqual(rows[sc]["proposal"]["proposed"], "pass")
+            self.assertEqual(rows[sc]["proposal"]["source"], "automated")
+            self.assertEqual(report["summary"]["proposed_pass"], 1)
+            self.assertEqual(report["summary"]["compliant"], baseline["summary"]["compliant"])
+
+    def test_proposed_pass_needs_every_page_state_in_three_browsers(self):
+        _, rows = run(checks=check_rows("1.4.4", browsers=("chromium", "firefox")))
+        self.assertEqual(rows["1.4.4"]["status"], "needs_manual_check")
+        _, rows = run(checks=check_rows("1.4.4") + check_rows("1.4.4", "inconclusive", ("webkit",), ["/"]))
+        self.assertEqual(rows["1.4.4"]["status"], "needs_manual_check")
+        _, rows = run(checks=check_rows("1.4.4", paths=["/", "/news/a"]))
+        self.assertEqual(rows["1.4.4"]["status"], "needs_manual_check")
+        # A scripted state the check passed in two browsers but never read in WebKit.
+        state = [{**r, "state": "Filter open"} for r in check_rows("1.4.4", browsers=("chromium", "firefox"), paths=["/"])]
+        _, rows = run(checks=check_rows("1.4.4") + state)
+        self.assertEqual(rows["1.4.4"]["status"], "needs_manual_check")
+        state += [{**r, "state": "Filter open"} for r in check_rows("1.4.4", browsers=("webkit",), paths=["/"])]
+        _, rows = run(checks=check_rows("1.4.4") + state)
+        self.assertEqual(rows["1.4.4"]["status"], "proposed")
+        self.assertIn("1 scripted state", rows["1.4.4"]["evidence"])
+
+    def test_proposed_pass_is_confirmed_by_a_person_and_a_failure_still_proposes_a_fail(self):
+        manual = {"reviews": [{"confirms": "1.4.13", "reviewer": "R", "date": "2026-12-07"}]}
+        _, rows = run(checks=check_rows("1.4.13"), manual=manual)
+        self.assertEqual(rows["1.4.13"]["status"], "compliant")
+        _, rows = run(checks=check_rows("1.4.13") + check_rows("1.4.13", "fail", ("firefox",), ["/about"]))
+        self.assertEqual(rows["1.4.13"]["status"], "proposed")
+        self.assertEqual(rows["1.4.13"]["proposal"]["proposed"], "fail")
+
+    def test_focus_order_jump_is_a_lead_that_keeps_the_proposed_pass(self):
+        jump = [{**r, "check": "focus-order-visual-jump", "result": "inconclusive"}
+                for r in check_rows("2.4.3", browsers=("chromium",), paths=["/about"])]
+        _, rows = run(checks=check_rows("2.4.3") + jump)
+        self.assertEqual(rows["2.4.3"]["status"], "proposed")
+        self.assertEqual(rows["2.4.3"]["proposal"]["proposed"], "pass")
+        self.assertIn("Focus moves well up the page within one region on 1 sampled page-state", " ".join(rows["2.4.3"]["leads"]))
+
+    def test_focus_lost_to_the_body_proposes_a_fail_not_a_pass(self):
+        lost = [{**r, "check": "focus-lost-to-body"} for r in check_rows("2.4.3", "fail", ("webkit",), ["/about"])]
+        report, rows = run(checks=check_rows("2.4.3") + lost)
+        self.assertEqual(rows["2.4.3"]["proposal"]["proposed"], "fail")
+        cause = next(c for c in report["root_causes"] if c["rule"] == "focus-lost-to-body")
+        self.assertIn("lose their place", cause["consequence"])
+
+    def test_motion_flash_timing_and_form_checks_propose_fails(self):
+        for sc, check_id in (("2.2.2", "auto-moving-content"), ("2.3.1", "flash-threshold"),
+                             ("2.2.1", "self-navigation"), ("3.3.1", "form-error-text")):
+            rows = [{**r, "check": check_id} for r in check_rows(sc, "fail", ("chromium",), ["/about"])]
+            report, crit = run(checks=rows)
+            self.assertEqual(crit[sc]["status"], "proposed", sc)
+            self.assertEqual(crit[sc]["proposal"]["proposed"], "fail", sc)
+            self.assertIn(C.CONSEQUENCE_CHECK[check_id], [c["consequence"] for c in report["root_causes"]])
+
+    def test_orientation_pass_is_never_decided_by_the_shallow_check(self):
         _, rows = run(checks=check_rows("1.3.4"))
-        self.assertEqual(rows["1.3.4"]["status"], "compliant")
-        _, rows = run(checks=check_rows("1.3.4", browsers=("chromium", "firefox")))
-        self.assertEqual(rows["1.3.4"]["status"], "needs_manual_check")
-        _, rows = run(checks=check_rows("1.3.4", paths=["/", "/news/a"]))
-        self.assertEqual(rows["1.3.4"]["status"], "needs_manual_check")
-        _, rows = run(checks=check_rows("1.3.4") + check_rows("1.3.4", "inconclusive", ("webkit",), ["/"]))
         self.assertEqual(rows["1.3.4"]["status"], "needs_manual_check")
 
     def test_non_decisive_passing_check_is_a_lead(self):
@@ -200,11 +265,19 @@ class Reducer(Base):
         self.assertEqual(rows["2.4.7"]["status"], "needs_manual_check")
         self.assertIn("Browser checks passed", rows["2.4.7"]["evidence"])
 
-    def test_browser_check_failure_fails_unless_dismissed(self):
+    def test_browser_check_failure_proposes_a_fail_until_confirmed_or_dismissed(self):
         fail = check_rows("2.4.7", "fail", ("firefox",), ["/about"])
-        _, rows = run(checks=fail)
+        report, rows = run(checks=fail)
+        self.assertEqual(rows["2.4.7"]["status"], "proposed")
+        self.assertEqual(rows["2.4.7"]["proposal"]["source"], "automated")
+        self.assertEqual(rows["2.4.7"]["pages_affected"], 1)
+        self.assertNotIn("severity", rows["2.4.7"])
+        self.assertEqual(report["summary"]["proposed_fail"], 1)
+        self.assertNotEqual(report["score"]["verdict"], "Does not conform")
+        _, rows = run(checks=fail, manual={"reviews": [{"confirms": "2.4.7", "reviewer": "R", "date": "2026-12-04",
+                                                        "severity": "Medium"}]})
         self.assertEqual(rows["2.4.7"]["status"], "not_compliant")
-        self.assertEqual(rows["2.4.7"]["templates_affected"], 1)
+        self.assertEqual(rows["2.4.7"]["severity"], "Medium")
         manual = {"dismissals": [{"criterion": "2.4.7", "page": "/about", "reason": "iframe"}]}
         _, rows = run(checks=fail, manual=manual)
         self.assertEqual(rows["2.4.7"]["status"], "needs_manual_check")
@@ -232,7 +305,7 @@ class Reducer(Base):
         self.assertEqual(s["verdict"], "Conformance not established")
         self.assertEqual(s["failing"], 0)
         self.assertLess(s["proven"], 25)
-        self.assertEqual(s["assurance"], round(s["proven"] / 50, 2))
+        self.assertNotIn("assurance", s)
 
     def test_any_failure_means_does_not_conform(self):
         report, _ = run([violation("image-alt")])
@@ -270,6 +343,98 @@ class Outputs(Base):
         md = compare.markdown(before, after)
         self.assertIn("| 1.4.3 Contrast (Minimum) | Not compliant | Needs manual check |", md)
         self.assertIn("Pages crawled", md)
+
+
+def cause(cid, severity="Medium", aliases=(), pages=1, templates=1, title=None):
+    return {"id": cid, "aliases": list(aliases), "title": title or cid, "source": "axe", "severity": severity,
+            "criteria": ["4.1.2"], "pages_affected": pages, "templates_affected": templates}
+
+
+def report(*causes, set_aside=()):
+    return {"site": "demo", "run_date": "2026-12-04", "baseline": "", "criteria": [],
+            "score": {"verdict": "v", "failing": 0, "proven": 0, "to_check": 0},
+            "coverage": {"pages_crawled": 1, "axe_ran_on": 1, "templates_sampled": 1, "browsers": ["chromium"]},
+            "root_causes": list(causes), "suppressed_causes": [{"id": i} for i in set_aside]}
+
+
+class CompareCauses(unittest.TestCase):
+    def folders(self, before, after):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        for name, rep in (("before", before), ("after", after)):
+            (tmp / name).mkdir()
+            (tmp / name / "report.json").write_text(json.dumps(rep))
+        return tmp / "before", tmp / "after"
+
+    def test_fixed_new_still_open_and_changed_reach_match_by_id_or_alias(self):
+        before = report(cause("axe-a"), cause("axe-b", pages=3), cause("old-c", severity="High"),
+                        cause("axe-gone", "High"), cause("axe-aside"))
+        after = report(cause("axe-a"), cause("axe-b", pages=1), cause("new-c", aliases=["old-c"], severity="High"),
+                       cause("axe-new", "High"), set_aside=["axe-aside"])
+        rc = compare.causes(before, after)
+        self.assertEqual([c["id"] for c in rc["fixed"]], ["axe-gone"])
+        self.assertEqual([c["id"] for c in rc["new"]], ["axe-new"])
+        self.assertEqual([c["id"] for c in rc["still_open"]], ["axe-a", "axe-b", "new-c"])
+        self.assertEqual([(c["id"], c["before"]["pages_affected"], c["after"]["pages_affected"])
+                          for c in rc["changed_reach"]], [("axe-b", 3, 1)])
+        self.assertEqual([c["id"] for c in rc["set_aside_in_after"]], ["axe-aside"])
+        self.assertEqual(rc["new_high"], ["axe-new"])
+
+    def test_fail_on_new_high_exits_1_and_writes_both_files(self):
+        before_dir, after_dir = self.folders(report(cause("axe-fixed", "High"), cause("axe-open")),
+                                             report(cause("axe-open"), cause("axe-new", "High")))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+            code = compare.main([str(before_dir), str(after_dir), "--fail-on", "new-high"])
+        self.assertEqual(code, 1)
+        self.assertIn("1 fixed, 1 new (1 Critical or High), 1 still open", buf.getvalue())
+        doc = json.loads((after_dir / "comparison.json").read_text())
+        self.assertEqual([c["id"] for c in doc["root_causes"]["fixed"]], ["axe-fixed"])
+        self.assertIn("### Fixed", (after_dir / "comparison.md").read_text())
+
+    def test_without_the_flag_or_with_only_a_medium_new_cause_it_exits_0(self):
+        before_dir, after_dir = self.folders(report(cause("axe-a")), report(cause("axe-a"), cause("axe-new", "High")))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(compare.main([str(before_dir), str(after_dir)]), 0)
+        before_dir, after_dir = self.folders(report(cause("axe-a")), report(cause("axe-a"), cause("axe-new", "Medium")))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(compare.main([str(before_dir), str(after_dir), "--fail-on", "new-high"]), 0)
+
+    def test_a_cause_where_the_after_run_did_not_look_is_not_retested_not_fixed(self):
+        def at(cid, source, pages=(), templates=(), states=()):
+            return {**cause(cid), "source": source, "pages": list(pages), "templates": list(templates),
+                    "state_pages": list(states)}
+        before = report(at("axe-crawled", "axe", ["/a"]), at("axe-uncrawled", "axe", ["/gone?x=1"]),
+                        at("check-sampled", "browser", ["/a"], ["node:page"]),
+                        at("check-unsampled", "browser", ["/b"], ["node:bio"]),
+                        at("check-state", "browser", ["/c"], ["node:other"], ["/c (filter opened)"]),
+                        at("contrast-unsampled", "contrast", ["/b"], ["node:bio"]), at("axe-merged", "axe", ["/a"]),
+                        cause("axe-host"))
+        after = report({**cause("axe-host"), "merged_ids": ["axe-host", "axe-merged"]})
+        after["representatives"] = [{"path": "/a", "template": "node:page"}]
+        sc = {"crawled": {"/a", "/c"}, "templates": {"node:page"}, "states": {"/c (filter opened)"}}
+        rc = compare.causes(before, after, sc)
+        self.assertEqual([c["id"] for c in rc["fixed"]], ["axe-crawled", "check-sampled", "check-state"])
+        self.assertEqual([c["id"] for c in rc["not_retested"]], ["axe-uncrawled", "check-unsampled", "contrast-unsampled"])
+        self.assertEqual([(c["id"], c["merged_into"]) for c in rc["merged_in_after"]], [("axe-merged", "axe-host")])
+        self.assertIn("3 fixed, 3 not retested (not crawled or sampled in the after run)", compare.markdown(before, after, sc))
+
+    def test_scope_reads_the_crawl_list_representatives_and_states_of_a_run_folder(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "discovery").mkdir()
+        (tmp / "inputs").mkdir()
+        (tmp / "discovery" / "crawl-list.txt").write_text("https://x.ddev.site/\nhttps://x.ddev.site/a?sort=1\n")
+        (tmp / "inputs" / "states.json").write_text(json.dumps({"pages": [{"path": "/r", "states": [{"name": "open"}]}]}))
+        sc = compare.scope({"representatives": [{"template": "front"}]}, tmp)
+        self.assertEqual(sc, {"crawled": {"/", "/a?sort=1"}, "templates": {"front"}, "states": {"/r (open)"}})
+        self.assertEqual(compare.scope({}, None), {"crawled": None, "templates": None, "states": set()})
+
+    def test_a_proposed_status_renders_in_the_status_change_table(self):
+        before, after = report(), report()
+        before["criteria"] = [{"id": "1.4.4", "name": "Resize Text", "status": "needs_manual_check"}]
+        after["criteria"] = [{"id": "1.4.4", "name": "Resize Text", "status": "proposed"}]
+        self.assertIn("| 1.4.4 Resize Text | Needs manual check | Proposed |", compare.markdown(before, after))
 
 
 if __name__ == "__main__":

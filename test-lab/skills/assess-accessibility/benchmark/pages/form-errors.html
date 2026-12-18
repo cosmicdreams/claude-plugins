@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Form errors</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<style>
+  .bad { border: 2px solid #d00; }
+  input { font: inherit; border: 1px solid #555; padding: 4px; }
+  .error { color: #a00; }
+  form { margin: 16px 0; }
+</style>
+<main>
+  <h1>Form errors</h1>
+  <!-- Clean: errors are text, tied to each field, and the email error says how to correct it. -->
+  <form id="text-errors-form" aria-label="Contact us" novalidate>
+    <p><label for="t-name">Name</label> <input id="t-name" name="t-name" required aria-describedby="t-name-error">
+      <span id="t-name-error" class="error"></span></p>
+    <p><label for="t-email">Email</label> <input id="t-email" name="t-email" type="email" required aria-describedby="t-email-error">
+      <span id="t-email-error" class="error"></span></p>
+    <button type="submit">Send</button>
+  </form>
+  <!-- Planted: an invalid submission only turns the field border red. -->
+  <form id="colour-errors-form" aria-label="Request a callback" novalidate>
+    <p><label for="c-name">Name</label> <input id="c-name" name="c-name" required></p>
+    <button type="submit">Call me</button>
+  </form>
+</main>
+<script>
+  document.getElementById('text-errors-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const name = document.getElementById('t-name'), email = document.getElementById('t-email');
+    const set = (field, message) => {
+      field.setAttribute('aria-invalid', String(Boolean(message)));
+      document.getElementById(field.id + '-error').textContent = message;
+    };
+    set(name, name.value ? '' : 'Name is required.');
+    set(email, /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.value) ? '' : 'Enter an email address like name@example.com.');
+    (name.value ? email : name).focus();
+  });
+  document.getElementById('colour-errors-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const name = document.getElementById('c-name');
+    name.classList.toggle('bad', !name.value);
+  });
+</script></html>

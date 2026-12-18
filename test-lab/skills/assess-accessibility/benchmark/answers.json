@@ -1,0 +1,633 @@
+{
+ "description": "Static pages with planted defects and deliberately clean look-alikes for the browser checks and pixel contrast. A failing item is found when a row of that check and criterion fails on that page in that browser and its evidence contains match. A clean item names an element that must not fail any check; match is searched the same way. Contrast rows use the checks contrast-text (1.4.3), contrast-control-border and contrast-focus-outline (1.4.11). A lead item (`leads`) is found when an inconclusive row of that check and criterion on that page has evidence containing match; the 4.1.3 status-message checks report leads, never failures, so the pages that plant them have no failing item.",
+ "pages": [
+  {
+   "path": "/keyboard-trap.html",
+   "file": "pages/keyboard-trap.html",
+   "template": "keyboard-trap",
+   "failing": [
+    {
+     "check": "tab-traversal-exit",
+     "criterion": "2.1.2",
+     "element": "Button that swallows Tab and Shift+Tab",
+     "match": "Traps Tab"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Button that swallows only the first Tab",
+     "match": "Holds focus once"
+    },
+    {
+     "check": "first-stop-skip-link",
+     "element": "In-page link at the first stop that is not a skip link",
+     "match": "\"target\":\"notes\""
+    }
+   ]
+  },
+  {
+   "path": "/keyboard-access.html",
+   "file": "pages/keyboard-access.html",
+   "template": "keyboard-access",
+   "failing": [
+    {
+     "check": "keyboard-widget-activation",
+     "criterion": "2.1.1",
+     "element": "Toggle with no tab stop, operable by mouse",
+     "match": "\"element\":\"unreachable\""
+    },
+    {
+     "check": "keyboard-widget-activation",
+     "criterion": "2.1.1",
+     "element": "Toggle in the tab order, operable by mouse only",
+     "match": "\"element\":\"mouse-only\""
+    }
+   ],
+   "clean": [
+    {
+     "element": "Accordion that animates and ignores input meanwhile",
+     "match": "animated-accordion"
+    },
+    {
+     "element": "Card that opens itself with an animation on focus",
+     "match": "focus-card"
+    }
+   ]
+  },
+  {
+   "path": "/focus-visible.html",
+   "file": "pages/focus-visible.html",
+   "template": "focus-visible",
+   "failing": [
+    {
+     "check": "focus-pixel-difference",
+     "criterion": "2.4.7",
+     "element": "Link with outline removed and no replacement",
+     "match": "Link without focus indicator"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Button with a box-shadow focus ring",
+     "match": "Box-shadow ring"
+    },
+    {
+     "element": "Button with an outline focus ring",
+     "match": "Outline ring"
+    }
+   ]
+  },
+  {
+   "path": "/focus-animated-card.html",
+   "file": "pages/focus-animated-card.html",
+   "template": "focus-animated-card",
+   "failing": [
+    {
+     "check": "focus-pixel-difference",
+     "criterion": "2.4.7",
+     "element": "Link with no focus indicator in a card that animates open",
+     "match": "Read more about transit"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Link whose box-shadow ring shows once its card has animated open",
+     "match": "Learn more about parking"
+    }
+   ]
+  },
+  {
+   "path": "/focus-hover-pointer.html",
+   "file": "pages/focus-hover-pointer.html",
+   "template": "focus-hover-pointer",
+   "states": [
+    {
+     "name": "Pointer left on the sort button",
+     "steps": [
+      {
+       "click": "#sort"
+      }
+     ]
+    }
+   ],
+   "failing": [
+    {
+     "check": "focus-pixel-difference",
+     "criterion": "2.4.7",
+     "element": "Button with outline removed and no replacement",
+     "match": "Directions to economy lot"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Button left under the pointer whose focus style equals its hover style",
+     "match": "Sort by name"
+    },
+    {
+     "element": "Button whose focus style equals its hover style",
+     "match": "Show on map"
+    }
+   ]
+  },
+  {
+   "path": "/focus-change.html",
+   "file": "pages/focus-change.html",
+   "template": "focus-change",
+   "failing": [
+    {
+     "check": "tab-focus-preserves-context",
+     "criterion": "3.2.1",
+     "element": "Button that changes the address on focus",
+     "match": "Moves focus"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Button that pulls focus into an off-screen field after a delay",
+     "match": "Delayed focus"
+    }
+   ]
+  },
+  {
+   "path": "/hover-popup.html",
+   "file": "pages/hover-popup.html",
+   "template": "hover-popup",
+   "failing": [
+    {
+     "check": "hover-popup-behavior",
+     "criterion": "1.4.13",
+     "element": "Tooltip laid over content that Escape cannot dismiss",
+     "match": "\"element\":\"sticky\""
+    },
+    {
+     "check": "focus-popup-behavior",
+     "criterion": "1.4.13",
+     "element": "The same tooltip opened by focus",
+     "match": "\"element\":\"sticky\""
+    }
+   ],
+   "clean": [
+    {
+     "element": "Tooltip that is hoverable, persistent and dismissed by Escape",
+     "match": "\"element\":\"good\""
+    },
+    {
+     "element": "In-flow tooltip Escape cannot close, which covers nothing",
+     "match": "\"element\":\"inline\""
+    }
+   ]
+  },
+  {
+   "path": "/reflow.html",
+   "file": "pages/reflow.html",
+   "template": "reflow",
+   "failing": [
+    {
+     "check": "narrow-reflow",
+     "criterion": "1.4.10",
+     "element": "Fixed 640 px box",
+     "match": "Fixed width announcement banner"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Wide table in its own scroll container",
+     "match": "Flight"
+    }
+   ]
+  },
+  {
+   "path": "/text-resize.html",
+   "file": "pages/text-resize.html",
+   "template": "text-resize",
+   "failing": [
+    {
+     "check": "double-root-font-size",
+     "criterion": "1.4.4",
+     "element": "Fixed-height box clipping its second line at 200%",
+     "match": "Daily from six until midnight"
+    },
+    {
+     "check": "text-spacing-clipping",
+     "criterion": "1.4.12",
+     "element": "Fixed-width unwrapped label clipped by text spacing",
+     "match": "Spacing sample text"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Fluid paragraph",
+     "match": "Fluid paragraph"
+    }
+   ]
+  },
+  {
+   "path": "/orientation.html",
+   "file": "pages/orientation.html",
+   "template": "orientation",
+   "failing": [
+    {
+     "check": "phone-orientation",
+     "criterion": "1.3.4",
+     "element": "Heading and content hidden in landscape",
+     "match": ""
+    }
+   ],
+   "clean": []
+  },
+  {
+   "path": "/shortcut.html",
+   "file": "pages/shortcut.html",
+   "template": "shortcut",
+   "failing": [
+    {
+     "check": "printable-key-context",
+     "criterion": "2.1.4",
+     "element": "Document-wide single-key shortcut on s",
+     "match": "\"key\":\"s\""
+    }
+   ],
+   "clean": [
+    {
+     "element": "Key handler active only while the list has focus",
+     "match": "\"key\":\"g\""
+    },
+    {
+     "check": "visible-label-in-name",
+     "element": "Listbox whose option text is not its visible label",
+     "match": "\"element\":\"list\""
+    }
+   ]
+  },
+  {
+   "path": "/labels.html",
+   "file": "pages/labels.html",
+   "template": "labels",
+   "failing": [
+    {
+     "check": "visible-label-in-name",
+     "criterion": "2.5.3",
+     "element": "Button named Find with visible label Search flights",
+     "match": "\"element\":\"mismatch\""
+    },
+    {
+     "check": "form-control-label",
+     "criterion": "3.3.2",
+     "element": "Email field with no label",
+     "match": "\"element\":\"unlabeled\""
+    },
+    {
+     "check": "control-name-role-state",
+     "criterion": "4.1.2",
+     "element": "Email field with no accessible name",
+     "match": "\"element\":\"unlabeled\""
+    }
+   ],
+   "clean": [
+    {
+     "element": "Name that contains the visible label once punctuation is ignored",
+     "match": "\"element\":\"normalized\""
+    },
+    {
+     "element": "Button whose name has a colon",
+     "match": "\"element\":\"colon\""
+    },
+    {
+     "element": "Labelled email field",
+     "match": "\"element\":\"labelled\""
+    }
+   ]
+  },
+  {
+   "path": "/contrast.html",
+   "file": "pages/contrast.html",
+   "template": "contrast",
+   "failing": [
+    {
+     "check": "contrast-text",
+     "criterion": "1.4.3",
+     "element": "Grey text at about 2.3:1",
+     "match": "Low contrast text sample"
+    },
+    {
+     "check": "contrast-focus-outline",
+     "criterion": "1.4.11",
+     "element": "Focus outline at about 1.2:1",
+     "match": "Pale focus outline"
+    }
+   ],
+   "clean": [
+    {
+     "element": "Large bold text at about 3.4:1",
+     "match": "Large text that passes"
+    },
+    {
+     "element": "Near-black body text",
+     "match": "Body text in near black"
+    },
+    {
+     "element": "Blue focus outline",
+     "match": "Blue focus outline"
+    }
+   ]
+  },
+  {
+   "path": "/filters.html",
+   "file": "pages/filters.html",
+   "template": "filters",
+   "failing": [
+    {
+     "check": "input-change-preserves-context",
+     "criterion": "3.2.2",
+     "element": "Select that loads a new page on change",
+     "match": "\"element\":\"terminal\""
+    }
+   ],
+   "clean": [
+    {
+     "element": "Filter that writes its value with the History API",
+     "match": "\"element\":\"sort\""
+    },
+    {
+     "element": "AJAX filter that replaces its form and restores focus",
+     "match": "\"element\":\"year\""
+    }
+   ]
+  },
+  {
+   "path": "/reflow-media.html",
+   "file": "pages/reflow-media.html",
+   "template": "reflow-media",
+   "failing": [],
+   "clean": [
+    {
+     "check": "narrow-reflow",
+     "element": "Wide diagram that may be essential two-dimensional content",
+     "match": "Terminal map diagram"
+    }
+   ]
+  },
+  {
+   "path": "/skip-link.html",
+   "file": "pages/skip-link.html",
+   "template": "skip-link",
+   "failing": [],
+   "clean": [
+    {
+     "check": "first-stop-skip-link",
+     "element": "Skip link to a main landmark that cannot take focus; the next Tab lands inside it",
+     "match": "\"target\":\"content\""
+    }
+   ]
+  },
+  {
+   "path": "/skip-link-broken.html",
+   "file": "pages/skip-link-broken.html",
+   "template": "skip-link-broken",
+   "failing": [
+    {
+     "check": "first-stop-skip-link",
+     "criterion": "2.4.1",
+     "element": "Skip link to an id that does not exist, on a page with no landmarks",
+     "match": "\"target\":\"main-content\""
+    }
+   ],
+   "clean": []
+  },
+  {
+   "path": "/focus-hidden.html",
+   "file": "pages/focus-hidden.html",
+   "template": "focus-hidden",
+   "failing": [
+    {
+     "check": "tab-stop-order",
+     "criterion": "2.4.3",
+     "element": "Link in a menu collapsed to no height",
+     "match": "Hidden menu link"
+    },
+    {
+     "check": "focus-pixel-difference",
+     "criterion": "2.4.7",
+     "element": "The same clipped link: its focus can never be seen",
+     "match": "Hidden menu link"
+    }
+   ],
+   "clean": [
+    {
+     "check": "tab-stop-order",
+     "element": "Skip link hidden until it takes focus",
+     "match": "Skip to main content"
+    }
+   ]
+  },
+  {
+   "path": "/focus-lost.html",
+   "file": "pages/focus-lost.html",
+   "template": "focus-lost",
+   "failing": [
+    {
+     "check": "focus-lost-to-body",
+     "criterion": "2.4.3",
+     "element": "Button that blurs itself, dropping focus to the page body",
+     "match": "Before the drop"
+    }
+   ],
+   "clean": []
+  },
+  {
+   "path": "/focus-end.html",
+   "file": "pages/focus-end.html",
+   "template": "focus-end",
+   "failing": [],
+   "clean": [
+    {
+     "check": "focus-lost-to-body",
+     "element": "Page that ends normally, with links in a closed and a hidden panel",
+     "match": "panel link"
+    }
+   ]
+  },
+  {
+   "path": "/motion-carousel.html",
+   "file": "pages/motion-carousel.html",
+   "template": "motion-carousel",
+   "failing": [
+    {
+     "check": "auto-moving-content",
+     "criterion": "2.2.2",
+     "element": "Carousel that advances with no pause control",
+     "match": "auto-carousel"
+    }
+   ],
+   "clean": []
+  },
+  {
+   "path": "/motion-carousel-pause.html",
+   "file": "pages/motion-carousel-pause.html",
+   "template": "motion-carousel-pause",
+   "failing": [],
+   "clean": [
+    {
+     "check": "auto-moving-content",
+     "element": "Carousel with a Pause button beside it",
+     "match": "paused-carousel"
+    }
+   ]
+  },
+  {
+   "path": "/flash.html",
+   "file": "pages/flash.html",
+   "template": "flash",
+   "failing": [
+    {
+     "check": "flash-threshold",
+     "criterion": "2.3.1",
+     "element": "Large block flashing five times a second",
+     "match": "flash-block"
+    }
+   ],
+   "clean": []
+  },
+  {
+   "path": "/fade.html",
+   "file": "pages/fade.html",
+   "template": "fade",
+   "failing": [],
+   "clean": [
+    {
+     "check": "flash-threshold",
+     "element": "Large block that fades in once over two seconds",
+     "match": "fade-block"
+    },
+    {
+     "check": "auto-moving-content",
+     "element": "Large block that fades in once over two seconds",
+     "match": "fade-block"
+    }
+   ]
+  },
+  {
+   "path": "/self-reload.html",
+   "file": "pages/self-reload.html",
+   "template": "self-reload",
+   "failing": [
+    {
+     "check": "self-navigation",
+     "criterion": "2.2.1",
+     "element": "Page that reloads itself after three seconds",
+     "match": "Reloads itself"
+    }
+   ],
+   "clean": []
+  },
+  {
+   "path": "/timer-update.html",
+   "file": "pages/timer-update.html",
+   "template": "timer-update",
+   "failing": [],
+   "clean": [
+    {
+     "check": "self-navigation",
+     "element": "Status message that updates in place",
+     "match": "Updates in place"
+    }
+   ]
+  },
+  {
+   "path": "/form-errors.html",
+   "file": "pages/form-errors.html",
+   "template": "form-errors",
+   "failing": [
+    {
+     "check": "form-error-text",
+     "criterion": "3.3.1",
+     "element": "Form that marks an empty required field only by colour",
+     "match": "colour-errors-form"
+    }
+   ],
+   "clean": [
+    {
+     "check": "form-error-text",
+     "element": "Form with text errors tied to each field",
+     "match": "text-errors-form"
+    }
+   ]
+  },
+  {
+   "path": "/status-live.html",
+   "file": "pages/status-live.html",
+   "template": "status-live",
+   "states": [
+    {
+     "name": "Apply the filter",
+     "steps": [
+      {
+       "click": "#apply"
+      }
+     ]
+    }
+   ],
+   "failing": [],
+   "clean": [],
+   "leads": [
+    {
+     "check": "status-message-live",
+     "criterion": "4.1.3",
+     "element": "Results count updated inside a status region",
+     "match": "12 results found"
+    }
+   ]
+  },
+  {
+   "path": "/status-silent.html",
+   "file": "pages/status-silent.html",
+   "template": "status-silent",
+   "states": [
+    {
+     "name": "Apply the filter",
+     "steps": [
+      {
+       "click": "#apply"
+      }
+     ]
+    }
+   ],
+   "failing": [],
+   "clean": [],
+   "leads": [
+    {
+     "check": "status-message-silent",
+     "criterion": "4.1.3",
+     "element": "Results count that appears in a plain paragraph",
+     "match": "12 results found"
+    }
+   ]
+  },
+  {
+   "path": "/timing-load-menu.html",
+   "file": "pages/timing-load-menu.html",
+   "template": "timing-load-menu",
+   "failing": [],
+   "clean": [
+    {
+     "element": "Menu link clipped away only during a 5 s load animation (timing trap for the reproduction step)",
+     "match": "Late menu link",
+     "timing_trap": true
+    }
+   ]
+  },
+  {
+   "path": "/timing-intro-redirect.html",
+   "file": "pages/timing-intro-redirect.html",
+   "template": "timing-intro-redirect",
+   "failing": [],
+   "clean": [
+    {
+     "element": "Link whose focus is redirected once, only while a 5 s intro animation runs (timing trap for the reproduction step)",
+     "match": "Departures",
+     "timing_trap": true
+    }
+   ]
+  }
+ ]
+}

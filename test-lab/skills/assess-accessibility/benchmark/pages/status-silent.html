@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Results not announced</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+</style>
+<main>
+  <h1>Results not announced</h1>
+  <!-- Lead toward a failure: the results count appears after the filter is applied, in a plain paragraph. -->
+  <button id="apply" type="button">Apply filter</button>
+  <p id="count"></p>
+</main>
+<script>
+  document.getElementById('apply').addEventListener('click', () => {
+    setTimeout(() => { document.getElementById('count').textContent = '12 results found'; }, 150);
+  });
+</script></html>

@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Animated cards</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<style>
+  .card { position: relative; max-width: 320px; height: 230px; border: 1px solid #333; margin: 0 0 16px; }
+  .card h2 { margin: 8px; font-size: 18px; }
+  /* overflow: clip, unlike hidden, does not scroll to the focused link, so it stays clipped while the panel grows. */
+  .reveal { position: absolute; left: 0; right: 0; top: 44px; height: 0; overflow: clip; }
+  .reveal p { margin: 8px; height: 120px; }
+  .reveal a { display: inline-block; margin: 8px; }
+  .ring:focus { outline: none; box-shadow: 0 0 0 4px rgba(38, 124, 211, .5); }
+  .none:focus { outline: none; }
+</style>
+<main>
+  <h1>Animated cards</h1>
+  <!-- Clean: the panel grows over 700 ms by script when the card takes focus; the link at its
+       foot shows a box-shadow ring once the panel has opened. -->
+  <div class="card"><h2>Parking</h2><div class="reveal"><p>Garage rates and hours.</p>
+    <a class="ring" href="#parking">Learn more about parking</a></div></div>
+  <!-- Defect: the same card, but its link has no focus indicator once open. -->
+  <div class="card"><h2>Transit</h2><div class="reveal"><p>Buses and trains.</p>
+    <a class="none" href="#transit">Read more about transit</a></div></div>
+  <p id="parking">Parking</p><p id="transit">Transit</p>
+</main>
+<script>
+  // A jQuery-style animation: the height is written every frame, so the browser has no animation
+  // object to fast-forward when a screenshot is taken.
+  for (const card of document.querySelectorAll('.card')) {
+    const panel = card.querySelector('.reveal');
+    let opened = false;
+    card.addEventListener('focusin', () => {
+      if (opened) return;
+      opened = true;
+      const start = performance.now();
+      const step = now => {
+        const t = Math.min(1, (now - start) / 700);
+        panel.style.height = Math.round(180 * t * t) + 'px';
+        if (t < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+  }
+</script></html>

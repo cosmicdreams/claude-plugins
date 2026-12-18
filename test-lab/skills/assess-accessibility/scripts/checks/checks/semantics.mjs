@@ -1,8 +1,10 @@
 export const criteria = ['2.5.3', '3.3.2', '4.1.2'];
+// The check names this family reports; the reproduction step finds a check's family by them.
+export const checks = ['control-name-role-state', 'expanded-state-matches-target', 'form-control-label', 'visible-label-in-name'];
 
 const controls = 'button, a[href], input:not([type=hidden]), select, textarea, [role=button], [role=link], [role=tab], [role=checkbox], [role=radio], [role=combobox], [role=switch], [role=slider], [role=textbox], [role=menuitem], [role=listbox], [role=spinbutton]';
 const formControls = 'input:not([type=hidden]), select, textarea, [role=checkbox], [role=radio], [role=combobox], [role=switch], [role=slider], [role=textbox], [role=listbox], [role=spinbutton]';
-const normalize = text => text.toLowerCase().replace(/\s+/g, ' ').trim();
+const normalize = text => text.normalize('NFKC').toLowerCase().replace(/\p{P}+/gu, '').replace(/\s+/g, ' ').trim();
 
 export async function run({ page, check }) {
   for (const element of await page.locator(controls).filter({ visible: true }).all()) {
@@ -13,13 +15,16 @@ export async function run({ page, check }) {
         let label = '';
         const roots = node.labels?.length ? [...node.labels] : [node];
         for (const root of roots) {
+          if (root.closest('[hidden], [aria-hidden=true]')) continue;
+          if (label) label += ' ';
           const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
           for (let text = walker.nextNode(); text; text = walker.nextNode()) {
             let hidden = false;
             for (let parent = text.parentElement; parent; parent = parent.parentElement) {
               const style = getComputedStyle(parent);
               const box = parent.getBoundingClientRect();
-              if (style.visibility !== 'visible' || style.display === 'none' ||
+              if (style.visibility !== 'visible' || style.display === 'none' || style.opacity === '0' ||
+                  style.clipPath === 'inset(50%)' || /^rect\(0px, 0px, 0px, 0px\)$/.test(style.clip) ||
                   (box.width <= 1 && box.height <= 1 && style.display !== 'contents')) {
                 hidden = true;
                 break;
@@ -30,7 +35,8 @@ export async function run({ page, check }) {
           }
         }
         if (node.matches('input[type=submit], input[type=reset], input[type=button]')) label = node.value;
-        if (node.matches('select, textarea') && !node.labels?.length) label = '';
+        // A list's own text is its options, not a label.
+        if (node.matches('select, textarea, [role=listbox], [role=combobox]') && !node.labels?.length) label = '';
         return {
           element: node.id || node.tagName, label: label.trim(),
           form: node.matches(selector), role: node.getAttribute('role'),
@@ -39,7 +45,10 @@ export async function run({ page, check }) {
         };
       }, formControls);
       const snapshot = await element.ariaSnapshot();
-      const first = snapshot.split('\n')[0];
+      let first = snapshot.split('\n')[0];
+      // YAML quotes a whole line that holds a colon: - 'button "Terminal: A"'.
+      const quoted = /^- '(.*)'(:?)$/.exec(first);
+      if (quoted) first = `- ${quoted[1].replaceAll("''", "'")}${quoted[2]}`;
       const match = /^- ([\w-]+)(?: ("(?:[^"\\]|\\.)*"))?/.exec(first);
       if (!match) return [false, { ...evidence, snapshot: first }];
       accessibleName = match[2] ? JSON.parse(match[2]) : '';
@@ -50,7 +59,7 @@ export async function run({ page, check }) {
     });
     if (evidence?.label) {
       await check('2.5.3', 'visible-label-in-name', async () => [
-        accessibleName === undefined ? null : normalize(accessibleName).includes(normalize(evidence.label)),
+        accessibleName === undefined || !normalize(evidence.label) ? null : normalize(accessibleName).includes(normalize(evidence.label)),
         { ...evidence, accessibleName },
       ]);
     }

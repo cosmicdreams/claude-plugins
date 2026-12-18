@@ -59,9 +59,13 @@ This reads either shape and turns the document objects into text:
 ```bash
 jq -r 'def text: [.. | objects | select(.type == "text") | .text] | join(" ");
   .data | (if type == "array" then . else [.items[].data] end)[]
-  | "\(.key) [\(.status.name)] \(.summary)", "  \(.description | text)",
+  | "\(.key) [\(.status.name)] \(.summary) \(.url)", "  \(.description | text)",
     (.comments[-3:][]? | "  \(.created[:10]) \(.author.displayName): \(.body | text)")'
 ```
+
+## Link the T3 thread to the issue
+
+In T3 Code, when an issue becomes the thread's task (taken on to implement, fix, investigate or review), call T3's `link_issue` with the issue's `key` and the full `url` that twg returns for it (`https://<site>.atlassian.net/browse/<KEY>`). Load the tool through tool search if it is deferred. Then `list_thread_issues` says which ticket each thread worked on. Do not link an issue looked up only for context. If the link fails, say so and carry on with the ticket. Skip this outside T3.
 
 ## Transition an issue status
 

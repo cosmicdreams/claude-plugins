@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Focus reaches the end</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<main>
+  <h1>Focus reaches the end</h1>
+  <p><a href="#a">First link</a> <a href="#b">Last link</a></p>
+  <!-- Clean: the page ends normally; a link in a closed panel is not a stop that was skipped. -->
+  <details><summary>More</summary><p><a href="#c">Closed panel link</a></p></details>
+  <div hidden><a href="#d">Hidden panel link</a></div>
+</main></html>

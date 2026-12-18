@@ -34,13 +34,16 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import ddev_guard  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 APP = Path("/Applications/Screaming Frog SEO Spider.app/Contents")
 SF_HOME = Path.home() / ".ScreamingFrogSEOSpider"
 SANDBOX = HERE / "localonly.sb"
@@ -62,6 +65,8 @@ FILE_OVERRIDES = {
 CONFIG_RE = re.compile(r"\b(m[A-Z][A-Za-z0-9]*)=([^,\[\]\s]*)")
 UNKNOWN_RE = re.compile(r"Unknown export: '([^']*)'")
 RENDER_FAIL_RE = re.compile(r"Failed to render[^\n]*")
+RENDER_TIMEOUT_RE = re.compile(r"Failed to render (\S+), java\.util\.concurrent\.TimeoutException$")
+BACKPRESSURE_RE = re.compile(r"Retrying '([^']+)' after backpressure, attempt \d+")
 CONFIG_FAIL_RE = re.compile(r"Ignoring unknown config field '[^']*'|Failed to load config[^\n]*")
 GIVING_UP_RE = re.compile(r"Giving up on ([^:\s]+)")
 VERSION_RE = re.compile(r"Running: Screaming Frog SEO Spider ([0-9.]+)")
@@ -246,8 +251,25 @@ def crawl_args(start: str, url_list: Path | None, config: Path, folder: Path,
     return args
 
 
+def rendering_errors(log: str, verify_after_retry: bool = False) -> tuple[list[str], list[str]]:
+    """Separate failures that SF explicitly retried from other rendering errors."""
+    failures = RENDER_FAIL_RE.findall(log)
+    if not verify_after_retry:
+        return failures, []
+    retry_budget = Counter(BACKPRESSURE_RE.findall(log))
+    unresolved, retried = [], []
+    for failure in failures:
+        timeout = RENDER_TIMEOUT_RE.fullmatch(failure)
+        if timeout and retry_budget[timeout[1]]:
+            retry_budget[timeout[1]] -= 1
+            retried.append(timeout[1])
+        else:
+            unresolved.append(failure)
+    return unresolved, retried
+
+
 def _run_sf(args: list[str], folder: Path, timeout: int, run=subprocess.run,
-            sandbox: bool = True) -> tuple[Path, str]:
+            sandbox: bool = True, verify_after_retry: bool = False) -> tuple[Path, str]:
     """Run SF, return the new timestamped output folder and the log text."""
     folder.mkdir(parents=True, exist_ok=True)
     before = {p.name for p in folder.iterdir()}
@@ -264,7 +286,7 @@ def _run_sf(args: list[str], folder: Path, timeout: int, run=subprocess.run,
     bad_config = CONFIG_FAIL_RE.findall(text)
     if bad_config:
         raise FrogError(f"Screaming Frog didn't load the config cleanly: {bad_config[:3]}. Log {log_path}")
-    failed_renders = RENDER_FAIL_RE.findall(text)
+    failed_renders, _ = rendering_errors(text, verify_after_retry)
     if failed_renders:
         raise FrogError(f"{len(failed_renders)} page(s) failed to render, e.g. {failed_renders[0][:200]}. Log {log_path}")
     unknown = UNKNOWN_RE.findall(text)
@@ -346,7 +368,8 @@ def _server(hits: list, body: str | None = None) -> ThreadingHTTPServer:
     return srv
 
 
-def render_selftest(config: Path, run=subprocess.run, timeout: int = 600, allow_offsite=()) -> dict:
+def render_selftest(config: Path, run=subprocess.run, timeout: int = 600, allow_offsite=(),
+                    proxy_home=None, probe_host=None) -> dict:
     """Prove this config renders JavaScript and requests nothing off-site.
 
     Serves a page on 127.0.0.1 that loads a script, stylesheet, image, iframe,
@@ -363,21 +386,32 @@ def render_selftest(config: Path, run=subprocess.run, timeout: int = 600, allow_
     ext_hits: list = []
     site_hits: list = []
     ext = _server(ext_hits)
-    ext_url = f"http://localhost:{ext.server_address[1]}"
+    ext_url = f"http://{probe_host or 'localhost'}:{ext.server_address[1]}"
     site = _server(site_hits, PROBE_PAGE.format(ext=ext_url))
     task = f"render-selftest-{dt.datetime.now():%Y%m%d%H%M%S}"
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            args = ["--headless", "--config", str(config), "--crawl", f"http://127.0.0.1:{site.server_address[1]}/",
+            origin = f"http://{probe_host or '127.0.0.1'}:{site.server_address[1]}"
+            args = ["--headless", "--config", str(config), "--crawl", origin + "/",
                     "--task-name", task, "--output-folder", tmp, "--timestamped-output",
                     "--export-tabs", "Internal:All"]
             try:
-                _, log = _run_sf(args, Path(tmp), timeout, run, sandbox=False)
+                if proxy_home is None:
+                    _, log = _run_sf(args, Path(tmp), timeout, run, sandbox=False)
+                else:
+                    import local_proxy
+                    with local_proxy.only_origin(origin) as (port, hits):
+                        proxied = local_proxy.profile_runner(run, SF_HOME, proxy_home, port)
+                        _, log = _run_sf(args, Path(tmp), timeout, proxied, sandbox=False)
+                        if not local_proxy.used_proxy(log, port) or origin + "/render-ok" not in hits:
+                            raise FrogError("render self-test: the renderer did not use the local-only proxy")
             except FrogError as e:
                 raise FrogError(f"render self-test failed: {e}") from None
     finally:
         site.shutdown()
         ext.shutdown()
+        site.server_close()
+        ext.server_close()
     refused = sorted(set(ext_hits) - allowed)
     if refused:
         raise FrogError(f"render self-test: the config let Screaming Frog make off-site requests {refused}"
@@ -392,29 +426,48 @@ def render_selftest(config: Path, run=subprocess.run, timeout: int = 600, allow_
 
 def crawl(project_root, output, config_path, url_list=None,
           tabs=(), bulk=(), reports=(), required=None, start=True, timeout=4 * 3600,
-          run=subprocess.run, allow_offsite_assets=()) -> dict:
+          run=subprocess.run, allow_offsite_assets=(), strict_origin=False, verify_after_retry=False) -> dict:
     setup = check_setup()
     target = ddev_guard.resolve(project_root, start=start)
     list_path = None
     if url_list:
-        ddev_guard.check_list(url_list, target)
+        urls = ddev_guard.check_list(url_list, target)
+        if strict_origin:
+            origin = urlsplit(target.primary_url)
+            if any(urlsplit(url)[:2] != origin[:2] for url in urls):
+                raise FrogError("The crawl list must use the primary DDEV origin", 3)
         list_path = Path(url_list).resolve()
     config, from_config = resolve_config(config_path)
     render = from_config.get("mCrawlerMode") in ("RENDER", "AJAX")
-    selftest = render_selftest(config, run, allow_offsite=allow_offsite_assets) if render else None
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     task = f"{config.stem}-{stamp}"
     args = crawl_args(target.primary_url, list_path, config, Path(output).resolve(),
                       target.name, task, tabs, bulk, reports)
-    out, log = _run_sf(args, Path(output).resolve(), timeout, run, sandbox=not render)
+    if strict_origin and render:
+        import local_proxy
+        with tempfile.TemporaryDirectory(prefix="frog-local-") as home:
+            profile_home = Path(home)
+            selftest = render_selftest(config, run, proxy_home=profile_home,
+                                         probe_host=urlsplit(target.primary_url).hostname)
+            with local_proxy.only_origin(target.primary_url) as (port, hits):
+                proxied = local_proxy.profile_runner(run, SF_HOME, profile_home, port)
+                out, log = _run_sf(args, Path(output).resolve(), timeout, proxied, sandbox=False,
+                                   verify_after_retry=verify_after_retry)
+                if not local_proxy.used_proxy(log, port) or not hits:
+                    raise FrogError(f"Crawl did not use the local-only proxy; see {out / 'frog.log'}")
+                row = _db_row(task, proxied)
+    else:
+        selftest = render_selftest(config, run, allow_offsite=allow_offsite_assets) if render else None
+        out, log = _run_sf(args, Path(output).resolve(), timeout, run, sandbox=not render)
+        row = _db_row(task, run)
     eff = effective_config(log)
     problems = check_required(eff, required or {}, from_config)
     unverified = sorted(k for k in from_config if k not in eff)
     if problems:
         raise FrogError("config check failed: " + "; ".join(problems) + f". Log {out / 'frog.log'}")
-    row = _db_row(task, run)
     warnings = crawl_outcome(row.get("status", ""), log, target.hosts)
     version = VERSION_RE.search(log)
+    _, retried = rendering_errors(log, verify_after_retry=verify_after_retry and strict_origin)
     return {
         "target_url": target.primary_url,
         "ddev_project": target.name,
@@ -422,7 +475,7 @@ def crawl(project_root, output, config_path, url_list=None,
         "output_dir": str(out),
         "log": str(out / "frog.log"),
         "exports": _verify_files(out, tabs, bulk, reports),
-        "crawl_db_id": row["id"],
+        "crawl_db_id": None if strict_origin and render else row["id"],
         "crawl_status": row.get("status"),
         "crawl_urls": row.get("urls"),
         "task_name": task,
@@ -432,6 +485,9 @@ def crawl(project_root, output, config_path, url_list=None,
         "warnings": warnings,
         "unverified_settings": unverified,
         "sandboxed": not render,
+        "local_only_proxy": strict_origin and render,
+        "render_retry_count": len(retried),
+        "retried_render_urls": retried,
         "render_selftest": selftest,
         "launcher": setup["launcher"],
     }

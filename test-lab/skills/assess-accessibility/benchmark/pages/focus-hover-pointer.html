@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Hovered result cards</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  .go { border: 1px solid #0b2a4a; background: #fff; color: #0b2a4a; }
+  /* Focus and hover share one style; focus is clearly visible when the pointer is elsewhere. */
+  .go:hover, .go:focus { background: #0b2a4a; color: #fff; outline: none; }
+  #directions:focus { outline: none; }
+  #count:focus { outline: none; }
+</style>
+<main>
+  <h1>Hovered result cards</h1>
+  <h2 id="count" tabindex="-1">3 garages</h2>
+  <!-- Clean: the scripted state clicks it. It re-sorts the list and moves focus to the count, as
+       listings do to announce results, so the pointer is left resting on it. -->
+  <button type="button" class="go" id="sort">Sort by name</button>
+  <ul id="results">
+    <li>Terminal B garage</li><li>Terminal A garage</li><li>Economy lot</li>
+  </ul>
+  <!-- Clean: the same style, never under the pointer. -->
+  <button type="button" class="go" id="map">Show on map</button>
+  <!-- Defect: no focus indicator at all. -->
+  <p><button type="button" id="directions">Directions to economy lot</button></p>
+</main>
+<script>
+  document.getElementById('sort').onclick = () => {
+    const list = document.getElementById('results');
+    [...list.children].sort((a, b) => a.textContent.localeCompare(b.textContent)).forEach(item => list.append(item));
+    document.getElementById('count').focus();
+  };
+</script></html>

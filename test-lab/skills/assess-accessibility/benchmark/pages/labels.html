@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Labels</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<main>
+  <h1>Labels</h1>
+  <!-- Defect: the accessible name does not contain the visible label. -->
+  <button type="button" id="mismatch" aria-label="Find">Search flights</button>
+  <!-- Defect: a field with no label at all. -->
+  <input id="unlabeled" type="email">
+  <!-- Clean: the name contains the visible label once case and punctuation are ignored. -->
+  <button type="button" id="normalized" aria-label="Search, Massport"> SEARCH   MASSPORT! </button>
+  <!-- Clean: a name with a colon in it. -->
+  <button type="button" id="colon">Terminal: A</button>
+  <!-- Clean: a labelled field. -->
+  <label for="labelled">Email address</label> <input id="labelled" type="email">
+</main></html>

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Menu shown after a load animation</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  a { color: #0b4ea2; }
+  a:focus { outline: 3px solid #0b4ea2; outline-offset: 2px; }
+  /* Timing trap: the menu stays at no height for 5 s while the page plays its load animation, then
+     opens. A first pass that tabs at once finds its link clipped away; on a settled page it is shown. */
+  @keyframes open-menu { from { max-height: 0; } to { max-height: 200px; } }
+  #late-menu { overflow: hidden; animation: open-menu 0.4s ease 5s both; }
+</style>
+<nav id="late-menu" aria-label="Menu"><p><a href="#a">Late menu link</a></p></nav>
+<main>
+  <h1>Menu shown after a load animation</h1>
+  <p><a href="#b">Body link</a></p>
+</main></html>

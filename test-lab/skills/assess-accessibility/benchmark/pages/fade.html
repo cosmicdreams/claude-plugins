@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Slow fade</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<style>
+  #fade-block { width: 420px; height: 320px; background: #000; opacity: 0; transition: opacity 2s; }
+  #fade-block.shown { opacity: 1; }
+</style>
+<main>
+  <h1>Slow fade</h1>
+  <!-- Clean look-alike: the same block fades in once over two seconds and then holds still. -->
+  <div id="fade-block"></div>
+</main>
+<script>requestAnimationFrame(() => requestAnimationFrame(() => document.getElementById('fade-block').classList.add('shown')));</script></html>

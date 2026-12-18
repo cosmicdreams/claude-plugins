@@ -1,5 +1,31 @@
 # Changelog
 
+## 3.4.0
+
+- `slack` picks its route by workspace. The host connector reaches only its own account's workspace, so links to any other workspace (such as drupal.slack.com) returned `channel_not_found`, and the skill told agents to stop and ask for pasted text. Over one week that happened seven times, each time on a link `agent-slack` read on the first try. Links outside the connector's workspace now go straight to the `agent-slack` CLI, a connector `channel_not_found` is retried with it, and the user is asked to paste only when neither route can read the workspace. This reverses the 3.0.0 rule against any command-line fallback.
+- The skill lists the `agent-slack` read commands it may use (message get and list, search, user, channel list) and forbids its write commands. Before reporting that a Slack message went unanswered, it reads the live thread instead of trusting draft files.
+
+## 3.3.0
+
+- `record-demo` posters are no longer one layout for every video. `poster.mjs` adds four templates beside the existing `cards`: `number` (one measured result, with a card that adds a second fact), `compare` (the same item in two views, ringed in both), `release` (name, version and features in video order, as columns for 2–3 and a list for 4 or more) and `zoom` (one element enlarged from a dimmed page). `poster.template` names one; otherwise the only valid template is used, and several valid ones fall back to `cards` with a warning.
+- Each template checks what it claims. A number must be on screen and its card must not repeat it, caption numbers must be visible in the crop, release items must follow their beats, Before/After needs two real states, and a zoom must reach 1.5x without covering the element or the navigation. Text must fit at 72 px headlines and 40 px body. A failed check falls back to `cards`, and `slides.mjs` writes the warnings and the beats to check into `slides/poster.json`.
+- `shots.mjs` captures at 2x (`shot_scale`) and records named element boxes and every visible line of text in `shots/<name>.json`. The runtime reads `Walkthrough · m:ss`; `cards` chips are 40 px, and a card shows a chip number only when `chip` pairs them.
+
+## 3.2.1
+
+- `record-demo`: `check_video.py` now fails a first frame that is one flat colour (luma range and edge density), not only a black one. The PNCB Schema.org video opened on solid navy at luma 26, which passed the black check. In a narrated video it also requires the embedded cover art and fails when frame 0 does not match it, so every player shows the poster as the thumbnail.
+- `slides.mjs` refuses to render a poster without screenshot cards or with a missing shot, and the top card is shorter so the second card's number no longer overlaps it.
+
+## 3.2.0
+
+- `record-demo` gains a narrated walkthrough mode, built from the groups.drupal.org alpha demo. `templates/` holds the reusable build: `beats.json` carries the site, viewport, brand, voice, pronunciation rules, poster and beats; `record.mjs` records one Playwright context per beat with a visible cursor, trims the staging at `go()`, and records what each `choose`, `select` and `expectText` really picked in `clips/choices.json`, failing the beat on a mismatch; `slides.mjs` renders the slides and a poster built from clean screenshots; `tts_kokoro.py` voices each beat with local Kokoro-82M; `compose.py` puts the poster at frame 0, gives every segment mono audio and embeds the poster as cover art.
+- New `scripts/check_video.py` runs the review gates: frame 0 not black, every audio stream mono, no still stretch past the hold cap outside slides and deliberate holds, and a contact sheet that starts at frame 0.
+- The skill description routes "make a demo video" to the narrated mode and "show me it works" to the silent proof clip. The "Future option" section is replaced by the narrated workflow and its gates.
+
+## 3.1.0 — 2026-11-27
+
+- `jira`: in T3 Code, a thread that takes on an issue links it with `link_issue`, using the `url` twg returns, so `list_thread_issues` can say which ticket each thread worked on. A failed link is reported and does not stop the work. The view-issue recipe prints the issue URL.
+
 ## 3.0.0 — 2026-11-10
 
 **Breaking: `slack` reads through the host's Slack connector.** It no longer uses or installs the `agent-slack` command-line tool and does not fall back to it. Operations map to `slack_search_channels`, `slack_read_channel`, `slack_read_thread` and `slack_search_public_and_private`. The connector reaches the one workspace of the account signed in to the host. The skill stays read-only.

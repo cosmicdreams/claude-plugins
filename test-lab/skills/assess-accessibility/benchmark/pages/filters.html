@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Filters</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<main>
+  <h1>Filters</h1>
+  <!-- Defect: choosing an option loads a new page. -->
+  <label for="terminal">Terminal</label>
+  <select id="terminal"><option value="">Any terminal</option><option value="a">A</option></select>
+  <!-- Clean: writes its value to the address with the History API, same document and focus. -->
+  <label for="sort">Sort</label>
+  <select id="sort"><option value="">Any order</option><option value="name">Name</option></select>
+  <!-- Clean: an AJAX filter that replaces its form and puts focus on the new copy, as Drupal Views does. -->
+  <form id="ajax-form"><label for="year">Year</label>
+  <select id="year" name="year"><option value="">Any year</option><option value="2025">2025</option></select></form>
+</main>
+<script>
+  const get = id => document.getElementById(id);
+  get('terminal').onchange = () => location.assign(location.pathname + '?terminal=' + get('terminal').value);
+  get('sort').onchange = () => history.replaceState(null, '', '?sort=' + get('sort').value);
+  const bindYear = () => get('year').addEventListener('change', () => setTimeout(() => {
+    const value = get('year').value;
+    get('ajax-form').innerHTML = get('ajax-form').innerHTML.replace('id="year"', 'id="year--2"');
+    get('year--2').value = value;
+    get('year--2').id = 'year';
+    bindYear();
+    setTimeout(() => get('year').focus(), 200);
+  }, 50));
+  bindYear();
+</script></html>

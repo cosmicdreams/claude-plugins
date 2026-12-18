@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Hidden focus target</title>
+<style>
+  body { font: 16px/1.4 sans-serif; margin: 12px; color: #111; background: #fff; }
+  button { font: inherit; border: 1px solid #333; background: #fff; color: #111; padding: 4px 8px; }
+  a { color: #0b4ea2; }
+</style>
+<style>
+  .sr-only-focusable:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .sr-only-focusable:focus { outline: 3px solid #0b4ea2; outline-offset: 2px; }
+  /* Planted: a menu collapsed to no height, its link still in the tab order. */
+  #drawer { height: 0; overflow: hidden; }
+</style>
+<!-- Clean: a skip link hidden until it takes focus, then shown. -->
+<a class="sr-only-focusable" href="#content">Skip to main content</a>
+<nav id="drawer" aria-label="Menu"><p><a href="#a">Hidden menu link</a></p></nav>
+<main id="content">
+  <h1>Hidden focus target</h1>
+  <p><a href="#b">Visible link</a></p>
+</main></html>

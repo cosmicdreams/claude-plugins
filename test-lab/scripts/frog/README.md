@@ -24,6 +24,9 @@ Tested on 25.1.0: with `crawlExternalLinks` false, a rendering crawl made 0 off-
 
 `--allow-offsite-assets stylesheet,font` (Python: `allow_offsite_assets=("stylesheet", "font")`) is an explicit opt-in for rendering crawls. The self-test then accepts off-site GETs of those types (`image` is also accepted as a type). It still fails on off-site scripts, documents, iframes, fetch/XHR and any request that isn't a GET. The result's `render_selftest.offsite_requests` lists what the probe actually requested. The real crawl runs outside the sandbox, so the wrapper can't observe its off-site requests; read candidates from Screaming Frog's link exports. The DDEV-only crawl target doesn't change.
 
+
+The accessibility runner uses the wrapper's Python `strict_origin=True` option. For rendering, it configures Screaming Frog and its browser to use a local proxy through a temporary profile. The proxy pins the DDEV address to loopback and forwards only the selected scheme, host and port. The self-test confirms that the renderer's JavaScript request crosses the proxy and that a second local port receives no requests. Strict runs keep the verification logs and exports. Their temporary database ID is unavailable for database comparisons after the profile closes.
+
 ## Crawl and compare
 
 ```

@@ -1,12 +1,12 @@
 ---
 name: record-demo
 description: >
-  Turn a browser recording into a short proof video: plan the shots, stage before
-  recording, then tighten the clip with an intro slide held for reading time, dead air
-  cut and result frames held, and review the cut before sharing. Use whenever an agent
-  records a change working to prove it, even if the user only says "show me it works".
-  Not for attaching a finished file to a PR (lib:upload-to-pr) or general transcoding
-  (lib:ffmpeg).
+  Make a video of a change or product working, in one of two modes. Narrated
+  walkthrough: a scripted Playwright recording per beat with a local Kokoro voice,
+  poster thumbnail, slides and review gates, for "make a demo video" or a walkthrough
+  to share. Silent proof clip: tighten a screen recording with an intro slide and dead
+  air cut, for "show me it works" or "record it working for the PR". Not for attaching
+  a finished file to a PR (lib:upload-to-pr) or general transcoding (lib:ffmpeg).
 ---
 
 # lib:record-demo
@@ -15,7 +15,18 @@ description: >
 
 Full routing detail, kept out of the always-loaded skill listing:
 
-> Make a demo or proof video of a change: a pull request walkthrough, before and after, "record it working", "make a video for the PR", "the recording is too long", "cut the dead time out of this screen recording". Do NOT trigger for attaching an existing file to a PR or issue (lib:upload-to-pr), for converting, compressing or trimming media with no proof story (lib:ffmpeg), or for still screenshots.
+> Make a demo, walkthrough or proof video: "make a demo video", "record a walkthrough for the team", "a video for Slack", "show me it works", "record it working", "make a video for the PR", "the recording is too long", "cut the dead time out of this screen recording". Do NOT trigger for attaching an existing file to a PR or issue (lib:upload-to-pr), for converting, compressing or trimming media with no story (lib:ffmpeg), or for still screenshots.
+
+## Pick the mode
+
+| Ask | Mode | Output |
+| --- | --- | --- |
+| "Make a demo video", a walkthrough, a video people will watch in Slack or a meeting | **Narrated walkthrough** (below) | 1–3 minutes, poster first frame, voice, live product beats |
+| "Show me it works", "record it working", proof on a pull request | **Silent proof clip** | 10–30 seconds, intro slide, no audio |
+
+If the ask is unclear, a viewer outside the team means narrated; a reviewer checking a change means silent.
+
+# Silent proof clip
 
 ## The standard
 
@@ -81,6 +92,7 @@ Do not report the video as finished until you have looked at it:
 - **Freezes.** `dead_air` must be empty. If it is not, the usual cause is two freezes on the same screen separated by a frame that differs. Rerun with a lower `--cap`, or turn the spot into a deliberate `--hold-at` if the viewer needs it.
 - **Length.** The action part, `output_s` minus `slide_s`, is usually 10–30 seconds. If it is longer, look for a section the shot list did not ask for.
 - **Warnings.** The script warns when the slide runs over 60 words; shorten it.
+- **Frame 0.** `scripts/check_video.py demo.mp4 --silent --allow 0:<slide_s>` confirms the first frame is neither black nor one flat colour, and that no still stretch outside the slide runs past 5 s.
 
 Then report the input and output lengths, the holds and any remaining freezes. If you changed the cut after review, say what you changed and why.
 
@@ -88,6 +100,127 @@ Then report the input and output lengths, the holds and any remaining freezes. I
 
 If the user wants the video on a pull request, use lib:upload-to-pr. Uploading publishes the file, so follow that skill's confirmation rules. Otherwise give the path to the finished file.
 
-## Future option
 
-Scripted Playwright recording would remove the deliberation pauses at the source, because the browser no longer waits on the agent between steps. It is not built yet. Until then, tighten after recording.
+# Narrated walkthrough
+
+The standard is the groups.drupal.org alpha walkthrough: 2½ minutes, a poster frame first, one live product beat per idea with a natural voice over it, and slides only to open and close. Animated HTML stages over screenshots, the macOS `say` voice, long still frames and a text-only first frame all fall well short of it. Do not improvise another method; copy the templates.
+
+## Prerequisites
+
+- `ffmpeg` and `ffprobe`; ImageMagick only for the silent mode.
+- `uv` (it installs the Python packages each script declares).
+- Node with Playwright and a browser: `npm i -D playwright && npx playwright install chromium` in the build folder, or point `PLAYWRIGHT` at an existing `node_modules/playwright` folder. Set `"browser": {"channel": "chrome"}` in `beats.json` to use installed Chrome, or `{}` for Playwright's Chromium.
+- Apple Silicon for the voice: `tts_kokoro.py` runs Kokoro-82M on mlx-audio. Elsewhere the same script uses the `kokoro` PyTorch package, which is slower and has not been tested here. If neither runs, stop and say so. Do not swap in `say` or another robotic voice.
+- A local site you can reset, with test users.
+
+## Templates
+
+Copy `${CLAUDE_PLUGIN_ROOT}/skills/record-demo/templates/` to `<video folder>/build/`. Project details go only in `beats.json` and `actions.mjs`:
+
+| File | What it does |
+| --- | --- |
+| `beats.json` | Everything that varies: `site`, `viewport`, `browser`, `login` selectors, `brand` colours and font, `voice`, `speed`, `max_speed`, `hold_cap`, `output`, `pronounce` rules, `heard_ok` words, poster `shots`, the `poster`, and the `beats` (slides and clips, each with its `say` narration) |
+| `actions.mjs` | One function per clip beat: stage, call `go()`, then act |
+| `demo.mjs` | Shared config, Playwright loading and brand CSS |
+| `record.mjs` | Records each clip beat in its own browser context, with a visible cursor and a `.demo-ring` highlight. Writes `clips/<id>.webm`, `clips/offsets.json` (the trim at `go()`) and `clips/choices.json` |
+| `shots.mjs` | Takes clean screenshots for the poster at `shot_scale` (2x by default), with no cursor or ring. Beside each PNG it writes `shots/<name>.json`: the box of each selector named in the shot's `boxes`, and every visible line of text with its box |
+| `slides.mjs` | Renders the slide beats and `slides/poster.png`, and writes `slides/poster.json`: the template used, any fallback warnings and the beats to check the poster against |
+| `poster.mjs` | The five poster templates and the rules that pick and refuse them |
+| `speak.py`, `scan_pron.py`, `tts_kokoro.py` | Apply the pronunciation rules, list the words Kokoro would guess, and write `audio/NN.wav` |
+| `compose.py` | Builds the video: a 1 s poster segment, then one segment per beat, each at least as long as `LEAD + voice + TAIL`. Short clips hold their last frame and long ones play up to `max_speed` faster. Every segment is mono at 48 kHz. The poster is also embedded as cover art. Writes `tmp/timeline.json` |
+| `README.template.md` | The README to fill in beside the video |
+
+The record helpers are `open`, `login`, `go`, `wait`, `point`, `scrollTo`, `ring`, `type` and `click`, plus three that prove a result: `choose(input, typed, exact)` for autocompletes, `select(sel, label)` and `expectText(sel, text)`. Each records what the site really did and fails the beat on a mismatch.
+
+## Workflow
+
+### 1. Agree the story with the person first
+
+Ask who watches and what they must see. Write one beat per thing they must see: a slide to open, live product beats, and a slide to close. Every middle beat is the real product, never a slide. Get agreement on the beat list before you script anything, because re-recording is the expensive step.
+
+### 2. Write the beats
+
+Fill in `beats.json`. Narration says what is on screen as it happens, in one to three short sentences per beat, which comes to about 8–15 seconds of voice. Slide text must not claim anything you have not verified, such as "every test passes", until you have checked it.
+
+### 3. Stage and reset the site
+
+Put the site into the state the first beat needs: users, content and settings. Beats that change the site run in order, so write down the reset command before you record. It goes in the README.
+
+### 4. Record each beat
+
+Write `actions.mjs`. Each beat logs in and opens its page, calls `go()`, then acts. Use `choose`, `select` or `expectText` for every choice and result the narration names, with an exact match. An autocomplete once picked "Drupalcon Orlando 2027 AI Summit" instead of the intended event, and a loose text match once passed on a page that said "No groups match these filters".
+
+```bash
+node record.mjs            # all beats, in order
+node record.mjs c3         # one beat again (reset the site first if earlier beats changed it)
+```
+
+Read `clips/choices.json` and look at each clip's last frame (`ffmpeg -sseof -1 -i clips/c1.webm -frames:v 1 c1-end.png`). A beat that ran without error can still show the wrong thing.
+
+### 5. Check pronunciation, then generate the voice
+
+```bash
+uv run scan_pron.py        # words Kokoro would guess
+uv run tts_kokoro.py       # audio/NN.wav, or name beat ids to redo only those
+```
+
+Fix each guessed word with a `pronounce` rule (`["MidCamp", "Mid Camp"]`, or `["\\bcopied\\b", "[copied](/kˈɑpid/)"]` for an IPA spelling). Once you have listened to a word and it sounds right, add it to `heard_ok`. The scan must print `clean`.
+
+### 6. Slides and poster
+
+```bash
+node shots.mjs && node slides.mjs
+```
+
+The poster is frame 0, which Slack and most players show as the thumbnail. Pick the template from the video's main point, not by habit:
+
+| Template | When the video's main point is | Its block in `poster` |
+| --- | --- | --- |
+| `cards` (default) | A tour, or several separate results | `title`, up to 3 `chips` (40 characters each), 1–2 `cards` (`shot`, `x`, `y`, `scale`; `chip` puts that chip's number on the card, only where they match) |
+| `number` | One measured result | `value`, optional `before`, `label`, `sourceBeat`, `caption`, and a `card` (`shot`, `crop` as `[x, y, w, h]`) that adds a second fact |
+| `compare` | The same thing in two views | `mode` (`same-time` or `states`), and `left` and `right`, each with `label`, `shot`, `item` (a box name), `sourceBeat` and optional `crop` |
+| `release` | A version and what it adds | `name`, `version`, and `items` (`text`, `sourceBeat`) in the order the video shows them |
+| `zoom` | One new element on a familiar page | `shot`, `element` (a box name), `avoid` (box names such as the navigation), optional `context` crop, `sourceBeat` |
+
+Name it in `poster.template`. Without that, `slides.mjs` uses the only template whose block is present and valid. When several are, it uses `cards` and lists them, so name one.
+
+Every template except `release` shows real product screenshots. Take them with `shots.mjs`, never from recorded frames, because the demo cursor leaks into those. Name in each shot's `boxes` the elements a template points at: `{"feature": "main .event-card", "nav": "nav"}`.
+
+The rules keep each template honest, and a template that breaks one falls back to `cards` with a warning:
+
+- `number`: the value and `before` must appear on the verify shot (`verifyShot`, or the card's shot). The card's crop must not show the value again, and every number in the caption must be visible in the crop. The card tells the viewer something the headline does not, such as where the result lands.
+- `compare`: `same-time` means two views that exist together and takes neutral labels. "Before" and "After" need `mode: "states"` and a left beat earlier than the right. The rings come from the `item` boxes and never cut neighbouring lines.
+- `release`: at least 2 items, each shown in its `sourceBeat`, in video order. 2–3 items are columns, 4–6 a list, and 7 or more the first five plus "+ N more". It is the only template without a screenshot: the video shows each item.
+- `zoom`: the element is enlarged 1.5–2x. It falls back when it cannot be enlarged at least 1.5x, or when the enlarged view would cover the element or anything in `avoid`.
+- Text fits its box at 72 px for headlines and 40 px for body text and captions, or the template falls back. The kicker, the runtime, the release numerals and text inside screenshots are labels and are exempt.
+- `cards` with no usable screenshot, more than three chips or a chip over 40 characters stops with an error.
+
+Set `poster.runtime` to the length `compose.py` reports, as `m:ss`, and rebuild the poster if it changes. The poster layout is designed for 1600 × 900.
+
+### 7. Compose
+
+```bash
+python3 -I compose.py
+```
+
+### 8. Review before claiming done
+
+Run the check command that `compose.py` prints:
+
+```bash
+python3 -I "${CLAUDE_PLUGIN_ROOT}/skills/record-demo/scripts/check_video.py" ../demo.mp4 \
+  --cap 5 --timeline tmp/timeline.json --sheet tmp/sheet.png
+```
+
+Every gate must pass before you report the video:
+
+- **Frame 0 is the poster.** The check fails a black first frame (mean luma) or one flat colour (luma range and edge density); the PNCB video opened on solid navy, which is bright enough to pass the black check alone. It also requires the embedded cover art and fails when frame 0 does not match it (SSIM below 0.9), so players and Slack show the same thumbnail. Open the first frame yourself (`ffmpeg -i ../demo.mp4 -map 0:v:0 -frames:v 1 frame0.png`) and check that it shows the product (for `release`, the features) and states the right runtime.
+- **The poster says what the video shows.** Read `slides/poster.json`: a warning means the template you chose fell back. Fix the input or accept `cards`. Open the last frame of every beat in `check_beats` beside the poster and check that each value, item or element is there.
+- **All audio is mono.** A stereo silent segment joined to mono narration once put the voice in the left ear only.
+- **No freeze is longer than the hold cap** (`hold_cap`, 5 s by default), except on slides and beats marked `"hold": true`. A long freeze in a clip usually means the narration outruns the action. Add action, shorten the narration, or mark a deliberate hold.
+- **`scan_pron.py` prints `clean`.**
+- **You viewed the contact sheet.** Check the beat order, that every result is on screen, and that the slides are clean.
+- **Each beat's real choice is verified** in `clips/choices.json` and in the clip's last frame.
+- **A README sits next to the video**, from `README.template.md`, with the audience, the beats, what each beat picked, the reset steps and the rebuild steps.
+
+Then report the length, the gate results and the path. Share it with lib:upload-to-pr or the destination the person names, following that skill's confirmation rules.
