@@ -173,7 +173,10 @@ def required_artifacts(check, folder, index, files):
     for pattern in check.get("artifacts", []):
         if not any(fnmatch.fnmatchcase(name, f"{index}.artifacts/{pattern}") and
                    (folder / name).stat().st_size > 0 for name in files):
-            raise ValueError("missing browser artifact: " + pattern)
+            # Playwright writes diffs and traces only for failing cases, so a pattern that
+            # matches only those can never be satisfied by a passing run.
+            raise ValueError("missing browser artifact: " + pattern +
+                             " (the test must write it on every run, including passing ones)")
 
 
 def command(check, folder, index, fork):

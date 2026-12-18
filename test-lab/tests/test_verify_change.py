@@ -65,7 +65,7 @@ class Reports(unittest.TestCase):
         for present in (False, True):
             if present:
                 path.touch()
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "every run, including passing ones"):
                 v.required_artifacts(check, folder, 0, v.artifacts(folder, 0))
         path.write_bytes(b"example")
         v.required_artifacts(check, folder, 0, v.artifacts(folder, 0))
