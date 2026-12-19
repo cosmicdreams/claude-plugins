@@ -78,6 +78,12 @@
       "description": "A main worktree keeps no committable change: refuses or reverts what git would commit in <project>/worktrees/main, leaves gitignored files free so main can run as a dev instance, and sends changes through feature worktrees and pull requests",
       "source": "./golden-rule",
       "category": "development"
+    },
+    {
+      "name": "loops",
+      "description": "An event bus for the inner and outer loops: a local NATS server, CloudEvents-shaped events, a steps config and where every unit of work sits",
+      "source": "./loops",
+      "category": "development"
     }
   ]
 }
