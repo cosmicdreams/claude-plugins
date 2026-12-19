@@ -36,6 +36,7 @@ STREAM = "LOOPS_EVENTS"
 BUCKET = "loops-state"
 LABEL = "com.cosmicdreams.loops.nats"
 GATE_LABEL = "com.cosmicdreams.loops.gate"
+INSTALL = HOME / ".local/share/loops"
 SENSE_LABEL = "com.cosmicdreams.loops.sense"
 PORT = 4222
 SLUG = re.compile(r"[^a-z0-9-]+")
@@ -398,7 +399,17 @@ def reduce(events, config):
         for name in ("branch", "pr", "url"):
             if data.get(name):
                 unit["refs"][name] = data[name]
-    return {"units": sorted(units.values(), key=lambda u: (u["loop"], u["step"], u["since"])), "unplaced": unplaced}
+    recent = []
+    for event in sorted(events, key=lambda e: (e.get("time", ""), e.get("id", "")))[-200:]:
+        data = event.get("data") or {}
+        subject = canon.get((data.get("project"), data.get("branch")), event.get("subject"))
+        unit = units.get(subject, {})
+        recent.append({"time": event.get("time"), "type": event.get("type"), "project": data.get("project"),
+                       "unit": subject, "key": data.get("key") or unit.get("key"),
+                       "title": data.get("title") or unit.get("title") or "",
+                       "detail": data.get("detail") or data.get("status") or "", "url": data.get("url") or ""})
+    return {"units": sorted(units.values(), key=lambda u: (u["loop"], u["step"], u["since"])), "unplaced": unplaced,
+            "recent": recent[::-1][:40]}
 
 
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -493,12 +504,18 @@ def setup(args):
              "--replicas", "1", "--defaults")
     if nats("kv", "info", BUCKET, check=False).returncode:
         nats("kv", "add", BUCKET, "--history", "1")
+    # Agents and the widget run a stable copy, not the checkout setup ran from.
+    for rel in ("scripts/loops.py", "templates/loops.json"):
+        (INSTALL / rel).parent.mkdir(parents=True, exist_ok=True)
+        if (PLUGIN / rel).resolve() != (INSTALL / rel).resolve():
+            shutil.copyfile(PLUGIN / rel, INSTALL / rel)
+    stable = str(INSTALL / "scripts/loops.py")
     gate = steps_config().get("gate") or {}
     if gate.get("decider"):
-        agent(GATE_LABEL, [sys.executable, "-I", str(Path(__file__).resolve()), "serve-gate"], STATE / "gate.log")
+        agent(GATE_LABEL, [sys.executable, "-I", stable, "serve-gate"], STATE / "gate.log")
     sense = steps_config().get("sense")
     if sense:
-        agent(SENSE_LABEL, [sys.executable, "-I", str(Path(__file__).resolve()), "sense"], STATE / "sense.log",
+        agent(SENSE_LABEL, [sys.executable, "-I", stable, "sense"], STATE / "sense.log",
               interval=int(sense.get("every_seconds", 300)))
     print(json.dumps({"ok": True, "server": "nats://127.0.0.1:%d" % PORT, "stream": STREAM, "bucket": BUCKET,
                       "config": str(CONFIG / "loops.json"), "gate_service": bool(gate.get("decider")),
@@ -579,6 +596,12 @@ def cmd_sense(args):
 def cmd_status(args):
     config = steps_config()
     state = reduce(replay(), config)
+    state["steps"] = {loop: [{"id": s["id"], "name": s["name"], "hover": s.get("hover", [])} for s in steps]
+                      for loop, steps in config["loops"].items()}
+    enrolled = {p["slug"] for p in projects()}
+    names = dict({slug(k): k for k in load_json(WORKSHOP, {}).get("project_map", {})},
+                 **{p["slug"]: p["name"] for p in projects()})
+    state["projects"] = [{"slug": k, "name": v, "inner": k in enrolled} for k, v in sorted(names.items())]
     if args.project:
         state["units"] = [u for u in state["units"] if u["project"] == slug(args.project)]
     if args.write_kv:
@@ -589,6 +612,12 @@ def cmd_status(args):
         for key, unit in current.items():
             nats("kv", "put", BUCKET, key, json.dumps(unit))
     print(json.dumps(state, indent=2) if args.json else render(state, config))
+
+
+def cmd_watch(args):
+    """Print one line per new event, for the widget to redraw on. Runs until stopped."""
+    exe = shutil.which("nats") or "/opt/homebrew/bin/nats"
+    os.execvpe(exe, [exe, "sub", "loops.evt.>", "--raw"], nats_env())
 
 
 def cmd_serve_gate(args):
@@ -618,13 +647,14 @@ def main(argv=None):
     st.add_argument("--project")
     st.add_argument("--write-kv", action="store_true")
     sub.add_parser("serve-gate")
+    sub.add_parser("watch")
     sense = sub.add_parser("sense")
     sense.add_argument("--days", type=int, default=2)
     sense.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
         {"setup": setup, "emit": cmd_emit, "import": cmd_import, "status": cmd_status,
-         "serve-gate": cmd_serve_gate, "sense": cmd_sense}[args.cmd](args)
+         "serve-gate": cmd_serve_gate, "sense": cmd_sense, "watch": cmd_watch}[args.cmd](args)
     except LoopsError as exc:
         print(json.dumps({"error": str(exc)}))
         return 2
