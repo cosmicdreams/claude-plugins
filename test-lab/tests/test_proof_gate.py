@@ -88,6 +88,20 @@ class Gate(unittest.TestCase):
         self.assertEqual(events[0][1]["subject"], "site:fix")
         self.assertIn("no reviewed profile", events[1][1]["data"]["detail"])
 
+    def test_any_unexpected_failure_refuses(self):
+        # A gate copied without its helper module must refuse, not exit 1, which Claude treats as allow.
+        copy = self.home / "broken-install"
+        (copy / "hooks").mkdir(parents=True, exist_ok=True)
+        (copy / "scripts").mkdir(exist_ok=True)
+        (copy / "hooks/proof_gate.py").write_text((PLUGIN / "hooks/proof_gate.py").read_text())
+        (copy / "scripts/verify_change.py").write_text((PLUGIN / "scripts/verify_change.py").read_text())
+        (copy / "hooks/loops_emit.py").write_text("raise RuntimeError('broken helper')\n")
+        event = dict(tool_name="Bash", tool_input=dict(command=COMMAND), cwd=str(self.tree))
+        result = subprocess.run([sys.executable, "-I", copy / "hooks/proof_gate.py"], input=json.dumps(event),
+                                env=self.env, text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("Blocked (test-lab proof)", result.stderr)
+
     def test_current(self):
         self.invoke(0)
         self.invoke(0, None, self.workspace)

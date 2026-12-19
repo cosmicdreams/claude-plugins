@@ -257,14 +257,18 @@ def main():
     seen = {}
     try:
         event = json.load(sys.stdin)
-        from loops_emit import gate_mode
-        if gate_mode() == "bus":
+        try:
+            from loops_emit import gate_mode
+            mode = gate_mode()
+        except ImportError:
+            mode = "local"  # without the bus helper the gate still decides here
+        if mode == "bus":
             reason = ask_bus(event)
         else:
             reason = decide(event, seen)
             report(seen, reason is None, reason or "")
-    except ERRORS as exc:
-        reason = str(exc)
+    except Exception as exc:  # noqa: BLE001 - any surprise refuses; exit 1 would let the request through
+        reason = str(exc) or type(exc).__name__
     if reason is None:
         return 0
     print("Blocked (test-lab proof):", reason, file=sys.stderr)
