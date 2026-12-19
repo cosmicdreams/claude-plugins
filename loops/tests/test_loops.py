@@ -91,6 +91,29 @@ class ImporterTests(unittest.TestCase):
         self.assertTrue(by["ACME-5"]["held"])
         self.assertEqual(CONFIG["loops"]["inner"][by["acme:feature/b"]["step"]]["name"], "Merge")
 
+    def test_fork_prs_are_ignored_and_a_close_needs_the_same_branch(self):
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 100))
+        def pr(number, title, branch, state, fork):
+            return {"number": number, "title": title, "headRefName": branch, "state": state,
+                    "createdAt": stamp, "updatedAt": stamp, "mergedAt": None,
+                    "closedAt": stamp if state == "CLOSED" else None, "reviewDecision": "",
+                    "author": None, "url": "u", "isCrossRepository": fork}
+        prs = [pr(1, "ACME-7: real work", "feature/real", "OPEN", False),
+               pr(2, "ACME-7: fork claims the key", "patch-1", "CLOSED", True),
+               pr(3, "ACME-7: same key, other branch", "feature/other", "CLOSED", False)]
+        events = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(prs))
+        self.assertNotIn(2, {e["data"]["pr"] for e in events})
+        by = {u["unit"]: u for u in loops.reduce(events, CONFIG)["units"]}
+        self.assertEqual(by["ACME-7"]["refs"]["pr"], 1)
+
+    def test_render_strips_control_characters(self):
+        events = [loops.make_event("pr.opened", "acme:x", "acme",
+                                   {"title": "ok\x1b]0;pwned\x07\x1b[2J", "pr": 9}, "test", 1)]
+        text = loops.render(loops.reduce(events, CONFIG), CONFIG)
+        self.assertNotRegex(text, "[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+        self.assertIn("ok", text)
+
     def test_receipts_skip_health_runs_and_other_workspaces(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)

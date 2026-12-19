@@ -232,12 +232,14 @@ def import_github(project, since, runner=None):
     if not project.get("repo"):
         return []
     runner = runner or (lambda args: subprocess.run(args, capture_output=True, text=True, timeout=120).stdout)
-    fields = "number,title,headRefName,state,createdAt,updatedAt,mergedAt,closedAt,reviewDecision,author,url"
+    fields = "number,title,headRefName,state,createdAt,updatedAt,mergedAt,closedAt,reviewDecision,author,url,isCrossRepository"
     raw = runner(["gh", "pr", "list", "--repo", project["repo"], "--state", "all", "--limit", "60", "--json", fields])
     events = []
     for pr in json.loads(raw or "[]"):
         if iso(pr["updatedAt"]).timestamp() < since:
             continue
+        if pr.get("isCrossRepository"):
+            continue  # fork PRs are not our work; their titles must not name or close our units
         branch = pr["headRefName"]
         subject, key = unit_for(project, branch, pr["title"])
         base = {"key": key, "branch": branch, "title": pr["title"], "pr": pr["number"], "url": pr["url"],
@@ -274,7 +276,9 @@ def reduce(events, config):
         seen.add(event.get("id"))
         etype, subject, data = event.get("type"), event.get("subject"), event.get("data") or {}
         if etype == "unit.closed":
-            units.pop(subject, None)
+            held_branch = units.get(subject, {}).get("refs", {}).get("branch")
+            if not held_branch or held_branch == data.get("branch"):
+                units.pop(subject, None)  # only a close of the same branch ends the unit
             continue
         if etype not in where:
             unplaced[etype] = unplaced.get(etype, 0) + 1
@@ -295,6 +299,13 @@ def reduce(events, config):
     return {"units": sorted(units.values(), key=lambda u: (u["loop"], u["step"], u["since"])), "unplaced": unplaced}
 
 
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def clean(text):
+    return CONTROL.sub(" ", str(text))
+
+
 def render(state, config):
     lines = []
     for loop, steps in config["loops"].items():
@@ -306,7 +317,8 @@ def render(state, config):
                 label = u["key"] or "no Jira issue"
                 pr = " #" + str(u["refs"]["pr"]) if u["refs"].get("pr") else ""
                 flag = "  HELD " + u["detail"] if u["held"] else ""
-                lines.append("    " + u["project"] + "  " + label + pr + "  " + (u["title"] or u["unit"])[:70] + flag)
+                line = u["project"] + "  " + label + pr + "  " + str(u["title"] or u["unit"])[:70] + flag
+                lines.append("    " + clean(line))
     if state["unplaced"]:
         lines.append("Unplaced event types: " + ", ".join(sorted(state["unplaced"])))
     return "\n".join(lines)
