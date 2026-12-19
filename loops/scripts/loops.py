@@ -112,7 +112,7 @@ def make_event(etype, subject, project, data, source, when=None):
 
 def publish(event):
     subject = "loops.evt." + event["data"]["project"] + "." + event["type"]
-    nats("pub", "--jetstream", "-H", "Nats-Msg-Id:" + event["id"], subject, json.dumps(event, separators=(",", ":")))
+    nats("pub", "--no-templates", "--jetstream", "-H", "Nats-Msg-Id:" + event["id"], subject, json.dumps(event, separators=(",", ":")))
 
 
 def replay():
@@ -270,11 +270,15 @@ def placement(config):
 def reduce(events, config):
     where = placement(config)
     seen, units, unplaced = set(), {}, {}
+    # Hooks know the branch, not the Jira key: send their events to the unit the key names.
+    canon = {(d.get("project"), d.get("branch")): d["key"]
+             for d in ((e.get("data") or {}) for e in events) if d.get("key") and d.get("branch")}
     for event in sorted(events, key=lambda e: (e.get("time", ""), e.get("id", ""))):
         if event.get("id") in seen:
             continue
         seen.add(event.get("id"))
         etype, subject, data = event.get("type"), event.get("subject"), event.get("data") or {}
+        subject = canon.get((data.get("project"), data.get("branch")), subject)
         if etype == "unit.closed":
             held_branch = units.get(subject, {}).get("refs", {}).get("branch")
             if not held_branch or held_branch == data.get("branch"):

@@ -113,7 +113,9 @@ def default_entry(default, workspace, head, base):
                 receipt="latest")
 
 
-def check(event, policy):
+def check(event, policy, seen=None):
+    """Raise ValueError to refuse. `seen` collects what is known about a pull request request for reporting."""
+    seen = {} if seen is None else seen
     tool = event["tool_name"]
     shell = tool == "Bash"
     data = event["tool_input"]
@@ -125,6 +127,7 @@ def check(event, policy):
             return
     elif tool != "pull_request_create" and not tool.endswith("__pull_request_create"):
         return
+    seen["request"] = True
     cwd = Path(event["cwd"]).resolve(strict=True)
     projects = json.loads(policy.read_text())
     require(isinstance(projects, dict), "expected a workspace map")
@@ -136,9 +139,11 @@ def check(event, policy):
                     "run gh pr create from the enrolled repository's verified checkout")
         return
     workspace = max(matches, key=lambda p: len(p.parts))
+    seen["workspace"] = workspace
     project = projects[str(workspace)]
     request = shell_request(cmd) if shell else data
     head, base = request.get("head"), request.get("base")
+    seen.update(head=head, base=base)
     require(head and base and head != base, "supply explicit, distinct head and base branches")
     entry = project["branches"].get(head)
     if entry is None and "default" in project:
@@ -180,14 +185,30 @@ def check(event, policy):
         raise ValueError("missing, stale or unsuccessful proof. Check verify_change.py --verify with --delivery")
 
 
+def report(seen, allowed, reason=""):
+    """Tell the loops bus what the gate decided, when the request belongs to an enrolled workspace."""
+    if not seen.get("request") or not seen.get("workspace"):
+        return
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script's folder
+        from loops_emit import emit
+    except ImportError:
+        return
+    emit("pr.allowed" if allowed else "pr.refused", seen["workspace"], seen.get("head"),
+         {"base": seen.get("base") or "", "held": not allowed, "detail": str(reason)[:200]}, "mac/test-lab-gate")
+
+
 def main():
+    seen = {}
     try:
         policy = POLICY
         if not os.path.lexists(policy):
             return 0
-        check(json.load(sys.stdin), policy)
+        check(json.load(sys.stdin), policy, seen)
+        report(seen, True)
         return 0
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+        report(seen, False, exc)
         print("Blocked (test-lab proof):", exc, file=sys.stderr)
         return 2
 

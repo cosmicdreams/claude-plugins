@@ -12,6 +12,8 @@ import unittest
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN / "scripts"))
 from verify_change import select  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bus_fake  # noqa: E402
 
 
 def check(name, argv, on, paths=("src/*",), **extra):
@@ -66,6 +68,19 @@ class QuickCheck(unittest.TestCase):
                      check("ready only", [sys.executable, "-c", "raise SystemExit(1)"], ["ready"]),
                      check("elsewhere", [sys.executable, "-c", "raise SystemExit(1)"], ["edit"], paths=["docs/*"])])
         self.assertEqual(self.invoke(), {})
+
+    def test_results_are_reported_to_the_loops_bus(self):
+        log = bus_fake.install(self.home, self.env)
+        self.enroll([check("ok", [sys.executable, "-c", "pass"], ["edit"])])
+        self.assertEqual(self.invoke(), {})
+        self.enroll([check("lint", [sys.executable, "-c", "raise SystemExit(1)"], ["edit"])])
+        self.assertEqual(self.invoke()["decision"], "block")
+        events = bus_fake.published(log, want=2)
+        self.assertEqual([e["data"]["status"] for _, e in events], ["pass", "fail"])
+        subject, first = events[0]
+        self.assertEqual(subject, "loops.evt.site.quick.checked")
+        self.assertEqual((first["subject"], first["data"]["file"], first["data"]["held"]), ("site:fix", "src/a.php", False))
+        self.assertTrue(events[1][1]["data"]["held"])
 
     def test_not_enrolled_or_unchanged_tool_does_nothing(self):
         self.assertEqual(self.invoke(), {})

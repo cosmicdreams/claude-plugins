@@ -52,6 +52,15 @@ class ReduceTests(unittest.TestCase):
         self.assertEqual(CONFIG["loops"]["inner"][unit["step"]]["name"], "Merge")
         self.assertFalse(unit["held"])
 
+    def test_hook_events_join_the_unit_named_by_its_jira_key(self):
+        events = [loops.make_event("unit.picked", "ACME-5", "acme", {"key": "ACME-5", "branch": "feature/ACME-5-x"},
+                                   "test", 1),
+                  loops.make_event("quick.checked", "acme:feature/ACME-5-x", "acme",
+                                   {"branch": "feature/ACME-5-x", "status": "fail", "held": True}, "test", 2)]
+        units = loops.reduce(events, CONFIG)["units"]
+        self.assertEqual([(u["unit"], CONFIG["loops"]["inner"][u["step"]]["name"], u["held"]) for u in units],
+                         [("ACME-5", "Edit", True)])
+
     def test_held_closed_and_unplaced(self):
         events = [ev("proof.finished", "ACME-2", 100, held=True, detail="visual failed"),
                   ev("pr.opened", "acme:feature/gone", 100), ev("unit.closed", "acme:feature/gone", 200),

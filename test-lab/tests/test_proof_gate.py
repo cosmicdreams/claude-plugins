@@ -10,6 +10,8 @@ import tempfile
 import unittest
 
 PLUGIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bus_fake  # noqa: E402
 COMMAND = "gh pr create --repo example/site --base main --head fix --title 'Test change' --draft"
 
 
@@ -66,6 +68,25 @@ class Gate(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stderr)
         if code:
             self.assertIn("Blocked (test-lab proof)", result.stderr)
+
+    def test_decisions_are_reported_and_unchanged(self):
+        env = dict(self.env)
+        log = bus_fake.install(self.home / "bushome", env)
+        env["HOME"] = str(self.home / "bushome")
+        def run(command):
+            event = dict(tool_name="Bash", tool_input=dict(command=command), cwd=str(self.tree))
+            return subprocess.run(self.command, input=json.dumps(event), env=dict(env, HOME=str(self.home)),
+                                  text=True, capture_output=True, timeout=10).returncode
+        # Credentials live in a different home from the policy: point the reporter at them.
+        env["LOOPS_CONFIG"] = str(self.home / "bushome/.config/loops")
+        self.assertEqual(run("ls"), 0)
+        self.assertEqual(run(COMMAND), 0)
+        self.assertEqual(run(COMMAND.replace("--base main", "--base other")), 2)
+        events = bus_fake.published(log, want=2)
+        self.assertEqual([e["type"] for _, e in events], ["pr.allowed", "pr.refused"])
+        self.assertEqual(events[0][0], "loops.evt.site.pr.allowed")
+        self.assertEqual(events[0][1]["subject"], "site:fix")
+        self.assertIn("no reviewed profile", events[1][1]["data"]["detail"])
 
     def test_current(self):
         self.invoke(0)

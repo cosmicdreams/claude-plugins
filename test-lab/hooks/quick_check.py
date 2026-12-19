@@ -14,7 +14,9 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify_change import select  # noqa: E402
+from loops_emit import emit  # noqa: E402
 
 POLICY = Path.home() / ".config/test-lab/projects.json"
 BUDGET = 20
@@ -68,7 +70,7 @@ def profile_for(file, projects):
     raw = profile.read_bytes()
     if hashlib.sha256(raw).hexdigest() != entry["sha256"]:
         raise ValueError("profile changed since review: " + str(profile))
-    return tree, json.loads(raw)
+    return tree, json.loads(raw), workspace, branch
 
 
 def run(tree, check, rel, budget):
@@ -98,11 +100,18 @@ def main():
     found = profile_for(file, json.loads(POLICY.read_text()))
     if found is None:
         return 0
-    tree, config = found
+    tree, config, workspace, branch = found
     rel = str(file.relative_to(tree))
     if rel.startswith("-"):
         return 0
     checks, _ = select(config, [rel], "edit")
+    started = time.monotonic()
+
+    def report(status, detail=""):
+        emit("quick.checked", workspace, branch,
+             {"file": rel, "status": status, "held": status == "fail", "detail": detail[:200],
+              "checks": [c["name"] for c in checks], "seconds": round(time.monotonic() - started, 1)},
+             "mac/test-lab-quick")
     failures, skipped = [], []
     deadline = time.monotonic() + BUDGET
     for index, check in enumerate(checks):
@@ -116,6 +125,7 @@ def main():
             rest = ", ".join(c["name"] for c in checks[index + 1:]) or "none"
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
                               f"Quick checks not run ({check['name']} did not pass; {check.get('hint', '')}): {rest}"}}))
+            report("skipped", check["name"] + " did not pass")
             return 0
         if code is None:
             skipped.append(check["name"])
@@ -125,9 +135,13 @@ def main():
     if failures:
         note = f"\nOver the {BUDGET}s budget, not run: {', '.join(skipped)}" if skipped else ""
         print(json.dumps({"decision": "block", "reason": "\n\n".join(failures) + note}))
+        report("fail", failures[0].splitlines()[0])
     elif skipped:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext":
                           f"Quick checks over the {BUDGET}s budget, not run: {', '.join(skipped)}"}}))
+        report("partial", "over budget: " + ", ".join(skipped))
+    elif checks:
+        report("pass")
     return 0
 
 
