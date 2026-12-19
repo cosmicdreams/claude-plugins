@@ -6,6 +6,7 @@ Subcommands:
   emit     publish one event
   import   read what already exists (worktrees, test-lab receipts, GitHub) and publish new events
   status   replay the stream and print where every unit is; --json for machines, --write-kv for the widget
+  serve-gate  answer loops.gate.*.pr.requested by running the configured decider once per request
 
 Events use CloudEvents field names in plain JSON. Nothing here knows about any agent tool.
 """
@@ -33,6 +34,7 @@ PLUGIN = Path(__file__).resolve().parent.parent
 STREAM = "LOOPS_EVENTS"
 BUCKET = "loops-state"
 LABEL = "com.cosmicdreams.loops.nats"
+GATE_LABEL = "com.cosmicdreams.loops.gate"
 PORT = 4222
 SLUG = re.compile(r"[^a-z0-9-]+")
 
@@ -347,7 +349,7 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>{label}</string>
-<key>ProgramArguments</key><array><string>{server}</string><string>-c</string><string>{conf}</string></array>
+<key>ProgramArguments</key><array>{args}</array>
 <key>RunAtLoad</key><true/>
 <key>KeepAlive</key><true/>
 <key>StandardOutPath</key><string>{log}</string>
@@ -381,15 +383,7 @@ def setup(args):
                                                          store=STATE / "nats", user=c["user"], password=c["password"]))
     if not (CONFIG / "loops.json").exists():
         write_private(CONFIG / "loops.json", (PLUGIN / "templates/loops.json").read_text())
-    plist = HOME / "Library/LaunchAgents" / (LABEL + ".plist")
-    plist.parent.mkdir(parents=True, exist_ok=True)
-    plist.write_text(PLIST.format(label=LABEL, server=server, conf=CONFIG / "nats.conf", log=STATE / "nats.log"))
-    domain = "gui/%d" % os.getuid()
-    loaded = subprocess.run(["launchctl", "print", domain + "/" + LABEL], capture_output=True).returncode == 0
-    if loaded:
-        subprocess.run(["launchctl", "kickstart", "-k", domain + "/" + LABEL], check=True)
-    else:
-        subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
+    agent(LABEL, [server, "-c", str(CONFIG / "nats.conf")], STATE / "nats.log")
     for _ in range(30):
         if nats("server", "check", "connection", check=False).returncode == 0:
             break
@@ -402,8 +396,29 @@ def setup(args):
              "--replicas", "1", "--defaults")
     if nats("kv", "info", BUCKET, check=False).returncode:
         nats("kv", "add", BUCKET, "--history", "1")
+    gate = steps_config().get("gate") or {}
+    if gate.get("decider"):
+        agent(GATE_LABEL, [sys.executable, "-I", str(Path(__file__).resolve()), "serve-gate"], STATE / "gate.log")
     print(json.dumps({"ok": True, "server": "nats://127.0.0.1:%d" % PORT, "stream": STREAM, "bucket": BUCKET,
-                      "config": str(CONFIG / "loops.json")}))
+                      "config": str(CONFIG / "loops.json"), "gate_service": bool(gate.get("decider")),
+                      "gate_mode": gate.get("mode", "local")}))
+
+
+def xml(text):
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def agent(label, argv, log):
+    """Install or restart one launchd agent that runs argv at login and keeps it alive."""
+    plist = HOME / "Library/LaunchAgents" / (label + ".plist")
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    plist.write_text(PLIST.format(label=label, log=xml(log),
+                                  args="".join("<string>" + xml(a) + "</string>" for a in argv)))
+    domain = "gui/%d" % os.getuid()
+    if subprocess.run(["launchctl", "print", domain + "/" + label], capture_output=True).returncode == 0:
+        subprocess.run(["launchctl", "bootout", domain + "/" + label], capture_output=True)
+        time.sleep(0.5)
+    subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
 
 
 # ---------- commands ----------
@@ -444,6 +459,15 @@ def cmd_status(args):
     print(json.dumps(state, indent=2) if args.json else render(state, config))
 
 
+def cmd_serve_gate(args):
+    """Run `nats reply` for the gate. The decider reads the request from NATS_REQUEST_BODY, never a shell."""
+    import shlex
+    decider = (steps_config().get("gate") or {}).get("decider")
+    require(isinstance(decider, list) and decider, "set gate.decider in " + str(CONFIG / "loops.json"))
+    exe = shutil.which("nats") or "/opt/homebrew/bin/nats"
+    os.execvpe(exe, [exe, "reply", "loops.gate.>", "--command", shlex.join(decider)], nats_env())
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -461,9 +485,11 @@ def main(argv=None):
     st.add_argument("--json", action="store_true")
     st.add_argument("--project")
     st.add_argument("--write-kv", action="store_true")
+    sub.add_parser("serve-gate")
     args = parser.parse_args(argv)
     try:
-        {"setup": setup, "emit": cmd_emit, "import": cmd_import, "status": cmd_status}[args.cmd](args)
+        {"setup": setup, "emit": cmd_emit, "import": cmd_import, "status": cmd_status,
+         "serve-gate": cmd_serve_gate}[args.cmd](args)
     except LoopsError as exc:
         print(json.dumps({"error": str(exc)}))
         return 2

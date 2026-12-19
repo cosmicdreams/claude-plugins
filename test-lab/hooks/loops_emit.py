@@ -67,3 +67,28 @@ def emit(etype, workspace, branch, data, source):
         return evt
     except Exception:  # noqa: BLE001 - reporting must never break the hook
         return None
+
+
+def gate_mode():
+    """"bus" when loops.json asks for the pull request gate to run as a service; otherwise "local"."""
+    try:
+        gate = json.loads((CONFIG / "loops.json").read_text()).get("gate") or {}
+        return "bus" if gate.get("mode") == "bus" else "local"
+    except (OSError, ValueError, AttributeError):
+        return "local"
+
+
+def gate_request(project, payload, timeout=8):
+    """Ask the gate service; the parsed reply, or None when nothing answered. Never raises."""
+    try:
+        creds, exe = credentials(), nats_exe()
+        if not creds or not exe:
+            return None
+        proc = subprocess.run([exe, "request", "--no-templates", "--raw", "--timeout", "%ds" % timeout,
+                               "loops.gate." + slug(project) + ".pr.requested", json.dumps(payload)],
+                              env=env_for(creds), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=timeout + 1)
+        reply = json.loads(proc.stdout.strip().splitlines()[-1])
+        return reply if isinstance(reply, dict) else None
+    except Exception:  # noqa: BLE001 - any failure is "no answer", which refuses
+        return None

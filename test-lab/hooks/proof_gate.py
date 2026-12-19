@@ -113,21 +113,24 @@ def default_entry(default, workspace, head, base):
                 receipt="latest")
 
 
+def is_pr_request(event):
+    """True when the tool call would open a pull request, so the gate must decide."""
+    tool = event["tool_name"]
+    if tool == "Bash":
+        cmd = event["tool_input"]["command"].replace("\\\n", "")
+        return is_request(cmd) and not re.fullmatch(r"gh[ \t]+pr[ \t]+create[ \t]+(?:--help|-h)", cmd.strip())
+    return tool == "pull_request_create" or tool.endswith("__pull_request_create")
+
+
 def check(event, policy, seen=None):
     """Raise ValueError to refuse. `seen` collects what is known about a pull request request for reporting."""
     seen = {} if seen is None else seen
-    tool = event["tool_name"]
-    shell = tool == "Bash"
-    data = event["tool_input"]
-    if shell:
-        cmd = data["command"].replace("\\\n", "")
-        if not is_request(cmd):
-            return
-        if re.fullmatch(r"gh[ \t]+pr[ \t]+create[ \t]+(?:--help|-h)", cmd.strip()):
-            return
-    elif tool != "pull_request_create" and not tool.endswith("__pull_request_create"):
+    if not is_pr_request(event):
         return
     seen["request"] = True
+    shell = event["tool_name"] == "Bash"
+    data = event["tool_input"]
+    cmd = data["command"].replace("\\\n", "") if shell else None
     cwd = Path(event["cwd"]).resolve(strict=True)
     projects = json.loads(policy.read_text())
     require(isinstance(projects, dict), "expected a workspace map")
@@ -190,7 +193,6 @@ def report(seen, allowed, reason=""):
     if not seen.get("request") or not seen.get("workspace"):
         return
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script's folder
         from loops_emit import emit
     except ImportError:
         return
@@ -198,19 +200,75 @@ def report(seen, allowed, reason=""):
          {"base": seen.get("base") or "", "held": not allowed, "detail": str(reason)[:200]}, "mac/test-lab-gate")
 
 
-def main():
+ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
+
+
+def decide(event, seen):
+    """The local decision: None to allow, otherwise the reason it is refused."""
+    try:
+        if os.path.lexists(POLICY):
+            check(event, POLICY, seen)
+        return None
+    except ERRORS as exc:
+        return str(exc) or type(exc).__name__
+
+
+def ask_bus(event):
+    """Bus mode: ordinary commands pass here; a pull request asks the gate service and fails closed."""
+    if not is_pr_request(event):
+        return None
+    from loops_emit import gate_request
+    project = "none"
+    try:
+        cwd = Path(event["cwd"]).resolve()
+        workspaces = [Path(p) for p in json.loads(POLICY.read_text()) if cwd.is_relative_to(Path(p))]
+        project = max(workspaces, key=lambda p: len(p.parts)).name if workspaces else "none"
+    except ERRORS:
+        pass
+    reply = gate_request(project, {"event": event, "env": {"GH_HOST": os.environ.get("GH_HOST")}})
+    if not isinstance(reply, dict):
+        return "the loops gate service did not answer, so the pull request is refused. Start it (loops.py setup) or set the gate mode to local"
+    return None if reply.get("allow") is True else (reply.get("reason") or "refused by the loops gate service")
+
+
+def serve():
+    """Gate service mode, run by `nats reply` once per request: the body is in NATS_REQUEST_BODY."""
     seen = {}
     try:
-        policy = POLICY
-        if not os.path.lexists(policy):
-            return 0
-        check(json.load(sys.stdin), policy, seen)
-        report(seen, True)
+        request = json.loads(os.environ["NATS_REQUEST_BODY"])
+        event = request["event"]
+        host = (request.get("env") or {}).get("GH_HOST")
+        if host is None:
+            os.environ.pop("GH_HOST", None)
+        else:
+            os.environ["GH_HOST"] = str(host)
+        reason = decide(event, seen)
+    except ERRORS + (TypeError,) as exc:
+        reason = "unreadable gate request: " + str(exc)
+    report(seen, reason is None, reason or "")
+    print(json.dumps({"allow": reason is None, "reason": reason or ""}))
+    return 0
+
+
+def main():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script's folder
+    if sys.argv[1:] == ["--serve"]:
+        return serve()
+    seen = {}
+    try:
+        event = json.load(sys.stdin)
+        from loops_emit import gate_mode
+        if gate_mode() == "bus":
+            reason = ask_bus(event)
+        else:
+            reason = decide(event, seen)
+            report(seen, reason is None, reason or "")
+    except ERRORS as exc:
+        reason = str(exc)
+    if reason is None:
         return 0
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
-        report(seen, False, exc)
-        print("Blocked (test-lab proof):", exc, file=sys.stderr)
-        return 2
+    print("Blocked (test-lab proof):", reason, file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
