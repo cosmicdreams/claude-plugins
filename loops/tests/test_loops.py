@@ -143,3 +143,56 @@ class ImporterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SenseTests(unittest.TestCase):
+    def test_slack_matching_messages_become_signals_in_sense(self):
+        msgs = {"messages": [
+            {"ts": "1700000000.000100", "content": "[drover] New error: Boom\nProject: acme | Env: production"},
+            {"ts": "1700000001.000200", "content": "loop acme: the search page is slow"},
+            {"ts": "1700000002.000300", "content": "lunch?"},
+            {"ts": "1700000003.000400", "content": "loop nobody: unknown project goes to the inbox"}]}
+        source = {"workspace": "acme", "channel": "D1", "match": r"^(loop\b|\[drover\])"}
+        seen = []
+        def runner(argv):
+            seen.append(argv)
+            return json.dumps(msgs)
+        events = loops.import_slack(source, 1699999999, {"acme"}, runner=runner)
+        self.assertEqual([e["data"]["project"] for e in events], ["acme", "acme", "inbox"])
+        self.assertIn("--oldest", seen[0])
+        self.assertEqual(events[1]["data"]["url"], "https://acme.slack.com/archives/D1/p1700000001000200")
+        state = loops.reduce(events + events, CONFIG)
+        self.assertEqual({(u["loop"], CONFIG["loops"]["outer"][u["step"]]["name"]) for u in state["units"]},
+                         {("outer", "Sense")})
+        self.assertEqual(len(state["units"]), 3)
+
+    def test_ddev_errors_only_from_running_enrolled_sites_once_per_error(self):
+        sites = {"raw": [{"name": "acme-fix", "status": "running", "approot": "/w/acme/worktrees/fix"},
+                         {"name": "acme-old", "status": "stopped", "approot": "/w/acme/worktrees/old"},
+                         {"name": "other", "status": "running", "approot": "/w/other"}]}
+        log = "\n".join([
+            "2026-12-19T10:00:00Z web: PHP Fatal error: Uncaught Error in /var/www/a.php:12",
+            "2026-12-19T10:05:00Z web: PHP Fatal error: Uncaught Error in /var/www/a.php:13",
+            "2026-12-19T10:06:00Z web: GET /index.php 200"])
+        calls = []
+        def runner(argv, cwd=None):
+            calls.append((argv[:2], cwd))
+            return json.dumps(sites) if argv[1] == "list" else log
+        events = loops.import_ddev([{"workspace": "/w/acme", "slug": "acme"}], runner=runner)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["data"]["project"], "acme")
+        self.assertEqual([c for c in calls if c[0] == ["ddev", "logs"]], [(["ddev", "logs"], "/w/acme/worktrees/fix")])
+        again = loops.import_ddev([{"workspace": "/w/acme", "slug": "acme"}], runner=runner)
+        self.assertEqual(events[0]["id"], again[0]["id"])
+
+    def test_unhealthy_health_reports_for_the_project_become_signals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, ws, healthy in [("a", "/w/acme", False), ("b", "/w/acme", True), ("c", "/w/other", False)]:
+                (Path(tmp) / name).mkdir()
+                (Path(tmp) / name / "report.json").write_text(json.dumps({
+                    "workspace": ws, "base": "main", "healthy": healthy,
+                    "checks": [{"name": "lint", "statuses": ["PASS", "PASS"]},
+                               {"name": "visual", "statuses": ["FAIL", "PASS"]}]}))
+            events = loops.import_health({"workspace": "/w/acme", "slug": "acme"}, 0, folder=tmp)
+        self.assertEqual([e["subject"] for e in events], ["health:a"])
+        self.assertEqual(events[0]["data"]["detail"], "visual")

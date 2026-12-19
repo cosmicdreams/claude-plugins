@@ -16,6 +16,12 @@
       {"id": "prioritize", "name": "Prioritize", "hover": ["workshop:prioritize", "you pull the work"], "enters_on": ["unit.prioritized"]}
     ]
   },
+  "sense": {
+    "_comment": "Outer-loop sources for loops.py sense. slack: [{workspace, channel, match}] read with agent-slack.",
+    "slack": [],
+    "ddev": true,
+    "health": true
+  },
   "share": {
     "_comment": "Projects whose events may sync to another machine (phase 4). Client projects stay off.",
     "projects": ["claude-plugins"]

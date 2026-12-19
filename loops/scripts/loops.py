@@ -29,12 +29,14 @@ CONFIG = Path(os.environ.get("LOOPS_CONFIG", HOME / ".config/loops"))
 STATE = Path(os.environ.get("LOOPS_STATE", HOME / ".local/state/loops"))
 TESTLAB_PROJECTS = HOME / ".config/test-lab/projects.json"
 TESTLAB_RUNS = HOME / ".local/state/test-lab/runs"
+TESTLAB_HEALTH = HOME / ".local/state/test-lab/health"
 WORKSHOP = HOME / ".claude/workshop.json"
 PLUGIN = Path(__file__).resolve().parent.parent
 STREAM = "LOOPS_EVENTS"
 BUCKET = "loops-state"
 LABEL = "com.cosmicdreams.loops.nats"
 GATE_LABEL = "com.cosmicdreams.loops.gate"
+SENSE_LABEL = "com.cosmicdreams.loops.sense"
 PORT = 4222
 SLUG = re.compile(r"[^a-z0-9-]+")
 
@@ -258,6 +260,100 @@ def import_github(project, since, runner=None):
     return events
 
 
+# ---------- outer loop: signals (read only) ----------
+
+def run_text(argv, cwd=None, timeout=60):
+    proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def first_line(text, size=120):
+    return (str(text).strip().splitlines() or [""])[0][:size]
+
+
+def signal_project(text, known):
+    """The project a signal names ("Project: ahri", or "loop pncb: ..."), else the inbox."""
+    for pattern in (r"\bProject:\s*([\w-]+)", r"^\s*loop\s+([\w-]+)\s*:"):
+        found = re.search(pattern, text or "", re.IGNORECASE | re.MULTILINE)
+        if found and slug(found.group(1)) in known:
+            return slug(found.group(1))
+    return "inbox"
+
+
+def import_slack(source, since, known, runner=None):
+    """Messages in one Slack conversation that match the source's pattern become signals."""
+    runner = runner or (lambda argv: run_text(argv, timeout=90))
+    raw = runner(["agent-slack", "message", "list", source["channel"], "--workspace", source["workspace"],
+                  "--oldest", "%.6f" % since, "--limit", "200", "--max-body-chars", "2000"])
+    match = re.compile(source.get("match", r"^loop\b"), re.IGNORECASE)
+    events = []
+    for msg in (json.loads(raw or "{}").get("messages") or []):
+        text, ts = msg.get("content") or "", msg.get("ts") or ""
+        if not ts or not match.search(text):
+            continue
+        project = signal_project(text, known)
+        url = "https://%s.slack.com/archives/%s/p%s" % (source["workspace"], source["channel"], ts.replace(".", ""))
+        events.append(make_event("signal.received", "slack:%s:%s" % (source["channel"], ts), project,
+                                 {"title": first_line(text), "detail": text[:300], "url": url, "via": "slack"},
+                                 "mac/sense-slack", float(ts)))
+    return events
+
+
+ERROR_LINE = re.compile(r"PHP (?:Fatal|Parse) error|Uncaught |\bFATAL\b|\[(?:error|crit|alert|emerg)\]", re.IGNORECASE)
+
+
+def fingerprint(line):
+    line = re.sub(r"^\S+\s+\S+\s+", "", line)  # drop the timestamp
+    return hashlib.sha256(re.sub(r"\d+", "N", re.sub(r"/[\w./-]+", "/P", line)).encode()).hexdigest()[:12]
+
+
+def import_ddev(workspaces, runner=None):
+    """Error lines in the web logs of running DDEV sites inside enrolled workspaces, one signal per error a day."""
+    runner = runner or (lambda argv, cwd=None: run_text(argv, cwd=cwd))
+    try:
+        sites = json.loads(runner(["ddev", "list", "-j"]) or "{}").get("raw") or []
+    except ValueError:
+        return []
+    day = dt.datetime.now(dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    events = []
+    for site in sites:
+        root = site.get("approot") or ""
+        owner = next((w for w in workspaces if root.startswith(w["workspace"].rstrip("/") + "/")), None)
+        if site.get("status") != "running" or not owner:
+            continue
+        seen = set()
+        for line in runner(["ddev", "logs", "-s", "web", "--tail", "500"], cwd=root).splitlines():
+            if not ERROR_LINE.search(line):
+                continue
+            mark = fingerprint(line)
+            if mark in seen:
+                continue
+            seen.add(mark)
+            events.append(make_event("signal.received", "ddev:%s:%s" % (site["name"], mark), owner["slug"],
+                                     {"title": "DDEV " + site["name"] + ": " + first_line(re.sub(r"^\S+\s+\S+\s+", "", line)),
+                                      "detail": line[:300], "via": "ddev"}, "mac/sense-ddev", day))
+    return events
+
+
+def import_health(project, since, folder=TESTLAB_HEALTH):
+    """Scheduled loop health runs that found failing, flaky or drifted checks."""
+    events = []
+    for report in sorted(Path(folder).glob("*/report.json")) if Path(folder).exists() else []:
+        when = report.stat().st_mtime
+        try:
+            data = json.loads(report.read_text())
+        except ValueError:
+            continue
+        if when < since or data.get("healthy") is not False or data.get("workspace") != project["workspace"]:
+            continue
+        bad = [c["name"] for c in data.get("checks") or [] if any(s != "PASS" for s in c.get("statuses") or [])]
+        events.append(make_event("signal.received", "health:" + report.parent.name, project["slug"],
+                                 {"title": "Loop health on %s: %d checks not passing" % (data.get("base"), len(bad)),
+                                  "detail": ", ".join(bad)[:300], "ref": str(report.parent), "via": "health"},
+                                 "mac/sense-health", when))
+    return events
+
+
 # ---------- state ----------
 
 def placement(config):
@@ -351,7 +447,8 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <key>Label</key><string>{label}</string>
 <key>ProgramArguments</key><array>{args}</array>
 <key>RunAtLoad</key><true/>
-<key>KeepAlive</key><true/>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>{path}</string></dict>
+{keep}
 <key>StandardOutPath</key><string>{log}</string>
 <key>StandardErrorPath</key><string>{log}</string>
 </dict></plist>
@@ -399,6 +496,10 @@ def setup(args):
     gate = steps_config().get("gate") or {}
     if gate.get("decider"):
         agent(GATE_LABEL, [sys.executable, "-I", str(Path(__file__).resolve()), "serve-gate"], STATE / "gate.log")
+    sense = steps_config().get("sense")
+    if sense:
+        agent(SENSE_LABEL, [sys.executable, "-I", str(Path(__file__).resolve()), "sense"], STATE / "sense.log",
+              interval=int(sense.get("every_seconds", 300)))
     print(json.dumps({"ok": True, "server": "nats://127.0.0.1:%d" % PORT, "stream": STREAM, "bucket": BUCKET,
                       "config": str(CONFIG / "loops.json"), "gate_service": bool(gate.get("decider")),
                       "gate_mode": gate.get("mode", "local")}))
@@ -408,11 +509,14 @@ def xml(text):
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def agent(label, argv, log):
-    """Install or restart one launchd agent that runs argv at login and keeps it alive."""
+def agent(label, argv, log, interval=None):
+    """Install or restart one launchd agent: kept alive, or run every `interval` seconds."""
     plist = HOME / "Library/LaunchAgents" / (label + ".plist")
     plist.parent.mkdir(parents=True, exist_ok=True)
-    plist.write_text(PLIST.format(label=label, log=xml(log),
+    keep = "<key>StartInterval</key><integer>%d</integer>" % interval if interval else "<key>KeepAlive</key><true/>"
+    tools = [shutil.which(t) for t in ("nats", "agent-slack", "node", "ddev", "docker", "gh", "git")]
+    dirs = list(dict.fromkeys([str(Path(t).parent) for t in tools if t] + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
+    plist.write_text(PLIST.format(label=label, log=xml(log), keep=keep, path=xml(":".join(dirs)),
                                   args="".join("<string>" + xml(a) + "</string>" for a in argv)))
     domain = "gui/%d" % os.getuid()
     if subprocess.run(["launchctl", "print", domain + "/" + label], capture_output=True).returncode == 0:
@@ -442,6 +546,34 @@ def cmd_import(args):
     for event in fresh:
         publish(event)
     print(json.dumps({"published": len(fresh)}))
+
+
+def cmd_sense(args):
+    """Outer loop: read the configured signal sources and publish what is new."""
+    sense = steps_config().get("sense") or {}
+    since = time.time() - args.days * 86400
+    known_ids = {e.get("id") for e in replay()}
+    mine = projects()
+    names = {p["slug"] for p in mine} | {slug(k) for k in load_json(WORKSHOP, {}).get("project_map", {})}
+    jobs = [(lambda s=s: import_slack(s, since, names)) for s in sense.get("slack") or []]
+    if sense.get("ddev", True):
+        jobs.append(lambda: import_ddev(mine))
+    if sense.get("health", True):
+        jobs += [(lambda p=p: import_health(p, since)) for p in mine]
+    fresh, failed = [], []
+    for job in jobs:
+        try:  # one broken source must not hide the others
+            fresh += job()
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            failed.append(str(exc)[:200])
+    fresh = [e for e in fresh if e["id"] not in known_ids]
+    if args.dry_run:
+        for event in fresh:
+            print(clean(event["data"]["project"] + "  " + event["subject"] + "  " + event["data"]["title"])[:150])
+        return
+    for event in fresh:
+        publish(event)
+    print(json.dumps({"published": len(fresh), "failed": failed}))
 
 
 def cmd_status(args):
@@ -486,10 +618,13 @@ def main(argv=None):
     st.add_argument("--project")
     st.add_argument("--write-kv", action="store_true")
     sub.add_parser("serve-gate")
+    sense = sub.add_parser("sense")
+    sense.add_argument("--days", type=int, default=2)
+    sense.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
         {"setup": setup, "emit": cmd_emit, "import": cmd_import, "status": cmd_status,
-         "serve-gate": cmd_serve_gate}[args.cmd](args)
+         "serve-gate": cmd_serve_gate, "sense": cmd_sense}[args.cmd](args)
     except LoopsError as exc:
         print(json.dumps({"error": str(exc)}))
         return 2
