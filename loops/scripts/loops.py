@@ -273,7 +273,7 @@ def first_line(text, size=120):
 
 
 def signal_project(text, known):
-    """The project a signal names ("Project: ahri", or "loop pncb: ..."), else the inbox."""
+    """The project a signal names ("Project: acme", or "loop acme: ..."), else the inbox."""
     for pattern in (r"\bProject:\s*([\w-]+)", r"^\s*loop\s+([\w-]+)\s*:"):
         found = re.search(pattern, text or "", re.IGNORECASE | re.MULTILINE)
         if found and slug(found.group(1)) in known:
