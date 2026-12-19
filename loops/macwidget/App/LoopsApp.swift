@@ -69,7 +69,7 @@ final class Feeder: ObservableObject {
         if let out = try? JSONSerialization.data(withJSONObject: obj) {
             let url = URL(fileURLWithPath: dir + "/snapshot.json")
             try? out.write(to: url, options: .atomic)
-            WidgetCenter.shared.reloadTimelines(ofKind: "LoopsRings")
+            WidgetCenter.shared.reloadTimelines(ofKind: "LoopsRings2")
         }
         last = .now
     }
@@ -136,12 +136,38 @@ struct NamesView: View {
     }
 }
 
+struct MainView: View {
+    @ObservedObject var feeder: Feeder
+    @Binding var atLogin: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Loops").font(.title2.bold())
+            Text("\(feeder.units) units in the loops, \(feeder.held) held.")
+            if !feeder.problem.isEmpty { Text(feeder.problem).foregroundStyle(.red) }
+            Text("This app keeps the Loops desktop widget current. To add the widget: Control-click the desktop, Edit Widgets, search Loops.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Refresh now") { feeder.refresh() }
+                SettingsLink { Text("Project names and Jira link…") }
+            }
+            Toggle("Open at login", isOn: Binding(get: { atLogin }, set: { on in
+                do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch {}
+                atLogin = SMAppService.mainApp.status == .enabled
+            }))
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+}
+
 @main
 struct LoopsApp: App {
     @StateObject var feeder = Feeder()
     @State var atLogin = SMAppService.mainApp.status == .enabled
 
     var body: some Scene {
+        Window("Loops", id: "main") { MainView(feeder: feeder, atLogin: $atLogin) }
+            .windowResizability(.contentSize)
         MenuBarExtra(feeder.held > 0 ? "Loops · \(feeder.held) held" : "Loops", systemImage: "circle.circle") {
             Text("\(feeder.units) units in the loops")
             if !feeder.problem.isEmpty { Text(feeder.problem) }

@@ -10,7 +10,7 @@ settings:
     DEVELOPMENT_TEAM: ""
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    CURRENT_PROJECT_VERSION: "2"
 targets:
   Loops:
     type: application
@@ -19,7 +19,7 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        LSUIElement: true
+        LSUIElement: false
         CFBundleDisplayName: Loops
     entitlements:
       path: App/Loops.entitlements

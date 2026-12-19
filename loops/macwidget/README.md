@@ -9,5 +9,5 @@ Build (Xcode installed; no Apple ID needed, it signs to run locally):
 
     brew install xcodegen
     xcodegen generate
-    DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project LoopsWidget.xcodeproj -scheme Loops -configuration Debug -derivedDataPath build build
-    cp -R build/Build/Products/Debug/Loops.app ~/Applications/ && open ~/Applications/Loops.app
+    DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project LoopsWidget.xcodeproj -scheme Loops -configuration Release -derivedDataPath build build
+    cp -R build/Build/Products/Release/Loops.app /Applications/ && open /Applications/Loops.app

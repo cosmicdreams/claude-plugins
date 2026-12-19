@@ -149,7 +149,7 @@ extension Array { subscript(safe i: Int) -> Element? { indices.contains(i) ? sel
 @main
 struct LoopsWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: "LoopsRings", intent: LoopsConfig.self, provider: Provider()) { LoopsView(entry: $0) }
+        AppIntentConfiguration(kind: "LoopsRings2", intent: LoopsConfig.self, provider: Provider()) { LoopsView(entry: $0) }
             .configurationDisplayName("Loops")
             .description("Where your work sits in the inner and outer loops.")
             .supportedFamilies([.systemExtraLarge])
