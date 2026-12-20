@@ -16,7 +16,22 @@ struct Provider: AppIntentTimelineProvider {
     func placeholder(in context: Context) -> Entry { Entry(date: .now, snap: nil, watch: nil, picked: nil) }
     func snapshot(for configuration: LoopsConfig, in context: Context) async -> Entry { entry(configuration) }
     func timeline(for configuration: LoopsConfig, in context: Context) async -> Timeline<Entry> {
-        Timeline(entries: [entry(configuration)], policy: .after(.now.addingTimeInterval(300)))
+        let e = entry(configuration)
+        noteDrawn(e, context)
+        return Timeline(entries: [e], policy: .after(.now.addingTimeInterval(300)))
+    }
+    /// Leaves a receipt each time macOS asks this build for the widget's content, so a
+    /// person can check which build is feeding the desktop without trusting anyone's word.
+    func noteDrawn(_ e: Entry, _ context: Context) {
+        let info: [String: Any] = [
+            "time": ISO8601DateFormatter().string(from: e.date),
+            "build": Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?",
+            "family": "\(context.family)",
+            "units": e.snap?.units.count ?? -1,
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: info, options: [.sortedKeys]) {
+            try? data.write(to: URL(fileURLWithPath: realHome() + "/.local/state/loops/widget/drawn.json"), options: .atomic)
+        }
     }
 }
 
@@ -149,7 +164,7 @@ extension Array { subscript(safe i: Int) -> Element? { indices.contains(i) ? sel
 @main
 struct LoopsWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: "LoopsRings2", intent: LoopsConfig.self, provider: Provider()) { LoopsView(entry: $0) }
+        AppIntentConfiguration(kind: "LoopsRings", intent: LoopsConfig.self, provider: Provider()) { LoopsView(entry: $0) }
             .configurationDisplayName("Loops")
             .description("Where your work sits in the inner and outer loops.")
             .supportedFamilies([.systemExtraLarge])

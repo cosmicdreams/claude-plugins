@@ -69,7 +69,7 @@ final class Feeder: ObservableObject {
         if let out = try? JSONSerialization.data(withJSONObject: obj) {
             let url = URL(fileURLWithPath: dir + "/snapshot.json")
             try? out.write(to: url, options: .atomic)
-            WidgetCenter.shared.reloadTimelines(ofKind: "LoopsRings2")
+            WidgetCenter.shared.reloadTimelines(ofKind: "LoopsRings")
         }
         last = .now
     }
