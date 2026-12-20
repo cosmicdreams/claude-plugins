@@ -487,16 +487,16 @@ function showPlaying(stop) {
 function travel(ghost, from, to) {
   const place = ([x, y]) => ghost.setAttribute("transform", `translate(${x} ${y})`);
   const count = (loop) => (state.steps[loop] || []).length;
-  const a = stepAngle(to.step, count(to.loop));
+  const a = stepAngle(to.loop, to.step, count(to.loop));
   if (!from) { place(ringPoint(to.loop, a)); return tween(500, (t) => ghost.setAttribute("opacity", t)); }
   if (from.loop === to.loop) {
-    const b = stepAngle(from.step, count(from.loop));
+    const b = stepAngle(from.loop, from.step, count(from.loop));
     const turn = a - b; // forward goes clockwise, back goes the other way
     return tween(Math.min(1600, 260 * Math.abs(to.step - from.step) + 200), (t) => place(ringPoint(to.loop, b + turn * t)));
   }
-  const [x1, y1] = ringPoint(from.loop, stepAngle(from.step, count(from.loop)));
+  const [x1, y1] = ringPoint(from.loop, stepAngle(from.loop, from.step, count(from.loop)));
   const [x2, y2] = ringPoint(to.loop, a);
-  return tween(1300, (t) => place([x1 + (x2 - x1) * t, y1 + (y2 - y1) * t - 140 * Math.sin(Math.PI * t)]));
+  return tween(1300, (t) => place([x1 + (x2 - x1) * t, y1 + (y2 - y1) * t - 45 * Math.sin(Math.PI * t)]));
 }
 
 async function playPath() {

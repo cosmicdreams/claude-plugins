@@ -10,9 +10,11 @@ export function projectColor(slug) {
   return PALETTE[h % PALETTE.length];
 }
 
+// Each ring starts (and ends) where it faces the other, so work changing loops makes a short hop:
+// the inner loop at 3 o'clock, the outer loop at 9 o'clock. Steps run clockwise from there.
 export const RINGS = [
-  { loop: "inner", name: "Inner loop", cx: 300, cy: 262, r: 150, w: 46 },
-  { loop: "outer", name: "Outer loop", cx: 800, cy: 262, r: 172, w: 50 },
+  { loop: "inner", name: "Inner loop", cx: 300, cy: 262, r: 150, w: 46, start: 90 },
+  { loop: "outer", name: "Outer loop", cx: 800, cy: 262, r: 172, w: 50, start: 270 },
 ];
 
 const rad = (deg) => ((deg - 90) * Math.PI) / 180;
@@ -32,9 +34,10 @@ function sector(g, from, to) {
 }
 
 /** The middle of a step on its ring, in degrees clockwise from the top. */
-export function stepAngle(step, count) {
+export function stepAngle(loop, step, count) {
+  const g = RINGS.find((r) => r.loop === loop) || RINGS[0];
   const span = 360 / Math.max(count, 1);
-  return step * span + span / 2;
+  return g.start + step * span + span / 2;
 }
 
 /** A point on a ring's centre line. */
@@ -52,9 +55,9 @@ export function drawFrame(svg, steps, counts) {
     const span = 360 / Math.max(list.length, 1);
     list.forEach((step, i) => {
       const n = counts[g.loop]?.[i] || 0;
-      el("path", { d: sector(g, i * span + 1.6, (i + 1) * span - 1.6),
+      el("path", { d: sector(g, g.start + i * span + 1.6, g.start + (i + 1) * span - 1.6),
                    class: `sector sector-${g.loop}${n ? " busy" : ""}` }, frame);
-      const mid = i * span + span / 2;
+      const mid = g.start + i * span + span / 2;
       const [lx, ly] = at(g, g.r + g.w / 2 + 22, mid);
       const anchor = Math.abs(lx - g.cx) < 18 ? "middle" : lx > g.cx ? "start" : "end";
       const label = el("text", { x: lx, y: ly, class: "step-label", "text-anchor": anchor,
@@ -90,7 +93,7 @@ export function placements(units, steps) {
       list.sort((a, b) => String(a.since || "").localeCompare(String(b.since || "")));
       list.forEach((u, i) => {
         const lane = i % 2, col = Math.floor(i / 2);
-        const deg = (step + 1) * span - 3 - gap * 0.75 - col * gap - (lane * gap) / 2;
+        const deg = g.start + (step + 1) * span - 3 - gap * 0.75 - col * gap - (lane * gap) / 2;
         const radius = g.r + (lane ? -g.w / 4.4 : g.w / 4.4);
         const [x, y] = at(g, radius, deg);
         out.set(u.unit, { x, y, dot });
