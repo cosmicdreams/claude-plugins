@@ -11,6 +11,7 @@ final class Feeder: ObservableObject {
     @Published var projects: [(slug: String, name: String)] = []
     @Published var names: [String: String] = [:]
     @Published var jira = ""
+    @Published var widgetState = ""
 
     let home = FileManager.default.homeDirectoryForCurrentUser.path
     var script: String { home + "/.local/share/loops/scripts/loops.py" }
@@ -28,7 +29,7 @@ final class Feeder: ObservableObject {
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let n = obj["names"] as? [String: String] {
             names = n
-            jira = (obj["jira_base"] as? String) ?? ""
+            jira = Feeder.jiraBase((obj["jira_base"] as? String) ?? "")
         }
         refresh()
         watch()
@@ -62,7 +63,7 @@ final class Feeder: ObservableObject {
             obj["projects"] = list
             projects = list.compactMap { p in (p["slug"] as? String).map { ($0, (p["name"] as? String) ?? $0) } }
         }
-        if jira.hasPrefix("https://") { obj["jira_base"] = jira }
+        let base = Feeder.jiraBase(jira); if !base.isEmpty { obj["jira_base"] = base }
         let units = (obj["units"] as? [[String: Any]]) ?? []
         self.units = units.count
         held = units.filter { ($0["held"] as? Bool) == true }.count
@@ -72,6 +73,7 @@ final class Feeder: ObservableObject {
             WidgetCenter.shared.reloadTimelines(ofKind: "LoopsRings")
         }
         last = .now
+        Task { try? await Task.sleep(for: .seconds(5)); checkWidget() }
     }
 
     /// Redraw on each event, at most every 20 seconds, so a burst of edits costs one refresh.
@@ -102,18 +104,50 @@ final class Feeder: ObservableObject {
         watcher = p
     }
 
-    func saveNames() {
-        let obj: [String: Any] = ["names": names.filter { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty },
-                                  "jira_base": jira.trimmingCharacters(in: .whitespaces)]
-        if let data = try? JSONSerialization.data(withJSONObject: obj, options: .prettyPrinted) {
-            try? data.write(to: URL(fileURLWithPath: settings), options: .atomic)
+    /// Any Jira address pasted in (a board, a project, an issue) becomes the issue-link form: https://host/browse/
+    static func jiraBase(_ text: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard let url = URL(string: t), url.scheme == "https", let host = url.host, !host.isEmpty else { return "" }
+        return "https://\(host)/browse/"
+    }
+
+    /// Returns an error message, or nil when the settings were written.
+    func saveNames() -> String? {
+        let base = Feeder.jiraBase(jira)
+        if !jira.trimmingCharacters(in: .whitespaces).isEmpty && base.isEmpty {
+            return "The Jira link must start with https://"
         }
+        jira = base
+        let obj: [String: Any] = ["names": names.filter { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty },
+                                  "jira_base": base]
+        do {
+            let data = try JSONSerialization.data(withJSONObject: obj, options: .prettyPrinted)
+            try data.write(to: URL(fileURLWithPath: settings), options: .atomic)
+        } catch { return "Could not save: \(error.localizedDescription)" }
         refresh()
+        return nil
+    }
+
+    /// Reads the receipt the widget writes each time it draws, so the app can say whether it is working.
+    func checkWidget() {
+        let path = dir + "/drawn.json"
+        guard let data = FileManager.default.contents(atPath: path),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let time = obj["time"] as? String, let when = ISO8601DateFormatter().date(from: time) else {
+            widgetState = "The widget has not drawn with this version yet. If one is on your desktop, remove it and add Loops again."
+            return
+        }
+        let age = Date.now.timeIntervalSince(when)
+        widgetState = age < 900
+            ? "Widget drew at \(when.formatted(date: .omitted, time: .shortened)) (build \(obj["build"] as? String ?? "?"), \(obj["units"] as? Int ?? 0) units)."
+            : "The widget last drew at \(when.formatted(date: .omitted, time: .shortened)). It may have been removed."
     }
 }
 
 struct NamesView: View {
     @ObservedObject var feeder: Feeder
+    @Environment(\.dismiss) var dismiss
+    @State var error = ""
     var body: some View {
         Form {
             Section("Names shown in the widget") {
@@ -123,12 +157,22 @@ struct NamesView: View {
                 }
             }
             Section("Jira issue link") {
-                TextField("Link", text: $feeder.jira, prompt: Text("https://your-site.atlassian.net/browse/"))
+                TextField("Link", text: $feeder.jira, prompt: Text("https://your-site.atlassian.net"))
+                Text("Paste any Jira address from your site. Issues open as …/browse/KEY.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 Text("Choose which projects the widget shows from the widget itself: right-click it, Edit \"Loops\".")
                     .font(.caption).foregroundStyle(.secondary)
-                Button("Save names") { feeder.saveNames() }
+                if !error.isEmpty { Text(error).foregroundStyle(.red) }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { dismiss() }
+                    Button("Save") {
+                        if let problem = feeder.saveNames() { error = problem } else { error = ""; dismiss() }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
             }
         }
         .formStyle(.grouped)
@@ -144,6 +188,11 @@ struct MainView: View {
             Text("Loops").font(.title2.bold())
             Text("\(feeder.units) units in the loops, \(feeder.held) held.")
             if !feeder.problem.isEmpty { Text(feeder.problem).foregroundStyle(.red) }
+            if !feeder.widgetState.isEmpty {
+                Text(feeder.widgetState).foregroundStyle(feeder.widgetState.hasPrefix("Widget drew") ? Color.green : Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if feeder.jira.hasPrefix("https://") { Text("Jira links: \(feeder.jira)KEY").font(.caption).foregroundStyle(.secondary) }
             Text("This app keeps the Loops desktop widget current. To add the widget: Control-click the desktop, Edit Widgets, search Loops.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
