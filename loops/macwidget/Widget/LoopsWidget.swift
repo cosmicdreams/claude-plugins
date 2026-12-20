@@ -5,18 +5,18 @@ struct Entry: TimelineEntry {
     let date: Date
     let snap: Snapshot?
     let watch: Set<String>?
-    let picked: String?
 }
 
 /// No widget-side configuration: macOS can hand any Loops widget to this build, even one placed
-/// by an older build, and it still draws. Projects are chosen in the Loops app's settings.
+/// by an older build, and it still draws. Display settings come from the dashboard. The widget only shows;
+/// clicking it opens the dashboard.
 struct Provider: TimelineProvider {
     func entry() -> Entry {
         let snap = Snapshot.load()
         let chosen = Set(snap?.watch ?? [])
-        return Entry(date: .now, snap: snap, watch: chosen.isEmpty ? nil : chosen, picked: pickedUnit())
+        return Entry(date: .now, snap: snap, watch: chosen.isEmpty ? nil : chosen)
     }
-    func placeholder(in context: Context) -> Entry { Entry(date: .now, snap: nil, watch: nil, picked: nil) }
+    func placeholder(in context: Context) -> Entry { Entry(date: .now, snap: nil, watch: nil) }
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) { completion(entry()) }
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
         let e = entry()
@@ -38,24 +38,17 @@ struct Provider: TimelineProvider {
     }
 }
 
-struct KeyLabel: View {
-    let key: String?
-    var body: some View {
-        if let key { Text(key).fontWeight(.semibold).foregroundColor(Look.ink) }
-        else {
-            Text("No Jira issue").foregroundColor(Look.warn)
-                .padding(.horizontal, 5).background(Capsule().fill(Color(red: 0.23, green: 0.2, blue: 0.09)))
-        }
-    }
-}
-
 struct EventLine: View {
     let e: Snapshot.Event
+    let snap: Snapshot
     var body: some View {
+        let project = snap.projects.first { $0.slug == e.project }
+        let label = e.key ?? ((project?.jira ?? false) ? "No Jira issue" : (project?.name ?? e.project ?? ""))
+        let warn = e.key == nil && (project?.jira ?? false)
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Circle().fill(e.type == "pr.refused" || (e.detail ?? "").contains("fail") ? Look.held
                           : e.type == "signal.received" ? Look.outer : Look.inner).frame(width: 7, height: 7)
-            (Text("") + Text(e.key ?? "No Jira issue").fontWeight(.semibold).foregroundColor(e.key == nil ? Look.warn : Look.ink)
+            (Text("") + Text(label).fontWeight(.semibold).foregroundColor(warn ? Look.warn : Look.ink)
              + Text(": ").foregroundColor(Look.soft)
              + Text(e.title ?? e.unit ?? "").foregroundColor(Look.ink)
              + Text(": " + describe(e)).foregroundColor(Look.soft))
@@ -89,24 +82,24 @@ struct LoopsView: View {
                 Text("\(held) held").foregroundColor(held > 0 ? Look.held : Look.soft)
                 Spacer(minLength: 0)
             } else {
-                RingsView(snap: s, units: s.units, picked: nil)
+                RingsView(snap: s, units: s.units)
             }
         }
         .containerBackground(Look.bg, for: .widget)
+        .widgetURL(URL(string: "loops://dashboard"))
     }
 
     func face(_ s: Snapshot) -> some View {
-        // Watched projects: those chosen in Edit "Loops", else the inner-loop projects and any with work.
+        // Shown projects: those switched on in the dashboard's settings, else the inner-loop projects and any with work.
         let shown = s.projects.filter { p in entry.watch?.contains(p.slug) ?? (p.inner || s.units.contains { $0.project == p.slug }) }
         let slugs = Set(shown.map(\.slug))
         let units = s.units.filter { slugs.contains($0.project ?? "") || ($0.project == "inbox" && entry.watch == nil) }
         let news = feed(s).filter { slugs.contains($0.project ?? "") }
-        let sel = units.first { $0.unit == entry.picked }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Text("Loops").font(.system(size: 15, weight: .semibold)).foregroundColor(Look.ink)
                 if let top = news.first {
-                    EventLine(e: top).lineLimit(1)
+                    EventLine(e: top, snap: s).lineLimit(1)
                         .padding(.horizontal, 10).frame(height: 24)
                         .background(Capsule().fill(Look.panel))
                 }
@@ -114,7 +107,7 @@ struct LoopsView: View {
             }
             HStack(alignment: .top, spacing: 14) {
                 VStack(spacing: 8) {
-                    RingsView(snap: s, units: units, picked: sel?.unit)
+                    RingsView(snap: s, units: units)
                     HStack(spacing: 6) {
                         ForEach(shown) { p in
                             HStack(spacing: 5) {
@@ -129,11 +122,8 @@ struct LoopsView: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 7) {
-                    if let u = sel { Details(u: u, snap: s) }
-                    else {
-                        Text("Recent").font(.system(size: 11, weight: .semibold)).foregroundColor(Look.mute)
-                        ForEach(Array(news.prefix(7).enumerated()), id: \.offset) { _, e in EventLine(e: e) }
-                    }
+                    Text("Recent").font(.system(size: 11, weight: .semibold)).foregroundColor(Look.mute)
+                    ForEach(Array(news.prefix(7).enumerated()), id: \.offset) { _, e in EventLine(e: e, snap: s) }
                     Spacer(minLength: 0)
                 }
                 .frame(width: 250)
@@ -142,40 +132,7 @@ struct LoopsView: View {
             }
         }
         .containerBackground(Look.bg, for: .widget)
-    }
-}
-
-struct Details: View {
-    let u: Snapshot.Unit
-    let snap: Snapshot
-    var body: some View {
-        let step = snap.steps[u.loop]?[safe: u.step]?.name ?? ""
-        let name = snap.projects.first { $0.slug == u.project }?.name ?? (u.project ?? "")
-        let work = u.refs?.pr.map { "PR #\($0)" } ?? u.refs?.branch ?? u.unit
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Unit of work").font(.system(size: 11, weight: .semibold)).foregroundColor(Look.mute)
-                Spacer()
-                Button(intent: PickUnit(unit: "")) { Image(systemName: "xmark").font(.system(size: 10)) }
-                    .buttonStyle(.plain).foregroundColor(Look.soft)
-            }
-            if let key = u.key, let base = snap.jira_base, base.hasPrefix("https://"), let url = URL(string: base + key) {
-                Link(destination: url) { Text(key).fontWeight(.semibold) }
-            } else { KeyLabel(key: nil) }
-            Text(u.title ?? u.unit).font(.system(size: 12, weight: .semibold)).foregroundColor(Look.ink).lineLimit(3)
-            if let d = u.detail, !d.isEmpty { Text(d).font(.system(size: 11)).foregroundColor(Look.soft).lineLimit(4) }
-            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 3) {
-                GridRow { Text("Project").foregroundColor(Look.mute); Text(name) }
-                GridRow { Text("Step").foregroundColor(Look.mute); Text((u.loop == "inner" ? "Inner · " : "Outer · ") + step) }
-                GridRow {
-                    Text("Work").foregroundColor(Look.mute)
-                    if let link = u.refs?.url, link.hasPrefix("https://"), let url = URL(string: link) { Link(work, destination: url) }
-                    else { Text(work).lineLimit(1) }
-                }
-                GridRow { Text("State").foregroundColor(Look.mute); Text(u.held ? "Held" : "Moving").foregroundColor(u.held ? Look.held : Look.ink) }
-            }
-            .font(.system(size: 11)).foregroundColor(Look.ink)
-        }
+        .widgetURL(URL(string: "loops://dashboard"))
     }
 }
 

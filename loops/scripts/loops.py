@@ -7,6 +7,7 @@ Subcommands:
   import   read what already exists (worktrees, test-lab receipts, GitHub) and publish new events
   status   replay the stream and print where every unit is; --json for machines, --write-kv for the widget
   serve-gate  answer loops.gate.*.pr.requested by running the configured decider once per request
+  dashboard   serve the read-only dashboard on 127.0.0.1:4280; --url prints the address with its token
 
 Events use CloudEvents field names in plain JSON. Nothing here knows about any agent tool.
 """
@@ -237,7 +238,8 @@ def import_github(project, since, runner=None):
     if not project.get("repo"):
         return []
     runner = runner or (lambda args: subprocess.run(args, capture_output=True, text=True, timeout=120).stdout)
-    fields = "number,title,headRefName,state,createdAt,updatedAt,mergedAt,closedAt,reviewDecision,author,url,isCrossRepository"
+    fields = ("number,title,body,headRefName,state,createdAt,updatedAt,mergedAt,closedAt,reviewDecision,author,url,"
+              "isCrossRepository")
     raw = runner(["gh", "pr", "list", "--repo", project["repo"], "--state", "all", "--limit", "60", "--json", fields])
     events = []
     for pr in json.loads(raw or "[]"):
@@ -246,7 +248,8 @@ def import_github(project, since, runner=None):
         if pr.get("isCrossRepository"):
             continue  # fork PRs are not our work; their titles must not name or close our units
         branch = pr["headRefName"]
-        subject, key = unit_for(project, branch, pr["title"])
+        # The key is looked for in the branch, then the title, then the description.
+        subject, key = unit_for(project, branch, pr["title"], pr.get("body") or "")
         base = {"key": key, "branch": branch, "title": pr["title"], "pr": pr["number"], "url": pr["url"],
                 "author": (pr.get("author") or {}).get("login", "")}
         src = "mac/importer-github"
@@ -366,17 +369,22 @@ def placement(config):
     return where
 
 
-def reduce(events, config):
+MERGED_DAYS = 3
+
+
+def reduce(events, config, now=None):
     where = placement(config)
     seen, units, unplaced = set(), {}, {}
     # Hooks know the branch, not the Jira key: send their events to the unit the key names.
     canon = {(d.get("project"), d.get("branch")): d["key"]
              for d in ((e.get("data") or {}) for e in events) if d.get("key") and d.get("branch")}
     for event in sorted(events, key=lambda e: (e.get("time", ""), e.get("id", ""))):
-        if event.get("id") in seen:
-            continue
-        seen.add(event.get("id"))
         etype, subject, data = event.get("type"), event.get("subject"), event.get("data") or {}
+        # The same happening can arrive twice under two names (a re-import that found the Jira key).
+        same = (event.get("source"), etype, event.get("time"), data.get("project"), data.get("branch") or subject)
+        if event.get("id") in seen or same in seen:
+            continue
+        seen.update((event.get("id"), same))
         subject = canon.get((data.get("project"), data.get("branch")), subject)
         if etype == "unit.closed":
             held_branch = units.get(subject, {}).get("refs", {}).get("branch")
@@ -390,7 +398,7 @@ def reduce(events, config):
         if units.get(subject, {}).get("last") == "pr.merged" and etype != "pr.merged":
             continue  # merged work is finished; a later proof of the same branch does not reopen it
         unit = units.setdefault(subject, {"unit": subject, "project": data.get("project"), "key": None,
-                                          "title": None, "refs": {}})
+                                          "title": None, "refs": {}, "history": [], "proof": None, "gate": None})
         unit.update(loop=loop, step=step, held=bool(data.get("held")), detail=data.get("detail", ""),
                     since=event.get("time"), last=etype)
         unit["key"] = data.get("key") or unit["key"]
@@ -399,17 +407,42 @@ def reduce(events, config):
         for name in ("branch", "pr", "url"):
             if data.get(name):
                 unit["refs"][name] = data[name]
-    recent = []
+        unit["source"] = event.get("source", "")
+        unit["history"] = (unit["history"] + [{"time": event.get("time"), "type": etype, "step": step, "loop": loop,
+                                               "detail": data.get("detail") or data.get("status") or "",
+                                               "source": event.get("source", "")}])[-12:]
+        if etype == "proof.finished":
+            unit["proof"] = {"time": event.get("time"), "status": data.get("status") or data.get("detail") or "",
+                             "held": bool(data.get("held"))}
+        if etype in ("pr.allowed", "pr.refused"):
+            unit["gate"] = {"time": event.get("time"), "allowed": etype == "pr.allowed", "detail": data.get("detail", "")}
+    recent, once = [], set()
     for event in sorted(events, key=lambda e: (e.get("time", ""), e.get("id", "")))[-200:]:
         data = event.get("data") or {}
         subject = canon.get((data.get("project"), data.get("branch")), event.get("subject"))
+        same = (event.get("source"), event.get("type"), event.get("time"), data.get("project"),
+                data.get("branch") or subject)
+        if same in once:
+            continue
+        once.add(same)
         unit = units.get(subject, {})
         recent.append({"time": event.get("time"), "type": event.get("type"), "project": data.get("project"),
                        "unit": subject, "key": data.get("key") or unit.get("key"),
                        "title": data.get("title") or unit.get("title") or "",
-                       "detail": data.get("detail") or data.get("status") or "", "url": data.get("url") or ""})
+                       "detail": data.get("detail") or data.get("status") or "", "url": data.get("url") or "",
+                       "source": event.get("source", "")})
+    # Finished work leaves the rings a few days after it merges.
+    cutoff = (now or time.time()) - MERGED_DAYS * 86400
+    for subject in [k for k, u in units.items()
+                    if u["last"] == "pr.merged" and iso(u["since"]).timestamp() < cutoff]:
+        units.pop(subject)
+    latest, shown = [], set()
+    for row in recent[::-1]:  # one line per unit: its newest event
+        if row["unit"] not in shown:
+            shown.add(row["unit"])
+            latest.append(row)
     return {"units": sorted(units.values(), key=lambda u: (u["loop"], u["step"], u["since"])), "unplaced": unplaced,
-            "recent": recent[::-1][:40]}
+            "recent": recent[::-1][:40], "latest": latest[:40]}
 
 
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -505,7 +538,7 @@ def setup(args):
     if nats("kv", "info", BUCKET, check=False).returncode:
         nats("kv", "add", BUCKET, "--history", "1")
     # Agents and the widget run a stable copy, not the checkout setup ran from.
-    for rel in ("scripts/loops.py", "templates/loops.json"):
+    for rel in ("scripts/loops.py", "templates/loops.json", *("dashboard/" + n for n, _ in DASH_FILES.values())):
         (INSTALL / rel).parent.mkdir(parents=True, exist_ok=True)
         if (PLUGIN / rel).resolve() != (INSTALL / rel).resolve():
             shutil.copyfile(PLUGIN / rel, INSTALL / rel)
@@ -513,6 +546,8 @@ def setup(args):
     gate = steps_config().get("gate") or {}
     if gate.get("decider"):
         agent(GATE_LABEL, [sys.executable, "-I", stable, "serve-gate"], STATE / "gate.log")
+    dashboard_token()
+    agent(DASH_LABEL, [sys.executable, "-I", stable, "dashboard"], STATE / "dashboard.log")
     sense = steps_config().get("sense")
     if sense:
         agent(SENSE_LABEL, [sys.executable, "-I", stable, "sense"], STATE / "sense.log",
@@ -593,15 +628,26 @@ def cmd_sense(args):
     print(json.dumps({"published": len(fresh), "failed": failed}))
 
 
-def cmd_status(args):
+def build_state(events=None):
+    """Everything a view needs: units, steps, projects, recent and latest events."""
     config = steps_config()
-    state = reduce(replay(), config)
+    events = replay() if events is None else events
+    state = reduce(events, config)
+    state["detectors"] = detectors(events, config, state)
     state["steps"] = {loop: [{"id": s["id"], "name": s["name"], "hover": s.get("hover", [])} for s in steps]
                       for loop, steps in config["loops"].items()}
     enrolled = {p["slug"] for p in projects()}
     names = dict({slug(k): k for k in load_json(WORKSHOP, {}).get("project_map", {})},
                  **{p["slug"]: p["name"] for p in projects()})
-    state["projects"] = [{"slug": k, "name": v, "inner": k in enrolled} for k, v in sorted(names.items())]
+    jira = {slug(k) for k, v in load_json(WORKSHOP, {}).get("project_map", {}).items() if v.get("jira_prefixes")}
+    jira |= {p["slug"] for p in projects() if p["prefixes"]}
+    state["projects"] = [{"slug": k, "name": v, "inner": k in enrolled, "jira": k in jira}
+                         for k, v in sorted(names.items())]
+    return state, config
+
+
+def cmd_status(args):
+    state, config = build_state()
     if args.project:
         state["units"] = [u for u in state["units"] if u["project"] == slug(args.project)]
     if args.write_kv:
@@ -629,6 +675,274 @@ def cmd_serve_gate(args):
     os.execvpe(exe, [exe, "reply", "loops.gate.>", "--command", shlex.join(decider)], nats_env())
 
 
+# ---------- detectors (outer loop sources) ----------
+
+DETECTORS = {"mac/sense-slack": "Slack", "mac/sense-ddev": "DDEV logs", "mac/sense-health": "Loop health"}
+
+
+def detectors(events, config, state):
+    """Each outer-loop source: what it found in the stream's window, and what is still waiting."""
+    sense = config.get("sense") or {}
+    found = {}
+    for event in events:
+        if event.get("type") == "signal.received":
+            row = found.setdefault(event.get("source", ""), {"signals": 0, "last": ""})
+            row["signals"] += 1
+            row["last"] = max(row["last"], event.get("time", ""))
+    on = {"mac/sense-slack": bool(sense.get("slack")), "mac/sense-ddev": sense.get("ddev", True) and bool(sense),
+          "mac/sense-health": sense.get("health", True) and bool(sense)}
+    out = []
+    for source in list(DETECTORS) + sorted(set(found) - set(DETECTORS)):
+        row = found.get(source, {"signals": 0, "last": ""})
+        waiting = sum(1 for u in state["units"] if u.get("loop") == "outer" and u.get("source") == source)
+        out.append({"source": source, "name": DETECTORS.get(source, source), "enabled": on.get(source, True),
+                    "signals": row["signals"], "last": row["last"] or None, "waiting": waiting})
+    return out
+
+
+# ---------- dashboard (a read-only view, 127.0.0.1 only) ----------
+
+DASH_PORT = 4280
+DASH_TOKEN = CONFIG / "dashboard-token"
+WIDGET_SETTINGS = CONFIG / "widget.json"
+DASH_LABEL = "com.cosmicdreams.loops.dashboard"
+DASH_FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+              "/rings.js": ("rings.js", "text/javascript; charset=utf-8"),
+              "/style.css": ("style.css", "text/css; charset=utf-8")}
+JIRA_URL = re.compile(r"^https://([A-Za-z0-9.-]+)(?:[/?#].*)?$")
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+       "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+
+
+def dashboard_token():
+    if not DASH_TOKEN.exists():
+        write_private(DASH_TOKEN, secrets.token_urlsafe(32) + "\n")
+    return DASH_TOKEN.read_text().strip()
+
+
+def dashboard_url(port=DASH_PORT):
+    return "http://127.0.0.1:%d/?t=%s" % (port, dashboard_token())
+
+
+def clean_settings(raw):
+    """The display settings the dashboard, the Loops app and the widget share. Anything unexpected is dropped."""
+    raw = raw if isinstance(raw, dict) else {}
+    names = raw.get("names") if isinstance(raw.get("names"), dict) else {}
+    names = {slug(k): clean(v).strip()[:40] for k, v in names.items() if isinstance(v, str) and v.strip()}
+    watch = raw.get("watch") if isinstance(raw.get("watch"), list) else []
+    found = JIRA_URL.match(str(raw.get("jira_base") or "").strip())
+    return {"names": names, "watch": sorted({slug(w) for w in watch if isinstance(w, str)}),
+            "jira_base": "https://" + found.group(1) + "/browse/" if found else ""}
+
+
+def read_settings():
+    try:
+        return clean_settings(load_json(WIDGET_SETTINGS, {}))
+    except ValueError:
+        return clean_settings({})
+
+
+class Hub:
+    """Holds the current view state and fans events out to every open page."""
+
+    def __init__(self, load):
+        import threading
+        self.load, self.lock, self.clients, self.dirty = load, threading.Lock(), [], 0.0
+        self.state = {}
+        self.refresh()
+
+    def refresh(self):
+        try:
+            state = self.load()
+        except (LoopsError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            state = {"error": clean(exc)[:300], "units": [], "steps": {}, "projects": [], "latest": [],
+                     "recent": [], "detectors": []}
+        state["settings"] = read_settings()
+        state["generated"] = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+        with self.lock:
+            self.state = state
+        self.send("state", state)
+
+    def subscribe(self):
+        import queue
+        q = queue.Queue(maxsize=200)
+        with self.lock:
+            self.clients.append(q)
+        return q
+
+    def unsubscribe(self, q):
+        with self.lock:
+            if q in self.clients:
+                self.clients.remove(q)
+
+    def send(self, kind, payload):
+        import queue
+        data = json.dumps(payload, separators=(",", ":"))
+        with self.lock:
+            clients = list(self.clients)
+        for q in clients:
+            try:
+                q.put_nowait((kind, data))
+            except queue.Full:
+                pass  # a page that stopped reading misses events; it gets the next full state
+
+    def follow(self):
+        """Read the bus forever: pass each event on, and redraw the state shortly after."""
+        exe = shutil.which("nats") or "/opt/homebrew/bin/nats"
+        while True:
+            try:
+                proc = subprocess.Popen([exe, "sub", "loops.evt.>", "--raw"], stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, text=True, env=nats_env())
+                for line in proc.stdout:
+                    line = line.strip()
+                    if line.startswith("{"):
+                        try:
+                            self.send("evt", json.loads(line))
+                        except ValueError:
+                            continue
+                        self.dirty = time.time()
+            except OSError:
+                pass
+            time.sleep(5)
+
+    def settle(self):
+        """Recompute at most twice a second after events, and every minute regardless."""
+        last = time.time()
+        while True:
+            time.sleep(0.3)
+            if (self.dirty and time.time() - self.dirty > 0.3) or time.time() - last > 60:
+                self.dirty = 0.0
+                last = time.time()
+                self.refresh()
+
+
+def make_dashboard(hub, token, root, port=DASH_PORT):
+    import hmac
+    from http.cookies import SimpleCookie
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlsplit
+
+    hosts = {"127.0.0.1:%d" % port, "localhost:%d" % port}
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "loops"
+        sys_version = ""
+
+        def log_message(self, *args):
+            pass
+
+        def headers_out(self, status, ctype, extra=None):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+
+        def reply(self, status, body, ctype="application/json", extra=None):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.headers_out(status, ctype, dict(extra or {}, **{"Content-Length": str(len(data))}))
+            self.wfile.write(data)
+
+        def refuse(self, status, why):
+            self.reply(status, {"error": why})
+
+        def host_ok(self):
+            return self.headers.get("Host", "") in hosts  # refuses DNS-rebinding pages
+
+        def signed_in(self):
+            cookie = SimpleCookie(self.headers.get("Cookie", ""))
+            got = cookie["loops_dash"].value if "loops_dash" in cookie else ""
+            return hmac.compare_digest(got.encode(), token.encode())
+
+        def do_GET(self):
+            if not self.host_ok():
+                return self.refuse(403, "wrong host")
+            url = urlsplit(self.path)
+            given = parse_qs(url.query).get("t", [""])[0]
+            if url.path == "/" and given:
+                if not hmac.compare_digest(given.encode(), token.encode()):
+                    return self.refuse(403, "wrong token")
+                cookie = "loops_dash=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000" % token
+                return self.reply(303, b"", "text/plain", {"Location": "/", "Set-Cookie": cookie})
+            if not self.signed_in():
+                return self.reply(401, b"Open the dashboard from the Loops app menu, or run: loops.py dashboard --url\n",
+                                  "text/plain; charset=utf-8")
+            if url.path == "/api/status":
+                with hub.lock:
+                    state = hub.state
+                return self.reply(200, state)
+            if url.path == "/api/events":
+                return self.stream()
+            if url.path in DASH_FILES:
+                name, ctype = DASH_FILES[url.path]
+                return self.reply(200, (Path(root) / name).read_bytes(), ctype)
+            return self.refuse(404, "not found")
+
+        def stream(self):
+            q = hub.subscribe()
+            try:
+                self.headers_out(200, "text/event-stream")
+                with hub.lock:
+                    first = json.dumps(hub.state, separators=(",", ":"))
+                self.wfile.write(("event: state\ndata: " + first + "\n\n").encode())
+                self.wfile.flush()
+                import queue
+                while True:
+                    try:
+                        kind, data = q.get(timeout=15)
+                        self.wfile.write(("event: " + kind + "\ndata: " + data + "\n\n").encode())
+                    except queue.Empty:
+                        self.wfile.write(b": still here\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                hub.unsubscribe(q)
+
+        def do_POST(self):
+            if not self.host_ok():
+                return self.refuse(403, "wrong host")
+            if self.headers.get("Origin", "") != "http://" + self.headers.get("Host", ""):
+                return self.refuse(403, "wrong origin")
+            if not self.signed_in():
+                return self.refuse(401, "not signed in")
+            if urlsplit(self.path).path != "/api/settings":
+                return self.refuse(404, "not found")
+            if not self.headers.get("Content-Type", "").startswith("application/json"):
+                return self.refuse(415, "send JSON")
+            size = int(self.headers.get("Content-Length") or 0)
+            if size > 16384:
+                return self.refuse(413, "too large")
+            try:
+                settings = clean_settings(json.loads(self.rfile.read(size) or b"{}"))
+            except ValueError:
+                return self.refuse(400, "not JSON")
+            write_private(WIDGET_SETTINGS, json.dumps(settings, indent=2) + "\n")
+            hub.refresh()
+            return self.reply(200, settings)
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    return server
+
+
+def cmd_dashboard(args):
+    if args.url:
+        print(dashboard_url(args.port))
+        return
+    import threading
+    hub = Hub(lambda: build_state()[0])
+    server = make_dashboard(hub, dashboard_token(), PLUGIN / "dashboard", args.port)
+    threading.Thread(target=hub.follow, daemon=True).start()
+    threading.Thread(target=hub.settle, daemon=True).start()
+    print(json.dumps({"listening": "http://127.0.0.1:%d/" % args.port}), flush=True)
+    server.serve_forever()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -648,13 +962,17 @@ def main(argv=None):
     st.add_argument("--write-kv", action="store_true")
     sub.add_parser("serve-gate")
     sub.add_parser("watch")
+    dash = sub.add_parser("dashboard")
+    dash.add_argument("--port", type=int, default=DASH_PORT)
+    dash.add_argument("--url", action="store_true", help="print the address to open, with its token")
     sense = sub.add_parser("sense")
     sense.add_argument("--days", type=int, default=2)
     sense.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
         {"setup": setup, "emit": cmd_emit, "import": cmd_import, "status": cmd_status,
-         "serve-gate": cmd_serve_gate, "sense": cmd_sense, "watch": cmd_watch}[args.cmd](args)
+         "serve-gate": cmd_serve_gate, "sense": cmd_sense, "watch": cmd_watch,
+         "dashboard": cmd_dashboard}[args.cmd](args)
     except LoopsError as exc:
         print(json.dumps({"error": str(exc)}))
         return 2

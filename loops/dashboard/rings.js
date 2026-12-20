@@ -1,0 +1,89 @@
+// Geometry and drawing for the two rings. Same placement rules as the widget, at any size.
+const NS = "http://www.w3.org/2000/svg";
+
+// No white: on a dark page white reads as "off".
+export const PALETTE = ["#b69cff", "#7ad7a0", "#ff9ec7", "#8fb8ff", "#9be7d8", "#c9e36b", "#ffc7a8"];
+
+export function projectColor(slug) {
+  let h = 7;
+  for (const ch of slug || "") h = (Math.imul(h, 31) + ch.codePointAt(0)) >>> 0;
+  return PALETTE[h % PALETTE.length];
+}
+
+export const RINGS = [
+  { loop: "inner", name: "Inner loop", cx: 300, cy: 262, r: 150, w: 46 },
+  { loop: "outer", name: "Outer loop", cx: 800, cy: 262, r: 172, w: 50 },
+];
+
+const rad = (deg) => ((deg - 90) * Math.PI) / 180;
+const at = (g, radius, deg) => [g.cx + radius * Math.cos(rad(deg)), g.cy + radius * Math.sin(rad(deg))];
+
+export function el(name, attrs = {}, parent) {
+  const node = document.createElementNS(NS, name);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+function sector(g, from, to) {
+  const ro = g.r + g.w / 2, ri = g.r - g.w / 2, large = to - from > 180 ? 1 : 0;
+  const [x1, y1] = at(g, ro, from), [x2, y2] = at(g, ro, to), [x3, y3] = at(g, ri, to), [x4, y4] = at(g, ri, from);
+  return `M${x1} ${y1} A${ro} ${ro} 0 ${large} 1 ${x2} ${y2} L${x3} ${y3} A${ri} ${ri} 0 ${large} 0 ${x4} ${y4} Z`;
+}
+
+/** Draw the rings' fixed parts: segments, step names, counts, centre labels. */
+export function drawFrame(svg, steps, counts) {
+  const frame = svg.querySelector("g.frame") || el("g", { class: "frame" }, svg);
+  frame.replaceChildren();
+  for (const g of RINGS) {
+    const list = steps[g.loop] || [];
+    const span = 360 / Math.max(list.length, 1);
+    list.forEach((step, i) => {
+      const n = counts[g.loop]?.[i] || 0;
+      el("path", { d: sector(g, i * span + 1.6, (i + 1) * span - 1.6),
+                   class: `sector sector-${g.loop}${n ? " busy" : ""}` }, frame);
+      const mid = i * span + span / 2;
+      const [lx, ly] = at(g, g.r + g.w / 2 + 22, mid);
+      const anchor = Math.abs(lx - g.cx) < 18 ? "middle" : lx > g.cx ? "start" : "end";
+      const label = el("text", { x: lx, y: ly, class: "step-label", "text-anchor": anchor,
+                                 "dominant-baseline": "middle" }, frame);
+      label.textContent = step.name;
+      const count = el("tspan", { class: "step-count", dx: 6 }, label);
+      count.textContent = n ? String(n) : "";
+      const hint = el("title", {}, label);
+      hint.textContent = (step.hover || []).join(" · ");
+    });
+    const total = (counts[g.loop] || []).reduce((a, b) => a + b, 0);
+    const name = el("text", { x: g.cx, y: g.cy - 6, class: "ring-name", "text-anchor": "middle" }, frame);
+    name.textContent = g.name;
+    const sub = el("text", { x: g.cx, y: g.cy + 16, class: "ring-sub", "text-anchor": "middle" }, frame);
+    sub.textContent = total === 1 ? "1 unit" : `${total} units`;
+  }
+  return frame;
+}
+
+/** Where each unit rests: against the end of its step, two lanes, oldest first. */
+export function placements(units, steps) {
+  const out = new Map();
+  for (const g of RINGS) {
+    const n = Math.max((steps[g.loop] || []).length, 1), span = 360 / n;
+    const dot = Math.max(7, g.w * 0.17);
+    const gap = ((dot * 2.3) / g.r) * 57.3;
+    const byStep = new Map();
+    for (const u of units.filter((u) => u.loop === g.loop)) {
+      if (!byStep.has(u.step)) byStep.set(u.step, []);
+      byStep.get(u.step).push(u);
+    }
+    for (const [step, list] of byStep) {
+      list.sort((a, b) => String(a.since || "").localeCompare(String(b.since || "")));
+      list.forEach((u, i) => {
+        const lane = i % 2, col = Math.floor(i / 2);
+        const deg = (step + 1) * span - 3 - gap * 0.75 - col * gap - (lane * gap) / 2;
+        const radius = g.r + (lane ? -g.w / 4.4 : g.w / 4.4);
+        const [x, y] = at(g, radius, deg);
+        out.set(u.unit, { x, y, dot });
+      });
+    }
+  }
+  return out;
+}

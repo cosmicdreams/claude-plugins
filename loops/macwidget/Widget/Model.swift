@@ -15,7 +15,10 @@ struct Snapshot: Decodable {
         var id: String { unit }
     }
     struct Step: Decodable { let id: String; let name: String; let hover: [String]? }
-    struct Project: Decodable, Identifiable { let slug: String; let name: String; let inner: Bool; var id: String { slug } }
+    struct Project: Decodable, Identifiable {
+        let slug: String; let name: String; let inner: Bool; let jira: Bool?
+        var id: String { slug }
+    }
     struct Event: Decodable {
         let time: String?; let type: String; let project: String?; let unit: String?
         let key: String?; let title: String?; let detail: String?; let url: String?
@@ -24,6 +27,8 @@ struct Snapshot: Decodable {
     let steps: [String: [Step]]
     let projects: [Project]
     let recent: [Event]
+    /// One line per unit, newest first (written by newer loops.py; older snapshots lack it).
+    let latest: [Event]?
     let jira_base: String?
     /// Projects chosen in the Loops app's settings; empty or missing means the default.
     let watch: [String]?
@@ -46,9 +51,10 @@ enum Look {
     static let held = Color(red: 1.0, green: 0.42, blue: 0.42)
     static let warn = Color(red: 1.0, green: 0.84, blue: 0.04)
     static let off = Color(red: 0.36, green: 0.38, blue: 0.43)
+    // No white: on a dark face white reads as "off". Same order as the dashboard's palette.
+    // No white: on a dark face white reads as "off". Same order as the dashboard's palette.
     static let palette: [Color] = [
-        Color(red: 0.95, green: 0.95, blue: 0.96), Color(red: 0.71, green: 0.61, blue: 1.0),
-        Color(red: 0.48, green: 0.84, blue: 0.63), Color(red: 1.0, green: 0.62, blue: 0.78),
+        Color(red: 0.71, green: 0.61, blue: 1.0), Color(red: 0.48, green: 0.84, blue: 0.63), Color(red: 1.0, green: 0.62, blue: 0.78),
         Color(red: 0.56, green: 0.72, blue: 1.0), Color(red: 0.61, green: 0.91, blue: 0.85),
         Color(red: 0.79, green: 0.89, blue: 0.42), Color(red: 1.0, green: 0.78, blue: 0.66)]
     static func color(_ slug: String?) -> Color {
@@ -79,6 +85,7 @@ func describe(_ e: Snapshot.Event) -> String {
 func feed(_ s: Snapshot) -> [Snapshot.Event] {
     let known: Set<String> = ["unit.picked", "quick.checked", "proof.finished", "pr.allowed", "pr.refused",
                               "pr.opened", "review.updated", "pr.merged", "unit.closed", "signal.received"]
+    if let latest = s.latest { return latest.filter { known.contains($0.type) } }
     var seen = Set<String>()
     return s.recent.filter { e in
         let k = (e.unit ?? "") + "|" + e.type + "|" + (e.detail ?? "")

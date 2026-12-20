@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+- Dashboard: `loops.py dashboard` serves a read-only view at 127.0.0.1:4280, live over Server-Sent Events, started at login by setup. Token cookie, host and origin checks, strict Content Security Policy.
+- Jira keys are also read from pull request descriptions. Projects carry `jira`, so "No Jira issue" is shown only for projects that use Jira.
+- `status` adds `latest` (one line per unit), per-unit `history`, `proof`, `gate`, and `detectors`. Merged work leaves the rings three days after it merges. The same happening arriving under two names counts once.
+- Widget: display-only; a click opens the dashboard. Display settings moved to the dashboard; the app reads them on every refresh. No white project color.
+
 ## 0.2.0
 
 - Phase 2: test-lab quick checks and the pull request gate report to the bus. Publishes pass `--no-templates`, because the nats tool expands `{{...}}` in message bodies.

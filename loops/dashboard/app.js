@@ -1,0 +1,380 @@
+// Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
+// All text from events goes in with textContent, never as HTML.
+import { RINGS, drawFrame, el, placements, projectColor } from "./rings.js";
+
+const $ = (id) => document.getElementById(id);
+const svg = $("rings");
+const atoms = new Map();
+const HIDDEN_KEY = "loops.hidden";
+let state = null;
+let picked = null;
+let hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) || "[]"));
+
+// ---------- small helpers ----------
+
+function h(tag, props = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  for (const kid of kids) if (kid != null) node.append(kid);
+  return node;
+}
+
+function ago(time) {
+  if (!time) return "";
+  const s = (Date.now() - Date.parse(time)) / 1000;
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+}
+
+const safeUrl = (u) => (typeof u === "string" && u.startsWith("https://") ? u : null);
+
+function describe(e) {
+  const d = e.detail || "";
+  switch (e.type) {
+    case "unit.picked": return "picked up";
+    case "quick.checked": return "quick checks " + (d || "ran");
+    case "proof.finished": return "ready proof " + (d || "finished");
+    case "pr.requested": return "asked to open a pull request";
+    case "pr.allowed": return "PR gate allowed it";
+    case "pr.refused": return "PR gate refused" + (d ? ": " + d : "");
+    case "pr.opened": return "pull request opened";
+    case "review.updated": return "review: " + (d || "updated");
+    case "checks.updated": return "checks: " + (d || "updated");
+    case "pr.merged": return "merged";
+    case "unit.closed": return "closed without merging";
+    case "signal.received": return "signal" + (d ? ": " + d : "");
+    case "ticket.created": return "Jira issue created";
+    default: return e.type;
+  }
+}
+
+function tone(e) {
+  if (e.type === "pr.refused" || /fail/i.test(e.detail || "")) return "var(--held)";
+  if (e.type === "signal.received") return "var(--outer)";
+  return "var(--inner)";
+}
+
+const projectOf = (slug) => state.projects.find((p) => p.slug === slug);
+const nameOf = (slug) => state.settings?.names?.[slug] || projectOf(slug)?.name || slug || "";
+const usesJira = (slug) => Boolean(projectOf(slug)?.jira);
+
+/** The key, a warning when a Jira project has none, or nothing for projects without Jira. */
+function keyLabel(key, project) {
+  if (key) return h("span", { class: "key", text: key });
+  if (usesJira(project)) return h("span", { class: "nokey", text: "No Jira issue" });
+  return null;
+}
+
+// ---------- what is shown ----------
+
+function shownProjects() {
+  const watch = state.settings?.watch || [];
+  if (watch.length) return state.projects.filter((p) => watch.includes(p.slug));
+  return state.projects.filter((p) => p.inner || state.units.some((u) => u.project === p.slug));
+}
+
+function visibleUnits() {
+  const shown = new Set(shownProjects().map((p) => p.slug));
+  return state.units.filter((u) => shown.has(u.project) && !hidden.has(u.project));
+}
+
+// ---------- drawing ----------
+
+function render() {
+  if (!state) return;
+  const units = visibleUnits();
+  const counts = {};
+  for (const g of RINGS) counts[g.loop] = (state.steps[g.loop] || []).map(() => 0);
+  for (const u of units) if (counts[u.loop]) counts[u.loop][u.step] = (counts[u.loop][u.step] || 0) + 1;
+  drawFrame(svg, state.steps, counts);
+  drawAtoms(units);
+  drawPills();
+  drawRecent(units);
+  drawDetails();
+  drawDetectors();
+  drawTicker(units);
+}
+
+function drawAtoms(units) {
+  let layer = svg.querySelector("g.atoms");
+  if (!layer) layer = el("g", { class: "atoms" }, svg);
+  svg.appendChild(layer); // keep dots above the frame
+  const spots = placements(units, state.steps);
+  const keep = new Set();
+  for (const u of units) {
+    const spot = spots.get(u.unit);
+    if (!spot) continue;
+    keep.add(u.unit);
+    let g = atoms.get(u.unit);
+    if (!g) {
+      g = el("g", { class: "atom fresh", tabindex: 0, role: "button" });
+      g.style.transform = `translate(${spot.x}px, ${spot.y}px)`; // placed before it is shown, so it fades in where it rests
+      el("circle", { class: "halo" }, g);
+      el("circle", { class: "core" }, g);
+      el("circle", { class: "picked" }, g);
+      el("circle", { class: "nokey" }, g);
+      g.addEventListener("click", (ev) => { ev.stopPropagation(); pick(g.dataset.unit); });
+      g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(g.dataset.unit); } });
+      g.addEventListener("pointerenter", (ev) => showTip(g.dataset.unit, ev));
+      g.addEventListener("pointermove", (ev) => moveTip(ev));
+      g.addEventListener("pointerleave", hideTip);
+      g.addEventListener("focus", () => showTip(g.dataset.unit, null, g));
+      g.addEventListener("blur", hideTip);
+      atoms.set(u.unit, g);
+      layer.appendChild(g);
+    }
+    g.dataset.unit = u.unit;
+    g.classList.remove("gone");
+    g.classList.toggle("held", Boolean(u.held));
+    g.setAttribute("aria-label", `${u.key || nameOf(u.project)}: ${u.title || u.unit}`);
+    const color = projectColor(u.project);
+    const [halo, core, ring, mark] = g.children;
+    halo.setAttribute("r", spot.dot * 1.9);
+    halo.setAttribute("fill", color);
+    core.setAttribute("r", spot.dot);
+    core.setAttribute("fill", color);
+    ring.setAttribute("r", spot.dot + 5);
+    ring.setAttribute("visibility", picked === u.unit ? "visible" : "hidden");
+    const noKey = !u.key && usesJira(u.project);
+    mark.setAttribute("r", noKey ? 3.2 : 0);
+    mark.setAttribute("cx", spot.dot * 0.8);
+    mark.setAttribute("cy", -spot.dot * 0.8);
+    g.style.transform = `translate(${spot.x}px, ${spot.y}px)`; // moves glide (CSS transition)
+  }
+  for (const [id, g] of atoms) {
+    if (!keep.has(id) && !g.classList.contains("gone")) {
+      g.classList.add("gone");
+      setTimeout(() => { if (g.classList.contains("gone")) { g.remove(); atoms.delete(id); } }, 500);
+    }
+  }
+}
+
+function drawPills() {
+  const box = $("pills");
+  box.replaceChildren();
+  for (const p of shownProjects()) {
+    const off = hidden.has(p.slug);
+    const pill = h("button", { type: "button", class: `pill${p.inner ? "" : " out"}${off ? " hidden" : ""}`,
+                               "aria-pressed": String(!off),
+                               title: (off ? "Show " : "Hide ") + nameOf(p.slug) + (p.inner ? " (in the inner loop)" : " (not in the inner loop)") });
+    const dot = h("span", { class: "dot" });
+    dot.style.background = p.inner ? projectColor(p.slug) : "var(--off)";
+    pill.append(dot, document.createTextNode(nameOf(p.slug)));
+    pill.addEventListener("click", () => {
+      off ? hidden.delete(p.slug) : hidden.add(p.slug);
+      localStorage.setItem(HIDDEN_KEY, JSON.stringify([...hidden]));
+      render();
+    });
+    box.append(pill);
+  }
+}
+
+function eventLine(e) {
+  const title = e.title || e.unit || "";
+  const line = h("span", {});
+  const key = keyLabel(e.key, e.project);
+  if (key) line.append(key, document.createTextNode(" "));
+  else line.append(h("span", { class: "key", text: nameOf(e.project) }), document.createTextNode(" "));
+  line.append(h("span", { class: "title", text: title }), document.createTextNode(" · "),
+              h("span", { class: "what", text: describe(e) }));
+  return line;
+}
+
+function drawRecent(units) {
+  const list = $("recent");
+  list.replaceChildren();
+  const shown = new Set(units.map((u) => u.unit));
+  const visible = new Set(shownProjects().map((p) => p.slug));
+  const rows = (state.latest || []).filter((e) => visible.has(e.project) && !hidden.has(e.project)).slice(0, 25);
+  for (const e of rows) {
+    const dot = h("span", { class: "dot" });
+    dot.style.background = tone(e);
+    const body = h("div", {}, eventLine(e), h("div", { class: "when", text: ago(e.time) }));
+    const li = h("li", { tabindex: 0 }, dot, body);
+    if (shown.has(e.unit)) {
+      li.addEventListener("click", () => pick(e.unit));
+      li.addEventListener("keydown", (ev) => { if (ev.key === "Enter") pick(e.unit); });
+    }
+    list.append(li);
+  }
+  if (!rows.length) list.append(h("li", { class: "hint", text: "Nothing yet." }));
+}
+
+function stepName(loop, step) {
+  return state.steps[loop]?.[step]?.name || "";
+}
+
+function statusClass(text) {
+  if (/pass|allowed/i.test(text)) return "status-pass";
+  if (/fail|refused/i.test(text)) return "status-fail";
+  return "status-other";
+}
+
+function drawDetails() {
+  const panel = $("details");
+  const u = picked && state.units.find((x) => x.unit === picked);
+  if (!u) { panel.hidden = true; picked = null; return; }
+  panel.hidden = false;
+  const body = $("details-body");
+  body.replaceChildren();
+  const base = safeUrl(state.settings?.jira_base);
+  const head = h("div", {});
+  if (u.key && base) head.append(h("a", { class: "key", href: base + encodeURIComponent(u.key), target: "_blank", rel: "noopener noreferrer", text: u.key }));
+  else { const k = keyLabel(u.key, u.project); if (k) head.append(k); }
+  body.append(head, h("h3", { class: "title", text: u.title || u.unit }));
+
+  const facts = h("dl", { class: "facts" });
+  const fact = (label, value) => { if (value) facts.append(h("dt", { text: label }), h("dd", {}, value)); };
+  fact("Project", nameOf(u.project) + (projectOf(u.project)?.inner ? " · inner loop" : ""));
+  fact("Step", `${u.loop === "inner" ? "Inner" : "Outer"} · ${stepName(u.loop, u.step)}`);
+  fact("Since", ago(u.since));
+  const pr = u.refs?.pr;
+  const prUrl = safeUrl(u.refs?.url);
+  if (pr) fact("Pull request", prUrl ? h("a", { href: prUrl, target: "_blank", rel: "noopener noreferrer", text: "#" + pr }) : "#" + pr);
+  fact("Branch", u.refs?.branch);
+  if (u.proof) fact("Ready proof", h("span", { class: statusClass(u.proof.status), text: `${u.proof.status || "finished"} · ${ago(u.proof.time)}` }));
+  if (u.gate) fact("PR gate", h("span", { class: u.gate.allowed ? "status-pass" : "status-fail",
+                                          text: (u.gate.allowed ? "allowed" : "refused" + (u.gate.detail ? ": " + u.gate.detail : "")) + " · " + ago(u.gate.time) }));
+  fact("State", u.held ? h("span", { class: "status-fail", text: "Held" + (u.detail ? ": " + u.detail : "") }) : "Moving");
+  body.append(facts);
+
+  if (u.history?.length) {
+    body.append(h("h2", { text: "History" }));
+    const list = h("ol", { class: "history" });
+    for (const step of [...u.history].reverse()) {
+      list.append(h("li", {}, h("span", { text: describe(step) + " · " + stepName(step.loop, step.step) }),
+                    document.createTextNode(" "), h("span", { class: "when", text: ago(step.time) })));
+    }
+    body.append(list);
+  }
+}
+
+function drawDetectors() {
+  const row = $("detectors");
+  row.replaceChildren();
+  for (const d of state.detectors || []) {
+    const card = h("div", { class: `detector${d.enabled ? "" : " off"}` },
+      h("div", { class: "name" }, h("span", { class: "dot" }), document.createTextNode(d.name)),
+      h("div", { class: "nums", text: d.enabled
+        ? `${d.signals} found · ${d.waiting} waiting in the outer loop`
+        : "not switched on" }),
+      h("div", { class: "nums", text: d.last ? "last: " + ago(d.last) : "nothing found yet" }));
+    row.append(card);
+  }
+}
+
+function drawTicker(units) {
+  const top = (state.recent || []).find((e) => units.some((u) => u.unit === e.unit) || e.type === "signal.received");
+  const box = $("ticker");
+  box.replaceChildren();
+  if (top) box.append(eventLine(top));
+}
+
+// ---------- hover and selection ----------
+
+const tip = $("tip");
+
+function showTip(id, ev, anchor) {
+  const u = state.units.find((x) => x.unit === id);
+  if (!u) return;
+  tip.replaceChildren(h("strong", { text: (u.key ? u.key + " · " : "") + (u.title || u.unit) }),
+                      h("span", { class: "hint", text: `${nameOf(u.project)} · ${stepName(u.loop, u.step)}${u.held ? " · held" : ""}` }));
+  tip.hidden = false;
+  if (ev) moveTip(ev);
+  else if (anchor) {
+    const r = anchor.getBoundingClientRect(), s = tip.parentElement.getBoundingClientRect();
+    tip.style.left = `${r.right - s.left + 8}px`;
+    tip.style.top = `${r.top - s.top}px`;
+  }
+}
+
+function moveTip(ev) {
+  const s = tip.parentElement.getBoundingClientRect();
+  tip.style.left = `${ev.clientX - s.left + 14}px`;
+  tip.style.top = `${ev.clientY - s.top + 10}px`;
+}
+
+function hideTip() { tip.hidden = true; }
+
+function pick(id) {
+  picked = picked === id ? null : id;
+  render();
+}
+
+svg.addEventListener("click", () => { if (picked) { picked = null; render(); } });
+$("close-details").addEventListener("click", () => { picked = null; render(); });
+
+// ---------- settings (display only) ----------
+
+const dialog = $("settings");
+
+$("open-settings").addEventListener("click", () => {
+  if (!state) return;
+  const box = $("settings-projects");
+  box.replaceChildren();
+  const watch = new Set(state.settings?.watch || []);
+  for (const p of state.projects) {
+    const check = h("input", { type: "checkbox", "data-slug": p.slug, "aria-label": "Show " + p.slug });
+    check.checked = watch.has(p.slug);
+    const name = h("input", { type: "text", "data-name": p.slug, placeholder: p.name, "aria-label": "Name for " + p.slug });
+    name.value = state.settings?.names?.[p.slug] || "";
+    box.append(h("div", { class: "setting-row" }, check, h("span", { class: "slug", text: p.slug }), name));
+  }
+  $("settings-jira").value = state.settings?.jira_base || "";
+  $("settings-error").hidden = true;
+  dialog.showModal();
+});
+
+$("settings-cancel").addEventListener("click", () => dialog.close());
+
+$("settings-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const names = {}, watch = [];
+  for (const input of dialog.querySelectorAll("input[data-name]")) if (input.value.trim()) names[input.dataset.name] = input.value.trim();
+  for (const input of dialog.querySelectorAll("input[data-slug]")) if (input.checked) watch.push(input.dataset.slug);
+  const jira = $("settings-jira").value.trim();
+  const error = $("settings-error");
+  if (jira && !jira.startsWith("https://")) { error.textContent = "The Jira link must start with https://"; error.hidden = false; return; }
+  try {
+    const res = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
+                                               body: JSON.stringify({ names, watch, jira_base: jira }) });
+    if (!res.ok) throw new Error((await res.json()).error || res.statusText);
+    state.settings = await res.json();
+    dialog.close();
+    render();
+  } catch (err) {
+    error.textContent = "Could not save: " + err.message;
+    error.hidden = false;
+  }
+});
+
+// ---------- live connection ----------
+
+function setLive(on, text) {
+  const live = $("live");
+  live.classList.toggle("on", on);
+  live.classList.toggle("off", !on);
+  $("live-text").textContent = text;
+}
+
+function connect() {
+  const source = new EventSource("/api/events");
+  source.addEventListener("state", (ev) => {
+    state = JSON.parse(ev.data);
+    if (state.error) setLive(false, "Loops data unavailable: " + state.error);
+    else setLive(true, "Live · updated " + new Date(state.generated).toLocaleTimeString());
+    render();
+  });
+  source.addEventListener("evt", () => setLive(true, "Live · new event"));
+  source.addEventListener("error", () => setLive(false, "Reconnecting…"));
+}
+
+setInterval(() => { if (state) { drawRecent(visibleUnits()); drawDetectors(); } }, 60000); // keep "min ago" fresh
+connect();

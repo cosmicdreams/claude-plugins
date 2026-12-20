@@ -33,13 +33,10 @@ func placements(_ units: [Snapshot.Unit], _ snap: Snapshot, _ size: CGSize) -> [
 struct RingsView: View {
     let snap: Snapshot
     let units: [Snapshot.Unit]
-    let picked: String?
 
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
-                Button(intent: PickUnit(unit: "")) { Color.clear.contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
                 Canvas { ctx, size in
                     for g in geometry(size) {
                         let steps = snap.steps[g.loop] ?? []
@@ -59,8 +56,7 @@ struct RingsView: View {
                 }
                 .allowsHitTesting(false)
                 ForEach(placements(units, snap, geo.size), id: \.0.unit) { u, pt, dot in
-                    Button(intent: PickUnit(unit: u.unit)) { Atom(unit: u, dot: dot, selected: u.unit == picked) }
-                        .buttonStyle(.plain)
+                    Atom(unit: u, dot: dot, jira: snap.projects.first { $0.slug == u.project }?.jira ?? false)
                         .position(pt)
                 }
             }
@@ -71,14 +67,14 @@ struct RingsView: View {
 struct Atom: View {
     let unit: Snapshot.Unit
     let dot: CGFloat
-    let selected: Bool
+    let jira: Bool
     var body: some View {
         let color = Look.color(unit.project)
         ZStack {
             Circle().fill((unit.held ? Look.held : color).opacity(0.3)).frame(width: dot * 3.6, height: dot * 3.6)
             Circle().fill(color).frame(width: dot * 2, height: dot * 2)
-                .overlay(Circle().stroke(selected ? .white : unit.held ? Look.held : Look.bg, lineWidth: selected ? 3 : unit.held ? 2.2 : 1))
-            if unit.key == nil {
+                .overlay(Circle().stroke(unit.held ? Look.held : Look.bg, lineWidth: unit.held ? 2.2 : 1))
+            if unit.key == nil && jira {
                 Circle().fill(Look.warn).frame(width: dot, height: dot)
                     .overlay(Circle().stroke(Look.bg, lineWidth: 1)).offset(x: dot, y: -dot)
             }

@@ -48,7 +48,7 @@ class ReduceTests(unittest.TestCase):
     def test_merged_unit_is_not_reopened_by_a_later_proof(self):
         events = [ev("pr.opened", "ACME-4", 100), ev("pr.merged", "ACME-4", 200),
                   ev("proof.finished", "ACME-4", 300, held=True)]
-        unit = loops.reduce(events, CONFIG)["units"][0]
+        unit = loops.reduce(events, CONFIG, now=1000)["units"][0]
         self.assertEqual(CONFIG["loops"]["inner"][unit["step"]]["name"], "Merge")
         self.assertFalse(unit["held"])
 
@@ -115,6 +115,43 @@ class ImporterTests(unittest.TestCase):
         self.assertNotIn(2, {e["data"]["pr"] for e in events})
         by = {u["unit"]: u for u in loops.reduce(events, CONFIG)["units"]}
         self.assertEqual(by["ACME-7"]["refs"]["pr"], 1)
+
+    def test_merged_work_leaves_the_rings_after_three_days(self):
+        now = time.time()
+        events = [ev("pr.merged", "ACME-1", now - 4 * 86400, branch="a"), ev("pr.merged", "ACME-2", now - 3600, branch="b"),
+                  ev("pr.opened", "ACME-3", now - 9 * 86400, branch="c")]
+        units = {u["unit"] for u in loops.reduce(events, CONFIG, now=now)["units"]}
+        self.assertEqual(units, {"ACME-2", "ACME-3"})  # open work stays however old
+
+    def test_the_same_happening_under_two_names_counts_once(self):
+        events = [ev("pr.opened", "acme:fix/a", 100, branch="fix/a"), ev("pr.opened", "ACME-9", 100, branch="fix/a", key="ACME-9")]
+        units = loops.reduce(events, CONFIG, now=1000)["units"]
+        self.assertEqual([u["unit"] for u in units], ["ACME-9"])
+        self.assertEqual(len(units[0]["history"]), 1)
+
+    def test_jira_key_found_in_the_pull_request_description(self):
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 100))
+        prs = [{"number": 9, "title": "fix(config): plain title", "body": "Fixes ACME-42.\n\nSee ACME-1 too.",
+                "headRefName": "fix/plain", "state": "OPEN", "createdAt": stamp, "updatedAt": stamp,
+                "mergedAt": None, "closedAt": None, "reviewDecision": "", "author": None, "url": "u"}]
+        events = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(prs))
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual(unit["key"], "ACME-42")  # the first key in the description
+
+    def test_latest_has_one_line_per_unit_and_units_keep_proof_gate_history(self):
+        events = [ev("unit.picked", "ACME-1", 100, branch="a"), ev("quick.checked", "ACME-1", 200, branch="a"),
+                  ev("proof.finished", "ACME-1", 300, branch="a", status="FAIL", held=True),
+                  ev("pr.refused", "ACME-1", 400, branch="a", detail="failed proof", held=True),
+                  ev("unit.picked", "ACME-2", 250, branch="b")]
+        state = loops.reduce(events, CONFIG)
+        self.assertEqual([r["unit"] for r in state["latest"]], ["ACME-1", "ACME-2"])
+        self.assertEqual(state["latest"][0]["type"], "pr.refused")
+        unit = {u["unit"]: u for u in state["units"]}["ACME-1"]
+        self.assertEqual(unit["proof"]["status"], "FAIL")
+        self.assertFalse(unit["gate"]["allowed"])
+        self.assertEqual([h["type"] for h in unit["history"]],
+                         ["unit.picked", "quick.checked", "proof.finished", "pr.refused"])
 
     def test_render_strips_control_characters(self):
         events = [loops.make_event("pr.opened", "acme:x", "acme",

@@ -26,13 +26,6 @@ final class Feeder: ObservableObject {
 
     init() {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        if let data = FileManager.default.contents(atPath: settings),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let n = obj["names"] as? [String: String] {
-            names = n
-            jira = Feeder.jiraBase((obj["jira_base"] as? String) ?? "")
-            shown = Set((obj["watch"] as? [String]) ?? [])
-        }
         refresh()
         watch()
         Timer.scheduledTimer(withTimeInterval: 120, repeats: true) { _ in Task { @MainActor in self.refresh() } }
@@ -54,7 +47,33 @@ final class Feeder: ObservableObject {
         return data
     }
 
+    /// Display settings are edited in the dashboard; read them fresh each time so a change shows at the next redraw.
+    func loadSettings() {
+        guard let data = FileManager.default.contents(atPath: settings),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        names = (obj["names"] as? [String: String]) ?? [:]
+        jira = Feeder.jiraBase((obj["jira_base"] as? String) ?? "")
+        shown = Set((obj["watch"] as? [String]) ?? [])
+    }
+
+    /// Opens the dashboard in the browser, signed in with the token loops setup wrote.
+    func openDashboard() {
+        if let why = Feeder.openDashboard() { problem = why }
+    }
+
+    static func openDashboard() -> String? {
+        let path = FileManager.default.homeDirectoryForCurrentUser.path + "/.config/loops/dashboard-token"
+        guard let token = (try? String(contentsOfFile: path, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !token.isEmpty, let url = URL(string: "http://127.0.0.1:4280/?t=" + token) else {
+            return "No dashboard token yet: run loops.py setup."
+        }
+        NSLog("loops: opening the dashboard")
+        NSWorkspace.shared.open(url)
+        return nil
+    }
+
     func refresh() {
+        loadSettings()
         guard let data = run(["status", "--json"]),
               var obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               obj["units"] != nil else { problem = "loops status failed; is loops set up?"; return }
@@ -114,23 +133,6 @@ final class Feeder: ObservableObject {
         return "https://\(host)/browse/"
     }
 
-    /// Returns an error message, or nil when the settings were written.
-    func saveNames() -> String? {
-        let base = Feeder.jiraBase(jira)
-        if !jira.trimmingCharacters(in: .whitespaces).isEmpty && base.isEmpty {
-            return "The Jira link must start with https://"
-        }
-        jira = base
-        let obj: [String: Any] = ["names": names.filter { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty },
-                                  "jira_base": base, "watch": Array(shown).sorted()]
-        do {
-            let data = try JSONSerialization.data(withJSONObject: obj, options: .prettyPrinted)
-            try data.write(to: URL(fileURLWithPath: settings), options: .atomic)
-        } catch { return "Could not save: \(error.localizedDescription)" }
-        refresh()
-        return nil
-    }
-
     /// Reads the receipt the widget writes each time it draws, so the app can say whether it is working.
     func checkWidget() {
         let path = dir + "/drawn.json"
@@ -147,46 +149,6 @@ final class Feeder: ObservableObject {
     }
 }
 
-struct NamesView: View {
-    @ObservedObject var feeder: Feeder
-    @Environment(\.dismiss) var dismiss
-    @State var error = ""
-    var body: some View {
-        Form {
-            Section {
-                ForEach(feeder.projects, id: \.slug) { p in
-                    HStack {
-                        Toggle("", isOn: Binding(get: { feeder.shown.contains(p.slug) },
-                                                 set: { on in if on { feeder.shown.insert(p.slug) } else { feeder.shown.remove(p.slug) } }))
-                            .labelsHidden()
-                        TextField(p.slug, text: Binding(get: { feeder.names[p.slug] ?? "" }, set: { feeder.names[p.slug] = $0 }),
-                                  prompt: Text(p.name))
-                    }
-                }
-            } header: { Text("Projects: switch on the ones to show, and name them") }
-              footer: { Text("None switched on shows every project with work in the loops.").font(.caption).foregroundStyle(.secondary) }
-            Section("Jira issue link") {
-                TextField("Link", text: $feeder.jira, prompt: Text("https://your-site.atlassian.net"))
-                Text("Paste any Jira address from your site. Issues open as …/browse/KEY.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section {
-                if !error.isEmpty { Text(error).foregroundStyle(.red) }
-                HStack {
-                    Spacer()
-                    Button("Cancel") { dismiss() }
-                    Button("Save") {
-                        if let problem = feeder.saveNames() { error = problem } else { error = ""; dismiss() }
-                    }
-                    .keyboardShortcut(.defaultAction)
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .frame(width: 420, height: 460)
-    }
-}
-
 struct MainView: View {
     @ObservedObject var feeder: Feeder
     @Binding var atLogin: Bool
@@ -200,11 +162,11 @@ struct MainView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if feeder.jira.hasPrefix("https://") { Text("Jira links: \(feeder.jira)KEY").font(.caption).foregroundStyle(.secondary) }
-            Text("This app keeps the Loops desktop widget current. To add the widget: Control-click the desktop, Edit Widgets, search Loops.")
+            Text("This app keeps the Loops desktop widget current; clicking the widget opens the dashboard. Display settings (project names, which projects show, Jira link) are in the dashboard.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
+                Button("Open dashboard") { feeder.openDashboard() }.keyboardShortcut(.defaultAction)
                 Button("Refresh now") { feeder.refresh() }
-                SettingsLink { Text("Project names and Jira link…") }
             }
             Toggle("Open at login", isOn: Binding(get: { atLogin }, set: { on in
                 do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch {}
@@ -216,19 +178,28 @@ struct MainView: View {
     }
 }
 
+/// The widget links to loops://dashboard; answer it by opening the dashboard, without bringing up a window.
+final class OpenLinks: NSObject, NSApplicationDelegate {
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if urls.contains(where: { $0.scheme == "loops" }) { _ = Feeder.openDashboard() }
+    }
+}
+
 @main
 struct LoopsApp: App {
+    @NSApplicationDelegateAdaptor(OpenLinks.self) var links
     @StateObject var feeder = Feeder()
     @State var atLogin = SMAppService.mainApp.status == .enabled
 
     var body: some Scene {
         Window("Loops", id: "main") { MainView(feeder: feeder, atLogin: $atLogin) }
             .windowResizability(.contentSize)
+            .handlesExternalEvents(matching: [])
         MenuBarExtra(feeder.held > 0 ? "Loops · \(feeder.held) held" : "Loops", systemImage: "circle.circle") {
             Text("\(feeder.units) units in the loops")
             if !feeder.problem.isEmpty { Text(feeder.problem) }
             Button("Refresh now") { feeder.refresh() }
-            SettingsLink { Text("Project names…") }
+            Button("Open dashboard") { feeder.openDashboard() }
             Toggle("Open at login", isOn: Binding(get: { atLogin }, set: { on in
                 do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch {}
                 atLogin = SMAppService.mainApp.status == .enabled
@@ -236,6 +207,5 @@ struct LoopsApp: App {
             Divider()
             Button("Quit Loops") { NSApp.terminate(nil) }
         }
-        Settings { NamesView(feeder: feeder) }
     }
 }
