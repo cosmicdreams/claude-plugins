@@ -8,17 +8,20 @@ struct Entry: TimelineEntry {
     let picked: String?
 }
 
-struct Provider: AppIntentTimelineProvider {
-    func entry(_ config: LoopsConfig) -> Entry {
-        let chosen = config.projects.map { Set($0.map(\.id)) }
-        return Entry(date: .now, snap: Snapshot.load(), watch: (chosen?.isEmpty ?? true) ? nil : chosen, picked: pickedUnit())
+/// No widget-side configuration: macOS can hand any Loops widget to this build, even one placed
+/// by an older build, and it still draws. Projects are chosen in the Loops app's settings.
+struct Provider: TimelineProvider {
+    func entry() -> Entry {
+        let snap = Snapshot.load()
+        let chosen = Set(snap?.watch ?? [])
+        return Entry(date: .now, snap: snap, watch: chosen.isEmpty ? nil : chosen, picked: pickedUnit())
     }
     func placeholder(in context: Context) -> Entry { Entry(date: .now, snap: nil, watch: nil, picked: nil) }
-    func snapshot(for configuration: LoopsConfig, in context: Context) async -> Entry { entry(configuration) }
-    func timeline(for configuration: LoopsConfig, in context: Context) async -> Timeline<Entry> {
-        let e = entry(configuration)
+    func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) { completion(entry()) }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
+        let e = entry()
         noteDrawn(e, context)
-        return Timeline(entries: [e], policy: .after(.now.addingTimeInterval(300)))
+        completion(Timeline(entries: [e], policy: .after(.now.addingTimeInterval(300))))
     }
     /// Leaves a receipt each time macOS asks this build for the widget's content, so a
     /// person can check which build is feeding the desktop without trusting anyone's word.
@@ -64,8 +67,9 @@ struct EventLine: View {
 
 struct LoopsView: View {
     let entry: Entry
+    @Environment(\.widgetFamily) var family
     var body: some View {
-        if let s = entry.snap { face(s) }
+        if let s = entry.snap { if family == .systemExtraLarge { face(s) } else { compact(s) } }
         else {
             VStack(spacing: 6) {
                 Text("Loops").font(.headline)
@@ -73,6 +77,22 @@ struct LoopsView: View {
             }
             .containerBackground(Look.bg, for: .widget)
         }
+    }
+
+    /// Smaller sizes: the rings alone (large, medium) or the counts (small). Extra Large is the full face.
+    func compact(_ s: Snapshot) -> some View {
+        let held = s.units.filter(\.held).count
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Loops").font(.system(size: 13, weight: .semibold)).foregroundColor(Look.ink)
+            if family == .systemSmall {
+                Text("\(s.units.count) units").font(.title3.bold()).foregroundColor(Look.ink)
+                Text("\(held) held").foregroundColor(held > 0 ? Look.held : Look.soft)
+                Spacer(minLength: 0)
+            } else {
+                RingsView(snap: s, units: s.units, picked: nil)
+            }
+        }
+        .containerBackground(Look.bg, for: .widget)
     }
 
     func face(_ s: Snapshot) -> some View {
@@ -164,9 +184,9 @@ extension Array { subscript(safe i: Int) -> Element? { indices.contains(i) ? sel
 @main
 struct LoopsWidget: Widget {
     var body: some WidgetConfiguration {
-        AppIntentConfiguration(kind: "LoopsRings", intent: LoopsConfig.self, provider: Provider()) { LoopsView(entry: $0) }
+        StaticConfiguration(kind: "LoopsRings", provider: Provider()) { LoopsView(entry: $0) }
             .configurationDisplayName("Loops")
             .description("Where your work sits in the inner and outer loops.")
-            .supportedFamilies([.systemExtraLarge])
+            .supportedFamilies([.systemExtraLarge, .systemLarge, .systemMedium, .systemSmall])
     }
 }

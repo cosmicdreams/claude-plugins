@@ -11,6 +11,7 @@ final class Feeder: ObservableObject {
     @Published var projects: [(slug: String, name: String)] = []
     @Published var names: [String: String] = [:]
     @Published var jira = ""
+    @Published var shown: Set<String> = []
     @Published var widgetState = ""
 
     let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -30,6 +31,7 @@ final class Feeder: ObservableObject {
            let n = obj["names"] as? [String: String] {
             names = n
             jira = Feeder.jiraBase((obj["jira_base"] as? String) ?? "")
+            shown = Set((obj["watch"] as? [String]) ?? [])
         }
         refresh()
         watch()
@@ -64,6 +66,7 @@ final class Feeder: ObservableObject {
             projects = list.compactMap { p in (p["slug"] as? String).map { ($0, (p["name"] as? String) ?? $0) } }
         }
         let base = Feeder.jiraBase(jira); if !base.isEmpty { obj["jira_base"] = base }
+        obj["watch"] = Array(shown).sorted()
         let units = (obj["units"] as? [[String: Any]]) ?? []
         self.units = units.count
         held = units.filter { ($0["held"] as? Bool) == true }.count
@@ -119,7 +122,7 @@ final class Feeder: ObservableObject {
         }
         jira = base
         let obj: [String: Any] = ["names": names.filter { !$0.value.trimmingCharacters(in: .whitespaces).isEmpty },
-                                  "jira_base": base]
+                                  "jira_base": base, "watch": Array(shown).sorted()]
         do {
             let data = try JSONSerialization.data(withJSONObject: obj, options: .prettyPrinted)
             try data.write(to: URL(fileURLWithPath: settings), options: .atomic)
@@ -150,20 +153,24 @@ struct NamesView: View {
     @State var error = ""
     var body: some View {
         Form {
-            Section("Names shown in the widget") {
+            Section {
                 ForEach(feeder.projects, id: \.slug) { p in
-                    TextField(p.slug, text: Binding(get: { feeder.names[p.slug] ?? "" }, set: { feeder.names[p.slug] = $0 }),
-                              prompt: Text(p.name))
+                    HStack {
+                        Toggle("", isOn: Binding(get: { feeder.shown.contains(p.slug) },
+                                                 set: { on in if on { feeder.shown.insert(p.slug) } else { feeder.shown.remove(p.slug) } }))
+                            .labelsHidden()
+                        TextField(p.slug, text: Binding(get: { feeder.names[p.slug] ?? "" }, set: { feeder.names[p.slug] = $0 }),
+                                  prompt: Text(p.name))
+                    }
                 }
-            }
+            } header: { Text("Projects: switch on the ones to show, and name them") }
+              footer: { Text("None switched on shows every project with work in the loops.").font(.caption).foregroundStyle(.secondary) }
             Section("Jira issue link") {
                 TextField("Link", text: $feeder.jira, prompt: Text("https://your-site.atlassian.net"))
                 Text("Paste any Jira address from your site. Issues open as …/browse/KEY.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {
-                Text("Choose which projects the widget shows from the widget itself: right-click it, Edit \"Loops\".")
-                    .font(.caption).foregroundStyle(.secondary)
                 if !error.isEmpty { Text(error).foregroundStyle(.red) }
                 HStack {
                     Spacer()
