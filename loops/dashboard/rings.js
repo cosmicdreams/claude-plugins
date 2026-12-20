@@ -31,6 +31,18 @@ function sector(g, from, to) {
   return `M${x1} ${y1} A${ro} ${ro} 0 ${large} 1 ${x2} ${y2} L${x3} ${y3} A${ri} ${ri} 0 ${large} 0 ${x4} ${y4} Z`;
 }
 
+/** The middle of a step on its ring, in degrees clockwise from the top. */
+export function stepAngle(step, count) {
+  const span = 360 / Math.max(count, 1);
+  return step * span + span / 2;
+}
+
+/** A point on a ring's centre line. */
+export function ringPoint(loop, deg) {
+  const g = RINGS.find((r) => r.loop === loop) || RINGS[0];
+  return at(g, g.r, deg);
+}
+
 /** Draw the rings' fixed parts: segments, step names, counts, centre labels. */
 export function drawFrame(svg, steps, counts) {
   const frame = svg.querySelector("g.frame") || el("g", { class: "frame" }, svg);

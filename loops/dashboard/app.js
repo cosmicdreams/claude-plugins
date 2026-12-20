@@ -1,6 +1,6 @@
 // Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
 // All text from events goes in with textContent, never as HTML.
-import { RINGS, drawFrame, el, placements, projectColor } from "./rings.js";
+import { RINGS, drawFrame, el, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
 
 const $ = (id) => document.getElementById(id);
 const svg = $("rings");
@@ -9,6 +9,8 @@ const HIDDEN_KEY = "loops.hidden";
 let state = null;
 let picked = null;
 let pickedStop = null;
+let replay = null;  // the running replay, if any
+let playing = null; // the stop the replay is at: { lap, stop }
 let hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) || "[]"));
 
 // ---------- small helpers ----------
@@ -113,6 +115,7 @@ function drawAtoms(units) {
   let layer = svg.querySelector("g.atoms");
   if (!layer) layer = el("g", { class: "atoms" }, svg);
   svg.appendChild(layer); // keep dots above the frame
+  if (replay) svg.appendChild(replay.ghost); // and the replay dot above them
   const spots = placements(units, state.steps);
   const keep = new Set();
   for (const u of units) {
@@ -299,7 +302,7 @@ function station(kind, loop, step, extra = {}) {
 function drawJourney() {
   const section = $("journey");
   const u = picked && state.units.find((x) => x.unit === picked);
-  if (!u || !u.history?.length) { section.hidden = true; return; }
+  if (!u || !u.history?.length) { section.hidden = true; stopReplay(); return; }
   section.hidden = false;
   $("journey-title").textContent = "Path · " + (u.key ? u.key + " · " : "") + (u.title || u.unit);
   const box = $("laps");
@@ -325,7 +328,7 @@ function drawJourney() {
       const on = pickedStop?.lap === li && pickedStop?.stop === si;
       const held = stop.events.some((e) => e.held || e.type === "pr.refused") && (here ? u.held || stop.events.at(-1).type === "pr.refused" : true);
       const kind = ["done", here ? "here" : "", held ? "held" : "", si > 0 && stop.step <= prev ? "back" : "", on ? "on" : ""].filter(Boolean).join(" ");
-      const st = station(kind, lap.loop, stop.step, { on, onclick: () => {
+      const st = station(kind + (playing?.lap === li && playing?.stop === si ? " playing" : ""), lap.loop, stop.step, { on, onclick: () => {
         pickedStop = on ? null : { lap: li, stop: si };
         drawJourney();
       } });
@@ -340,6 +343,8 @@ function drawJourney() {
         list.append(li2);
       }
       st.append(list);
+      st.dataset.lap = li;
+      st.dataset.stop = si;
       track.append(st);
       prev = stop.step;
     });
@@ -437,6 +442,7 @@ function moveTip(ev) {
 function hideTip() { tip.hidden = true; }
 
 function pick(id) {
+  stopReplay();
   picked = picked === id ? null : id;
   pickedStop = null;
   render();
@@ -445,6 +451,97 @@ function pick(id) {
 
 svg.addEventListener("click", () => { if (picked) { picked = null; render(); } });
 $("close-details").addEventListener("click", () => { picked = null; render(); });
+
+// ---------- replay: the picked unit's dot travels its history again ----------
+
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+
+function tween(ms, frame) {
+  if (still.matches || ms <= 0) { frame(1); return Promise.resolve(); }
+  return new Promise((done) => {
+    const start = performance.now();
+    const tick = (now) => {
+      if (!replay) return done();
+      const t = Math.min(1, (now - start) / ms);
+      frame(ease(t));
+      t < 1 ? requestAnimationFrame(tick) : done();
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+function showPlaying(stop) {
+  playing = stop;
+  for (const node of document.querySelectorAll("#laps .station.playing")) node.classList.remove("playing");
+  if (!stop) return;
+  const node = document.querySelector(`#laps .station[data-lap="${stop.lap}"][data-stop="${stop.stop}"]`);
+  if (!node) return;
+  node.classList.add("playing");
+  const track = node.parentElement;
+  track.scrollTo({ left: node.offsetLeft - track.clientWidth / 2 + node.offsetWidth / 2, behavior: still.matches ? "auto" : "smooth" });
+}
+
+/** Move the dot from one stop to the next: along the ring, or a hop across to the other ring. */
+function travel(ghost, from, to) {
+  const place = ([x, y]) => ghost.setAttribute("transform", `translate(${x} ${y})`);
+  const count = (loop) => (state.steps[loop] || []).length;
+  const a = stepAngle(to.step, count(to.loop));
+  if (!from) { place(ringPoint(to.loop, a)); return tween(500, (t) => ghost.setAttribute("opacity", t)); }
+  if (from.loop === to.loop) {
+    const b = stepAngle(from.step, count(from.loop));
+    const turn = a - b; // forward goes clockwise, back goes the other way
+    return tween(Math.min(1600, 260 * Math.abs(to.step - from.step) + 200), (t) => place(ringPoint(to.loop, b + turn * t)));
+  }
+  const [x1, y1] = ringPoint(from.loop, stepAngle(from.step, count(from.loop)));
+  const [x2, y2] = ringPoint(to.loop, a);
+  return tween(1300, (t) => place([x1 + (x2 - x1) * t, y1 + (y2 - y1) * t - 140 * Math.sin(Math.PI * t)]));
+}
+
+async function playPath() {
+  const u = picked && state.units.find((x) => x.unit === picked);
+  if (!u) return;
+  stopReplay();
+  const seq = [];
+  laps(u.history).forEach((lap, li) => lap.stops.forEach((stop, si) => seq.push({ lap: li, stop: si, loop: lap.loop, step: stop.step })));
+  const color = projectColor(u.project);
+  const ghost = el("g", { class: "ghost", opacity: 0 });
+  el("circle", { r: 16, fill: color, opacity: 0.3 }, ghost);
+  el("circle", { r: 9, fill: color, stroke: "#fff", "stroke-width": 2 }, ghost);
+  svg.appendChild(ghost);
+  const run = replay = { ghost };
+  svg.classList.add("replaying");
+  setReplayButton(true);
+  let from = null;
+  for (const stop of seq) {
+    if (replay !== run) return;
+    await travel(ghost, from, stop);
+    if (replay !== run) return;
+    showPlaying(stop);
+    from = stop;
+    await sleep(still.matches ? 900 : 650);
+  }
+  await sleep(1200);
+  if (replay === run) stopReplay();
+}
+
+function stopReplay() {
+  if (!replay) return;
+  replay.ghost.remove();
+  replay = null;
+  svg.classList.remove("replaying");
+  showPlaying(null);
+  setReplayButton(false);
+}
+
+function setReplayButton(on) {
+  const button = $("replay");
+  button.textContent = on ? "■ Stop" : "▶ Replay";
+  button.setAttribute("aria-pressed", String(on));
+}
+
+$("replay").addEventListener("click", () => (replay ? stopReplay() : playPath()));
 
 // ---------- settings (display only) ----------
 

@@ -129,6 +129,15 @@ button.station-head:hover .station-name, .station.on .station-name { text-decora
 .notes li { display: flex; flex-direction: column; overflow-wrap: anywhere; }
 .notes li.bad > span:first-child { color: var(--held); }
 .notes .when { color: var(--mute); font-size: 11px; }
+.journey .panel-head .hint { margin-left: auto; }
+.replay { padding: 4px 12px; font-size: 12px; white-space: nowrap; }
+.replay[aria-pressed="true"] { border-color: var(--inner); }
+.rings.replaying .atoms { opacity: .2; transition: opacity .4s; }
+.ghost { pointer-events: none; }
+.track { position: relative; }
+.node { transition: transform .3s, box-shadow .3s; }
+.station.playing .node { transform: scale(1.45); box-shadow: 0 0 0 6px color-mix(in srgb, var(--loop) 35%, transparent); }
+.station.playing .station-name { color: var(--loop); }
 .stop-meta { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 12px; }
 .stop-meta h3 { margin: 0; font-size: 15px; }
 .events { width: 100%; border-collapse: collapse; font-size: 12px; }

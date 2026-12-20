@@ -37,7 +37,11 @@
   </aside>
 
   <section class="journey panel" id="journey" aria-label="Path of the picked unit of work" hidden>
-    <div class="panel-head"><h2 id="journey-title">Path</h2><span class="hint">A new line each time the work moves between loops. Click a step for its details.</span></div>
+    <div class="panel-head">
+      <h2 id="journey-title">Path</h2>
+      <span class="hint">A new line each time the work moves between loops. Click a step for its details.</span>
+      <button type="button" id="replay" class="replay" aria-pressed="false">▶ Replay</button>
+    </div>
     <div id="laps"></div>
     <div class="stop-meta" id="stop-meta" hidden></div>
   </section>
