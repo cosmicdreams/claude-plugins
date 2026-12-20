@@ -139,6 +139,22 @@ class ImporterTests(unittest.TestCase):
         unit = loops.reduce(events, CONFIG)["units"][0]
         self.assertEqual(unit["key"], "ACME-42")  # the first key in the description
 
+    def test_description_keys_never_come_from_bots_or_take_another_prs_key(self):
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 100))
+        def pr(number, title, branch, body, login):
+            return {"number": number, "title": title, "body": body, "headRefName": branch, "state": "OPEN",
+                    "createdAt": stamp, "updatedAt": stamp, "mergedAt": None, "closedAt": None,
+                    "reviewDecision": "", "author": {"login": login}, "url": "u"}
+        prs = [pr(1, "ACME-7: real work", "feature/ACME-7", "", "dev"),
+               pr(2, "chore(deps): bump", "renovate/x", "Release notes mention ACME-8.", "renovate[bot]"),
+               pr(3, "fix: other", "fix/other", "Related to ACME-7.", "dev")]
+        events = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(prs))
+        by = {u["unit"]: u for u in loops.reduce(events, CONFIG)["units"]}
+        self.assertEqual(by["ACME-7"]["refs"]["pr"], 1)
+        self.assertIn("acme:renovate/x", by)
+        self.assertIn("acme:fix/other", by)
+
     def test_latest_has_one_line_per_unit_and_units_keep_proof_gate_history(self):
         events = [ev("unit.picked", "ACME-1", 100, branch="a"), ev("quick.checked", "ACME-1", 200, branch="a"),
                   ev("proof.finished", "ACME-1", 300, branch="a", status="FAIL", held=True),

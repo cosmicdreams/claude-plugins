@@ -241,15 +241,29 @@ def import_github(project, since, runner=None):
     fields = ("number,title,body,headRefName,state,createdAt,updatedAt,mergedAt,closedAt,reviewDecision,author,url,"
               "isCrossRepository")
     raw = runner(["gh", "pr", "list", "--repo", project["repo"], "--state", "all", "--limit", "60", "--json", fields])
+    prs = [pr for pr in json.loads(raw or "[]") if not pr.get("isCrossRepository")]
+    # Keys a branch or title claims outright; a description may not take one of these from another PR.
+    claimed = {}
+    for pr in prs:
+        _, own = unit_for(project, pr["headRefName"], pr["title"])
+        if own:
+            claimed.setdefault(own, set()).add(pr["headRefName"])
     events = []
-    for pr in json.loads(raw or "[]"):
+    for pr in prs:
         if iso(pr["updatedAt"]).timestamp() < since:
             continue
         if pr.get("isCrossRepository"):
             continue  # fork PRs are not our work; their titles must not name or close our units
         branch = pr["headRefName"]
-        # The key is looked for in the branch, then the title, then the description.
-        subject, key = unit_for(project, branch, pr["title"], pr.get("body") or "")
+        # The key comes from the branch or title; failing that, from the description, but only for a PR by a
+        # person (bots quote other issues in release notes) and only a key no other PR's branch or title claims.
+        subject, key = unit_for(project, branch, pr["title"])
+        login = ((pr.get("author") or {}).get("login") or "")
+        bot = (pr.get("author") or {}).get("is_bot") or login.endswith("[bot]") or login.startswith("app/")
+        if not key and not bot:
+            found = jira_key(pr.get("body") or "", project["prefixes"])
+            if found and claimed.get(found, {branch}) <= {branch}:
+                subject, key = found, found
         base = {"key": key, "branch": branch, "title": pr["title"], "pr": pr["number"], "url": pr["url"],
                 "author": (pr.get("author") or {}).get("login", "")}
         src = "mac/importer-github"
