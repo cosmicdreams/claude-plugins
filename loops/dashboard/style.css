@@ -96,10 +96,47 @@ button.small { width: 26px; height: 26px; padding: 0; line-height: 1; }
 .status-pass { color: #7ad7a0; }
 .status-fail { color: var(--held); }
 .status-other { color: var(--warn); }
-.history { list-style: none; margin: 8px 0 0; padding: 0; border-left: 1px solid var(--edge); }
-.history li { padding: 2px 0 6px 12px; position: relative; font-size: 12px; }
-.history li::before { content: ""; position: absolute; left: -4px; top: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--edge); }
-.history .when { color: var(--mute); }
+
+/* path: the picked unit's loops laid flat */
+.journey { grid-column: 1 / -1; }
+.lap { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+#laps .lap:first-child { border-top: 0; padding-top: 2px; }
+.lap-name { display: flex; flex-direction: column; gap: 2px; font-weight: 600; font-size: 13px; padding-top: 1px; }
+.lap-inner { --loop: var(--inner); }
+.lap-outer { --loop: var(--outer); }
+.lap-name > span:first-child { color: var(--loop); }
+.track { display: flex; align-items: flex-start; overflow-x: auto; padding-bottom: 6px; }
+.station { flex: 0 0 auto; width: 180px; position: relative; padding-right: 12px; }
+.station.dim, .station.ahead { width: 96px; }
+.station::before { content: ""; position: absolute; left: 9px; right: 0; top: 9px; height: 2px; background: var(--loop); opacity: .55; }
+.station.ahead::before, .station.here::before { background: var(--edge); opacity: 1; }
+.track .station:last-child::before { display: none; }
+.station-head { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; background: none; border: 0; padding: 0; text-align: left; color: var(--ink); border-radius: 6px; }
+button.station-head { cursor: pointer; }
+button.station-head:hover .station-name, .station.on .station-name { text-decoration: underline; text-underline-offset: 3px; }
+.node { width: 20px; height: 20px; border-radius: 50%; background: var(--bg); border: 2px solid var(--edge); flex: 0 0 auto; z-index: 1; }
+.station.done .node { background: var(--loop); border-color: var(--loop); }
+.station.here .node { box-shadow: 0 0 0 5px color-mix(in srgb, var(--loop) 30%, transparent); animation: pulse 2s ease-in-out infinite; }
+.station.held .node { background: var(--held); border-color: var(--held); }
+.station.on .node { outline: 2px solid #fff; outline-offset: 2px; }
+.station-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.station-name { font-weight: 600; font-size: 13px; }
+.station.dim .station-name, .station.ahead .station-name { color: var(--mute); font-weight: 400; font-size: 12px; }
+.station.dim .node, .station.ahead .node { width: 12px; height: 12px; margin: 4px 4px 2px; }
+.tag { font-size: 10px; font-weight: 600; border-radius: 999px; padding: 0 6px; background: var(--line); color: var(--soft); }
+.tag.now { background: color-mix(in srgb, var(--loop) 25%, transparent); color: var(--ink); }
+.notes { list-style: none; margin: 6px 0 0 9px; padding: 0 0 0 14px; border-left: 1px dashed var(--edge); display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--soft); }
+.notes li { display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.notes li.bad > span:first-child { color: var(--held); }
+.notes .when { color: var(--mute); font-size: 11px; }
+.stop-meta { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 12px; }
+.stop-meta h3 { margin: 0; font-size: 15px; }
+.events { width: 100%; border-collapse: collapse; font-size: 12px; }
+.events th { text-align: left; color: var(--mute); font-weight: 500; padding: 4px 10px 4px 0; border-bottom: 1px solid var(--line); }
+.events td { padding: 6px 10px 6px 0; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.events td.when { white-space: nowrap; color: var(--mute); }
+.events tr.bad td:nth-child(2) { color: var(--held); }
+.events .ref { color: var(--mute); font-size: 11px; margin-top: 2px; }
 
 .detector-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
 .detector { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }

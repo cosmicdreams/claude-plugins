@@ -424,7 +424,9 @@ def reduce(events, config, now=None):
         unit["source"] = event.get("source", "")
         unit["history"] = (unit["history"] + [{"time": event.get("time"), "type": etype, "step": step, "loop": loop,
                                                "detail": data.get("detail") or data.get("status") or "",
-                                               "source": event.get("source", "")}])[-12:]
+                                               "source": event.get("source", ""), "held": bool(data.get("held")),
+                                               "ref": clean(data.get("ref") or "")[:300],
+                                               "url": data.get("url") or ""}])[-60:]
         if etype == "proof.finished":
             unit["proof"] = {"time": event.get("time"), "status": data.get("status") or data.get("detail") or "",
                              "held": bool(data.get("held"))}

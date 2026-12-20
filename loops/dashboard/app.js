@@ -8,6 +8,7 @@ const atoms = new Map();
 const HIDDEN_KEY = "loops.hidden";
 let state = null;
 let picked = null;
+let pickedStop = null;
 let hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) || "[]"));
 
 // ---------- small helpers ----------
@@ -50,6 +51,11 @@ function describe(e) {
     case "pr.merged": return "merged";
     case "unit.closed": return "closed without merging";
     case "signal.received": return "signal" + (d ? ": " + d : "");
+    case "signal.diagnosed": return "diagnosed" + (d ? ": " + d : "");
+    case "unit.linked": return "linked to a Jira issue";
+    case "unit.prioritized": return "prioritized" + (d ? ": " + d : "");
+    case "process.linted": return "process lint " + (d || "ran");
+    case "file.edited": return "edited" + (d ? ": " + d : "");
     case "ticket.created": return "Jira issue created";
     default: return e.type;
   }
@@ -98,6 +104,7 @@ function render() {
   drawPills();
   drawRecent(units);
   drawDetails();
+  drawJourney();
   drawDetectors();
   drawTicker(units);
 }
@@ -245,15 +252,141 @@ function drawDetails() {
   fact("State", u.held ? h("span", { class: "status-fail", text: "Held" + (u.detail ? ": " + u.detail : "") }) : "Moving");
   body.append(facts);
 
-  if (u.history?.length) {
-    body.append(h("h2", { text: "History" }));
-    const list = h("ol", { class: "history" });
-    for (const step of [...u.history].reverse()) {
-      list.append(h("li", {}, h("span", { text: describe(step) + " · " + stepName(step.loop, step.step) }),
-                    document.createTextNode(" "), h("span", { class: "when", text: ago(step.time) })));
-    }
-    body.append(list);
+}
+
+// ---------- path: the picked unit's loops laid flat ----------
+
+/** Split history into laps (a new lap each time the work changes loop) and stops (runs of one step). */
+function laps(history) {
+  const out = [];
+  for (const e of history || []) {
+    let lap = out[out.length - 1];
+    if (!lap || lap.loop !== e.loop) out.push(lap = { loop: e.loop, stops: [] });
+    let stop = lap.stops[lap.stops.length - 1];
+    if (!stop || stop.step !== e.step) lap.stops.push(stop = { step: e.step, events: [] });
+    stop.events.push(e);
   }
+  return out;
+}
+
+const clock = (t) => t ? new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+
+function span(from, to) {
+  const s = (Date.parse(to) - Date.parse(from)) / 1000;
+  if (!(s >= 0)) return "";
+  if (s < 90) return "under 2 min";
+  if (s < 5400) return `${Math.round(s / 60)} min`;
+  if (s < 129600) return `${Math.round(s / 3600)} h`;
+  return `${Math.round(s / 86400)} d`;
+}
+
+function station(kind, loop, step, extra = {}) {
+  const name = stepName(loop, step);
+  const box = h("div", { class: `station ${kind}` });
+  const head = extra.onclick ? h("button", { class: "station-head", type: "button" }) : h("div", { class: "station-head" });
+  head.append(h("span", { class: "node" }), h("span", { class: "station-label" }, h("span", { class: "station-name", text: name })));
+  if (extra.onclick) {
+    head.addEventListener("click", extra.onclick);
+    head.setAttribute("aria-pressed", String(Boolean(extra.on)));
+    head.title = "Details for " + name;
+  } else {
+    head.title = kind === "ahead" ? "Not reached yet" : "Not visited on this pass";
+  }
+  box.append(head);
+  return box;
+}
+
+function drawJourney() {
+  const section = $("journey");
+  const u = picked && state.units.find((x) => x.unit === picked);
+  if (!u || !u.history?.length) { section.hidden = true; return; }
+  section.hidden = false;
+  $("journey-title").textContent = "Path · " + (u.key ? u.key + " · " : "") + (u.title || u.unit);
+  const box = $("laps");
+  box.replaceChildren();
+  const all = laps(u.history);
+  const seen = {};
+  if (pickedStop && !all[pickedStop.lap]?.stops[pickedStop.stop]) pickedStop = null;
+  all.forEach((lap, li) => {
+    seen[lap.loop] = (seen[lap.loop] || 0) + 1;
+    const count = (state.steps[lap.loop] || []).length;
+    const last = li === all.length - 1;
+    const row = h("div", { class: `lap lap-${lap.loop}` });
+    row.append(h("div", { class: "lap-name" },
+      h("span", { text: lap.loop === "inner" ? "Inner loop" : "Outer loop" }),
+      h("span", { class: "hint", text: (seen[lap.loop] > 1 ? `pass ${seen[lap.loop]} · ` : "") + clock(lap.stops[0].events[0].time) })));
+    const track = h("div", { class: "track" });
+    let prev = -1;
+    lap.stops.forEach((stop, si) => {
+      if (stop.step > prev + 1 && !(si === 0 && li > 0)) {
+        for (let s = prev + 1; s < stop.step; s++) track.append(station("dim", lap.loop, s));
+      }
+      const here = last && si === lap.stops.length - 1;
+      const on = pickedStop?.lap === li && pickedStop?.stop === si;
+      const held = stop.events.some((e) => e.held || e.type === "pr.refused") && (here ? u.held || stop.events.at(-1).type === "pr.refused" : true);
+      const kind = ["done", here ? "here" : "", held ? "held" : "", si > 0 && stop.step <= prev ? "back" : "", on ? "on" : ""].filter(Boolean).join(" ");
+      const st = station(kind, lap.loop, stop.step, { on, onclick: () => {
+        pickedStop = on ? null : { lap: li, stop: si };
+        drawJourney();
+      } });
+      if (si > 0 && stop.step <= prev) st.querySelector(".station-label").append(h("span", { class: "tag", text: "back" }));
+      if (here) st.querySelector(".station-label").append(h("span", { class: "tag now", text: "here now" }));
+      const list = h("ol", { class: "notes" });
+      const shown = stop.events.slice(-4);
+      if (stop.events.length > shown.length) list.append(h("li", { class: "hint", text: `+${stop.events.length - shown.length} earlier` }));
+      for (const e of shown) {
+        const li2 = h("li", { class: e.held || e.type === "pr.refused" || /fail/i.test(e.detail || "") ? "bad" : "" },
+          h("span", { text: describe(e) }), h("span", { class: "when", text: clock(e.time) }));
+        list.append(li2);
+      }
+      st.append(list);
+      track.append(st);
+      prev = stop.step;
+    });
+    if (last) for (let s = prev + 1; s < count; s++) track.append(station("ahead", lap.loop, s));
+    row.append(track);
+    box.append(row);
+  });
+  drawStopMeta(u, all);
+}
+
+function drawStopMeta(u, all) {
+  const meta = $("stop-meta");
+  const lap = pickedStop && all[pickedStop.lap];
+  const stop = lap?.stops[pickedStop.stop];
+  if (!stop) { meta.hidden = true; return; }
+  meta.hidden = false;
+  meta.replaceChildren();
+  const info = state.steps[lap.loop]?.[stop.step] || {};
+  const next = lap.stops[pickedStop.stop + 1] || all[pickedStop.lap + 1]?.stops[0];
+  const entered = stop.events[0].time;
+  const left = next ? next.events[0].time : null;
+  meta.append(h("div", { class: "panel-head" },
+    h("h3", { text: `${info.name || "Step"} · ${lap.loop === "inner" ? "Inner" : "Outer"} loop` }),
+    h("button", { class: "icon small", type: "button", "aria-label": "Close step details", text: "×",
+                  onclick: () => { pickedStop = null; drawJourney(); } })));
+  const facts = h("dl", { class: "facts" });
+  const fact = (label, value) => { if (value) facts.append(h("dt", { text: label }), h("dd", {}, value)); };
+  fact("What runs here", (info.hover || []).join(" · "));
+  fact("Entered", clock(entered));
+  fact(left ? "Left" : "Still here", left ? `${clock(left)} · after ${span(entered, left)}` : `for ${span(entered, new Date().toISOString())}`);
+  fact("Events", String(stop.events.length));
+  meta.append(facts);
+  const table = h("table", { class: "events" });
+  table.append(h("thead", {}, h("tr", {}, ...["When", "What happened", "Detail", "From"].map((t) => h("th", { text: t })))));
+  const tbody = h("tbody");
+  for (const e of [...stop.events].reverse()) {
+    const detail = h("td", {});
+    if (e.detail) detail.append(h("span", { class: statusClass(e.detail), text: e.detail }));
+    const link = safeUrl(e.url);
+    if (link) detail.append(document.createTextNode(" "), h("a", { href: link, target: "_blank", rel: "noopener noreferrer", text: "open" }));
+    if (e.ref) detail.append(h("div", { class: "ref", text: e.ref }));
+    tbody.append(h("tr", { class: e.held || e.type === "pr.refused" ? "bad" : "" },
+      h("td", { class: "when", text: clock(e.time) }), h("td", { text: describe(e) + (e.held ? " · held" : "") }),
+      detail, h("td", { class: "hint", text: e.source || "" })));
+  }
+  table.append(tbody);
+  meta.append(table);
 }
 
 function drawDetectors() {
@@ -305,7 +438,9 @@ function hideTip() { tip.hidden = true; }
 
 function pick(id) {
   picked = picked === id ? null : id;
+  pickedStop = null;
   render();
+  if (picked) $("journey").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 svg.addEventListener("click", () => { if (picked) { picked = null; render(); } });
