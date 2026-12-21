@@ -32,6 +32,8 @@ struct Snapshot: Decodable {
     let jira_base: String?
     /// Projects chosen in the Loops app's settings; empty or missing means the default.
     let watch: [String]?
+    /// When the Loops app wrote this snapshot (older snapshots lack it).
+    let written: String?
 
     static func load() -> Snapshot? {
         let url = URL(fileURLWithPath: realHome() + "/.local/state/loops/widget/snapshot.json")
