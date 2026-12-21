@@ -130,6 +130,11 @@ class ReduceTests(unittest.TestCase):
         unit = loops.reduce(events, CONFIG)["units"][0]
         self.assertEqual((len(unit["history"]), unit["dropped"], unit["history"][0]["detail"]), (60, 1, "1"))
 
+    def test_work_from_an_unlisted_project_still_gets_a_project_row(self):
+        rows = loops.listed_projects({"acme": "ACME"}, {"acme"}, set(), [{"project": "inbox"}, {"project": "acme"}])
+        self.assertEqual([(r["slug"], r["name"], r["inner"]) for r in rows],
+                         [("acme", "ACME", True), ("inbox", "inbox", False)])
+
     def test_held_closed_and_unplaced(self):
         events = [ev("proof.finished", "ACME-2", 100, held=True, detail="visual failed"),
                   ev("pr.opened", "acme:feature/gone", 100), ev("unit.closed", "acme:feature/gone", 200),

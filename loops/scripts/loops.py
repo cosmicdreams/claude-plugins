@@ -717,9 +717,16 @@ def build_state(events=None):
     for sub in config.get("subprojects") or []:
         names[slug(sub["slug"])] = sub.get("name") or sub["slug"]
         enrolled.add(slug(sub["slug"]))
-    state["projects"] = [{"slug": k, "name": v, "inner": k in enrolled, "jira": k in jira}
-                         for k, v in sorted(names.items())]
+    state["projects"] = listed_projects(names, enrolled, jira, state["units"])
     return state, config
+
+
+def listed_projects(names, enrolled, jira, units):
+    """Every project a view may show. Work from a project nobody listed (a signal for `inbox`) still gets a row."""
+    names = dict(names)
+    for unit in units:
+        names.setdefault(unit.get("project") or "unknown", unit.get("project") or "unknown")
+    return [{"slug": k, "name": v, "inner": k in enrolled, "jira": k in jira} for k, v in sorted(names.items())]
 
 
 def cmd_status(args):

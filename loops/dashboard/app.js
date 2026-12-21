@@ -403,7 +403,10 @@ function drawDetectors() {
 }
 
 function drawTicker(units) {
-  const top = (state.recent || []).find((e) => units.some((u) => u.unit === e.unit) || e.type === "signal.received");
+  // Only what the rings show: a hidden or unwatched project's signal stays out of the ticker too.
+  const shown = new Set(shownProjects().map((p) => p.slug).filter((s) => !hidden.has(s)));
+  const top = (state.recent || []).find((e) => units.some((u) => u.unit === e.unit) ||
+                                              (e.type === "signal.received" && shown.has(e.project)));
   const box = $("ticker");
   box.replaceChildren();
   if (top) box.append(eventLine(top));
