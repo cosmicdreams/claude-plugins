@@ -386,8 +386,26 @@ def placement(config):
 MERGED_DAYS = 3
 
 
+def carve(events, config):
+    """A sub-project is a slice of an enrolled workspace, chosen by branch, shown as its own project."""
+    rules = [(s["parent"], re.compile(s["branch"]), slug(s["slug"])) for s in config.get("subprojects") or []]
+    out = []
+    for event in events:
+        data = event.get("data") or {}
+        for parent, pattern, child in rules:
+            if data.get("project") == parent and pattern.search(data.get("branch") or ""):
+                subject = event.get("subject") or ""
+                if subject.startswith(parent + ":"):
+                    subject = child + subject[len(parent):]
+                event = dict(event, subject=subject, data=dict(data, project=child))
+                break
+        out.append(event)
+    return out
+
+
 def reduce(events, config, now=None):
     where = placement(config)
+    events = carve(events, config)
     seen, units, unplaced = set(), {}, {}
     # Hooks know the branch, not the Jira key: send their events to the unit the key names.
     canon = {(d.get("project"), d.get("branch")): d["key"]
@@ -657,6 +675,9 @@ def build_state(events=None):
                  **{p["slug"]: p["name"] for p in projects()})
     jira = {slug(k) for k, v in load_json(WORKSHOP, {}).get("project_map", {}).items() if v.get("jira_prefixes")}
     jira |= {p["slug"] for p in projects() if p["prefixes"]}
+    for sub in config.get("subprojects") or []:
+        names[slug(sub["slug"])] = sub.get("name") or sub["slug"]
+        enrolled.add(slug(sub["slug"]))
     state["projects"] = [{"slug": k, "name": v, "inner": k in enrolled, "jira": k in jira}
                          for k, v in sorted(names.items())]
     return state, config

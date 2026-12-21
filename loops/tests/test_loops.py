@@ -61,6 +61,14 @@ class ReduceTests(unittest.TestCase):
         self.assertEqual([(u["unit"], CONFIG["loops"]["inner"][u["step"]]["name"], u["held"]) for u in units],
                          [("ACME-5", "Edit", True)])
 
+    def test_a_sub_project_takes_only_its_own_branches(self):
+        config = dict(CONFIG, subprojects=[{"slug": "loops", "parent": "acme", "branch": "^fix/loops(?:$|[-/])"}])
+        events = [ev("quick.checked", "acme:fix/loops-a", 100, branch="fix/loops-a"),
+                  ev("quick.checked", "acme:fix/other", 100, branch="fix/other"),
+                  ev("quick.checked", "acme:fix/loopsy", 100, branch="fix/loopsy")]
+        units = {u["unit"]: u["project"] for u in loops.reduce(events, config)["units"]}
+        self.assertEqual(units, {"loops:fix/loops-a": "loops", "acme:fix/other": "acme", "acme:fix/loopsy": "acme"})
+
     def test_held_closed_and_unplaced(self):
         events = [ev("proof.finished", "ACME-2", 100, held=True, detail="visual failed"),
                   ev("pr.opened", "acme:feature/gone", 100), ev("unit.closed", "acme:feature/gone", 200),
