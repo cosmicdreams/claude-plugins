@@ -95,6 +95,17 @@ class ReduceTests(unittest.TestCase):
         self.assertEqual(unit["attempt"], 2)
         self.assertEqual([h["branch"] for h in unit["history"]][-2:], ["fix/mobile", "fix/mobile"])
 
+    def test_after_a_merge_a_new_branch_for_the_ticket_is_a_new_pass(self):
+        events = [ev("unit.picked", "ACME-42", 100, key="ACME-42", branch="fix/search"),
+                  ev("pr.merged", "ACME-42", 200, key="ACME-42", branch="fix/search", pr=512),
+                  ev("proof.finished", "acme:fix/search", 250, branch="fix/search", status="PASS"),
+                  ev("unit.picked", "ACME-42", 300, key="ACME-42", branch="fix/mobile"),
+                  ev("proof.finished", "acme:fix/mobile", 400, branch="fix/mobile", status="FAIL", held=True)]
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual((unit["last"], unit["held"], unit["attempt"]), ("proof.finished", True, 2))
+        self.assertEqual([h["type"] for h in unit["history"]],
+                         ["unit.picked", "pr.merged", "unit.picked", "proof.finished"])
+
     def test_held_closed_and_unplaced(self):
         events = [ev("proof.finished", "ACME-2", 100, held=True, detail="visual failed"),
                   ev("pr.opened", "acme:feature/gone", 100), ev("unit.closed", "acme:feature/gone", 200),

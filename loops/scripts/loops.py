@@ -442,7 +442,9 @@ def reduce(events, config, now=None):
             unplaced[etype] = unplaced.get(etype, 0) + 1
             continue
         loop, step = where[etype]
-        if units.get(subject, {}).get("last") == "pr.merged" and etype != "pr.merged":
+        before = units.get(subject, {})
+        if before.get("last") == "pr.merged" and etype != "pr.merged" and \
+                (not data.get("branch") or data["branch"] == before["refs"].get("branch")):
             continue  # merged work is finished; a later proof of the same branch does not reopen it
         unit = units.setdefault(subject, {"unit": subject, "project": data.get("project"), "key": None, "attempt": 1,
                                           "title": None, "refs": {}, "history": [], "proof": None, "gate": None})
