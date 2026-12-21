@@ -90,7 +90,7 @@ export function placements(units, steps) {
       byStep.get(u.step).push(u);
     }
     for (const [step, list] of byStep) {
-      list.sort((a, b) => String(a.since || "").localeCompare(String(b.since || "")));
+      list.sort((a, b) => (Date.parse(a.since) || 0) - (Date.parse(b.since) || 0));
       list.forEach((u, i) => {
         const lane = i % 2, col = Math.floor(i / 2);
         const deg = g.start + (step + 1) * span - 3 - gap * 0.75 - col * gap - (lane * gap) / 2;

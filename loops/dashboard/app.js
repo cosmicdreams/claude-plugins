@@ -244,7 +244,8 @@ function drawDetails() {
   const fact = (label, value) => { if (value) facts.append(h("dt", { text: label }), h("dd", {}, value)); };
   fact("Project", nameOf(u.project) + (projectOf(u.project)?.inner ? " · inner loop" : ""));
   fact("Step", `${u.loop === "inner" ? "Inner" : "Outer"} · ${stepName(u.loop, u.step)}`);
-  fact("Since", ago(u.since));
+  fact("At this step since", ago(u.since));
+  if (u.active && u.active !== u.since) fact("Last activity", ago(u.active));
   const pr = u.refs?.pr;
   const prUrl = safeUrl(u.refs?.url);
   if (pr) fact("Pull request", prUrl ? h("a", { href: prUrl, target: "_blank", rel: "noopener noreferrer", text: "#" + pr }) : "#" + pr);

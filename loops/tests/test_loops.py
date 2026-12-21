@@ -106,6 +106,25 @@ class ReduceTests(unittest.TestCase):
         self.assertEqual([h["type"] for h in unit["history"]],
                          ["unit.picked", "pr.merged", "unit.picked", "proof.finished"])
 
+    def test_times_compare_as_times_not_text(self):
+        events = [ev("proof.finished", "acme:fix/a", 1000, branch="fix/a", status="FAIL", held=True),
+                  ev("proof.finished", "acme:fix/a", 1000.5, branch="fix/a", status="PASS")]
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual((unit["held"], unit["proof"]["status"]), (False, "PASS"))
+
+    def test_more_activity_at_a_step_keeps_when_the_unit_entered_it(self):
+        events = [ev("unit.picked", "acme:fix/a", 100, branch="fix/a"),
+                  ev("quick.checked", "acme:fix/a", 200, branch="fix/a"),
+                  ev("quick.checked", "acme:fix/a", 800, branch="fix/a")]
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual((unit["since"], unit["active"]), (events[1]["time"], events[2]["time"]))
+
+    def test_recent_shows_only_what_the_rings_accepted(self):
+        events = [ev("pr.merged", "ACME-1", 100, key="ACME-1", branch="fix/a"),
+                  ev("proof.finished", "acme:fix/a", 200, branch="fix/a", status="FAIL", held=True)]
+        state = loops.reduce(events, CONFIG, now=300)
+        self.assertEqual([r["type"] for r in state["recent"]], ["pr.merged"])
+
     def test_held_closed_and_unplaced(self):
         events = [ev("proof.finished", "ACME-2", 100, held=True, detail="visual failed"),
                   ev("pr.opened", "acme:feature/gone", 100), ev("unit.closed", "acme:feature/gone", 200),
