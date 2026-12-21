@@ -1,6 +1,7 @@
 // Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
 // All text from events goes in with textContent, never as HTML.
 import { RINGS, drawFrame, el, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
+import { findStop, laps } from "./path.js";
 
 const $ = (id) => document.getElementById(id);
 const svg = $("rings");
@@ -8,7 +9,7 @@ const atoms = new Map();
 const HIDDEN_KEY = "loops.hidden";
 let state = null;
 let picked = null;
-let pickedStop = null;
+let pickedStop = null; // the id of an event in the picked stop, so new events cannot move the pick
 let replay = null;  // the running replay, if any
 let playing = null; // the stop the replay is at: { lap, stop }
 let hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) || "[]"));
@@ -260,19 +261,6 @@ function drawDetails() {
 
 // ---------- path: the picked unit's loops laid flat ----------
 
-/** Split history into laps (a new lap each time the work changes loop) and stops (runs of one step). */
-function laps(history) {
-  const out = [];
-  for (const e of history || []) {
-    let lap = out[out.length - 1];
-    if (!lap || lap.loop !== e.loop) out.push(lap = { loop: e.loop, stops: [] });
-    let stop = lap.stops[lap.stops.length - 1];
-    if (!stop || stop.step !== e.step) lap.stops.push(stop = { step: e.step, events: [] });
-    stop.events.push(e);
-  }
-  return out;
-}
-
 const clock = (t) => t ? new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 
 function span(from, to) {
@@ -314,7 +302,8 @@ function drawJourney() {
   const seen = {};
   if (u.dropped) box.append(h("p", { class: "history-cut", role: "note",
     text: `History starts part-way: ${u.dropped} earlier event${u.dropped === 1 ? " was" : "s were"} not kept, so this path and its replay begin later than the work did.` }));
-  if (pickedStop && !all[pickedStop.lap]?.stops[pickedStop.stop]) pickedStop = null;
+  const at = findStop(all, pickedStop);
+  if (!at) pickedStop = null;
   all.forEach((lap, li) => {
     seen[lap.loop] = (seen[lap.loop] || 0) + 1;
     const count = (state.steps[lap.loop] || []).length;
@@ -330,11 +319,11 @@ function drawJourney() {
         for (let s = prev + 1; s < stop.step; s++) track.append(station("dim", lap.loop, s));
       }
       const here = last && si === lap.stops.length - 1;
-      const on = pickedStop?.lap === li && pickedStop?.stop === si;
+      const on = at?.lap === li && at?.stop === si;
       const held = stop.events.some((e) => e.held || e.type === "pr.refused") && (here ? u.held || stop.events.at(-1).type === "pr.refused" : true);
       const kind = ["done", here ? "here" : "", held ? "held" : "", si > 0 && stop.step <= prev ? "back" : "", on ? "on" : ""].filter(Boolean).join(" ");
       const st = station(kind + (playing?.lap === li && playing?.stop === si ? " playing" : ""), lap.loop, stop.step, { on, onclick: () => {
-        pickedStop = on ? null : { lap: li, stop: si };
+        pickedStop = on ? null : stop.events[0].id;
         drawJourney();
       } });
       if (si > 0 && stop.step <= prev) st.querySelector(".station-label").append(h("span", { class: "tag", text: "back" }));
@@ -357,18 +346,18 @@ function drawJourney() {
     row.append(track);
     box.append(row);
   });
-  drawStopMeta(u, all);
+  drawStopMeta(u, all, at);
 }
 
-function drawStopMeta(u, all) {
+function drawStopMeta(u, all, at) {
   const meta = $("stop-meta");
-  const lap = pickedStop && all[pickedStop.lap];
-  const stop = lap?.stops[pickedStop.stop];
+  const lap = at && all[at.lap];
+  const stop = lap?.stops[at.stop];
   if (!stop) { meta.hidden = true; return; }
   meta.hidden = false;
   meta.replaceChildren();
   const info = state.steps[lap.loop]?.[stop.step] || {};
-  const next = lap.stops[pickedStop.stop + 1] || all[pickedStop.lap + 1]?.stops[0];
+  const next = lap.stops[at.stop + 1] || all[at.lap + 1]?.stops[0];
   const entered = stop.events[0].time;
   const left = next ? next.events[0].time : null;
   meta.append(h("div", { class: "panel-head" },

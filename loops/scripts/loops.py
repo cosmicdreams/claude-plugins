@@ -476,7 +476,7 @@ def reduce(events, config, now=None):
             if data.get(name):
                 unit["refs"][name] = data[name]
         unit["source"] = event.get("source", "")
-        unit["history"] = unit["history"] + [{"time": event.get("time"), "type": etype, "step": step, "loop": loop,
+        unit["history"] = unit["history"] + [{"id": event.get("id"), "time": event.get("time"), "type": etype, "step": step, "loop": loop,
                                                "detail": data.get("detail") or data.get("status") or "",
                                                "source": event.get("source", ""), "held": bool(data.get("held")),
                                                "ref": clean(data.get("ref") or "")[:300],
@@ -785,6 +785,7 @@ WIDGET_SETTINGS = CONFIG / "widget.json"
 DASH_LABEL = "com.cosmicdreams.loops.dashboard"
 DASH_FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
               "/rings.js": ("rings.js", "text/javascript; charset=utf-8"),
+              "/path.js": ("path.js", "text/javascript; charset=utf-8"),
               "/style.css": ("style.css", "text/css; charset=utf-8")}
 JIRA_URL = re.compile(r"^https://([A-Za-z0-9.-]+)(?:[/?#].*)?$")
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "

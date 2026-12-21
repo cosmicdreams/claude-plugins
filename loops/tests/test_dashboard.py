@@ -113,3 +113,19 @@ class DashboardTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PageScriptTests(unittest.TestCase):
+    def test_path_helpers_pass_their_node_tests(self):
+        import shutil
+        import subprocess
+        node = shutil.which("node") or "/opt/homebrew/bin/node"
+        here = Path(__file__).resolve().parent
+        run = subprocess.run([node, "--test", *sorted(str(p) for p in here.glob("*.test.mjs"))],
+                             capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stdout[-2000:] + run.stderr[-2000:])
+
+    def test_every_page_module_is_served(self):
+        served = {name for name, _ in loops.DASH_FILES.values()}
+        for module in (loops.PLUGIN / "dashboard").glob("*.js"):
+            self.assertIn(module.name, served)
