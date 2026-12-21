@@ -444,8 +444,12 @@ def reduce(events, config, now=None):
         loop, step = where[etype]
         if units.get(subject, {}).get("last") == "pr.merged" and etype != "pr.merged":
             continue  # merged work is finished; a later proof of the same branch does not reopen it
-        unit = units.setdefault(subject, {"unit": subject, "project": data.get("project"), "key": None,
+        unit = units.setdefault(subject, {"unit": subject, "project": data.get("project"), "key": None, "attempt": 1,
                                           "title": None, "refs": {}, "history": [], "proof": None, "gate": None})
+        held_branch = unit["refs"].get("branch")
+        if data.get("branch") and held_branch and data["branch"] != held_branch:
+            # Another branch for the same ticket is a new attempt: the old branch's PR, gate and proof are not its.
+            unit.update(refs={}, proof=None, gate=None, attempt=unit["attempt"] + 1)
         unit.update(loop=loop, step=step, held=bool(data.get("held")), detail=data.get("detail", ""),
                     since=event.get("time"), last=etype)
         unit["key"] = data.get("key") or unit["key"]
@@ -459,6 +463,7 @@ def reduce(events, config, now=None):
                                                "detail": data.get("detail") or data.get("status") or "",
                                                "source": event.get("source", ""), "held": bool(data.get("held")),
                                                "ref": clean(data.get("ref") or "")[:300],
+                                               "branch": unit["refs"].get("branch", ""),
                                                "url": data.get("url") or ""}])[-60:]
         if etype == "proof.finished":
             unit["proof"] = {"time": event.get("time"), "status": data.get("status") or data.get("detail") or "",

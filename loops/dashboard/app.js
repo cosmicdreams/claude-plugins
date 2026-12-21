@@ -248,7 +248,7 @@ function drawDetails() {
   const pr = u.refs?.pr;
   const prUrl = safeUrl(u.refs?.url);
   if (pr) fact("Pull request", prUrl ? h("a", { href: prUrl, target: "_blank", rel: "noopener noreferrer", text: "#" + pr }) : "#" + pr);
-  fact("Branch", u.refs?.branch);
+  fact("Branch", u.refs?.branch && (u.attempt > 1 ? `${u.refs.branch} · attempt ${u.attempt}` : u.refs.branch));
   if (u.proof) fact("Ready proof", h("span", { class: statusClass(u.proof.status), text: `${u.proof.status || "finished"} · ${ago(u.proof.time)}` }));
   if (u.gate) fact("PR gate", h("span", { class: u.gate.allowed ? "status-pass" : "status-fail",
                                           text: (u.gate.allowed ? "allowed" : "refused" + (u.gate.detail ? ": " + u.gate.detail : "")) + " · " + ago(u.gate.time) }));

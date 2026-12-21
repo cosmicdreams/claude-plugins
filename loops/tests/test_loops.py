@@ -81,6 +81,20 @@ class ReduceTests(unittest.TestCase):
         self.assertEqual(unit["title"], "Search is slow")
         self.assertEqual({r["unit"] for r in state["recent"]}, {"ACME-42"})
 
+    def test_a_new_branch_for_the_same_key_starts_without_the_old_pr_gate_or_proof(self):
+        events = [ev("unit.picked", "ACME-42", 100, key="ACME-42", branch="fix/search"),
+                  ev("pr.opened", "ACME-42", 200, key="ACME-42", branch="fix/search", pr=512, url="https://x/512"),
+                  ev("pr.allowed", "acme:fix/search", 150, branch="fix/search"),
+                  ev("proof.finished", "acme:fix/search", 140, branch="fix/search", status="PASS"),
+                  ev("unit.picked", "ACME-42", 300, key="ACME-42", branch="fix/mobile"),
+                  ev("proof.finished", "acme:fix/mobile", 400, branch="fix/mobile", status="FAIL", held=True)]
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual(unit["refs"], {"branch": "fix/mobile"})
+        self.assertIsNone(unit["gate"])
+        self.assertEqual(unit["proof"]["status"], "FAIL")
+        self.assertEqual(unit["attempt"], 2)
+        self.assertEqual([h["branch"] for h in unit["history"]][-2:], ["fix/mobile", "fix/mobile"])
+
     def test_held_closed_and_unplaced(self):
         events = [ev("proof.finished", "ACME-2", 100, held=True, detail="visual failed"),
                   ev("pr.opened", "acme:feature/gone", 100), ev("unit.closed", "acme:feature/gone", 200),
