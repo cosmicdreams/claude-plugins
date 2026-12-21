@@ -171,3 +171,5 @@ input[type=text], input[type=url] { font: inherit; color: var(--ink); background
 
 .station-why { font-size: 11px; color: var(--mute); font-style: italic; }
 .history-cut { margin: 0 0 10px; padding: 6px 10px; border-left: 3px solid var(--warn); background: var(--warn-bg); color: var(--ink); font-size: 13px; }
+.more-mark circle { fill: var(--panel); stroke: var(--soft); stroke-width: 1.5; }
+.more-mark text { fill: var(--ink); font-size: 10px; font-weight: 600; pointer-events: none; }

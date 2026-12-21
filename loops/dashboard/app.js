@@ -165,6 +165,18 @@ function drawAtoms(units) {
       setTimeout(() => { if (g.classList.contains("gone")) { g.remove(); atoms.delete(id); } }, 500);
     }
   }
+  // A full step: the dots that did not fit are one "+N" marker in its last slot, never spilled into the next step.
+  let more = svg.querySelector("g.more");
+  if (!more) more = el("g", { class: "more" }, svg);
+  svg.appendChild(more);
+  more.replaceChildren();
+  for (const m of spots.more) {
+    const g = el("g", { class: "more-mark", transform: `translate(${m.x} ${m.y})` }, more);
+    el("circle", { r: m.dot * 1.35 }, g);
+    el("text", { "text-anchor": "middle", "dominant-baseline": "central" }, g).textContent = `+${m.count}`;
+    const names = m.units.map((id) => state.units.find((u) => u.unit === id)).map((u) => u?.key || u?.title || "").filter(Boolean);
+    el("title", {}, g).textContent = `${m.count} more at ${stepName(m.loop, m.step)}: ${names.slice(0, 12).join(", ")}${names.length > 12 ? " …" : ""}`;
+  }
 }
 
 function drawPills() {
