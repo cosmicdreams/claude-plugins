@@ -69,6 +69,18 @@ class ReduceTests(unittest.TestCase):
         units = {u["unit"]: u["project"] for u in loops.reduce(events, config)["units"]}
         self.assertEqual(units, {"loops:fix/loops-a": "loops", "acme:fix/other": "acme", "acme:fix/loopsy": "acme"})
 
+    def test_a_signal_its_ticket_and_the_inner_work_are_one_unit(self):
+        events = [ev("signal.received", "acme:sig-1", 100, title="Search is slow"),
+                  ev("ticket.created", "acme:sig-1", 200, key="ACME-42"),
+                  ev("unit.picked", "ACME-42", 300, key="ACME-42", branch="fix/acme-42", signal="acme:sig-1"),
+                  ev("quick.checked", "acme:fix/acme-42", 400, branch="fix/acme-42")]
+        state = loops.reduce(events, CONFIG)
+        self.assertEqual([u["unit"] for u in state["units"]], ["ACME-42"])
+        unit = state["units"][0]
+        self.assertEqual([h["loop"] for h in unit["history"]], ["outer", "outer", "inner", "inner"])
+        self.assertEqual(unit["title"], "Search is slow")
+        self.assertEqual({r["unit"] for r in state["recent"]}, {"ACME-42"})
+
     def test_held_closed_and_unplaced(self):
         events = [ev("proof.finished", "ACME-2", 100, held=True, detail="visual failed"),
                   ev("pr.opened", "acme:feature/gone", 100), ev("unit.closed", "acme:feature/gone", 200),

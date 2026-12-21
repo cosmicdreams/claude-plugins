@@ -410,6 +410,21 @@ def reduce(events, config, now=None):
     # Hooks know the branch, not the Jira key: send their events to the unit the key names.
     canon = {(d.get("project"), d.get("branch")): d["key"]
              for d in ((e.get("data") or {}) for e in events) if d.get("key") and d.get("branch")}
+    # A signal becomes the ticket it was filed as, and the inner work that names it continues that unit.
+    for event in events:
+        data = event.get("data") or {}
+        if data.get("key"):
+            if data.get("signal"):
+                canon[(data.get("project"), "signal:" + data["signal"])] = data["key"]
+            if event.get("type") in ("ticket.created", "unit.linked", "unit.prioritized"):
+                canon[(data.get("project"), "signal:" + str(event.get("subject")))] = data["key"]
+
+    def resolve(event):
+        data = event.get("data") or {}
+        project, subject = data.get("project"), event.get("subject")
+        return (canon.get((project, data.get("branch"))) if data.get("branch") else None) \
+            or canon.get((project, "signal:" + str(subject))) or subject
+
     for event in sorted(events, key=lambda e: (e.get("time", ""), e.get("id", ""))):
         etype, subject, data = event.get("type"), event.get("subject"), event.get("data") or {}
         # The same happening can arrive twice under two names (a re-import that found the Jira key).
@@ -417,7 +432,7 @@ def reduce(events, config, now=None):
         if event.get("id") in seen or same in seen:
             continue
         seen.update((event.get("id"), same))
-        subject = canon.get((data.get("project"), data.get("branch")), subject)
+        subject = resolve(event)
         if etype == "unit.closed":
             held_branch = units.get(subject, {}).get("refs", {}).get("branch")
             if not held_branch or held_branch == data.get("branch"):
@@ -453,7 +468,7 @@ def reduce(events, config, now=None):
     recent, once = [], set()
     for event in sorted(events, key=lambda e: (e.get("time", ""), e.get("id", "")))[-200:]:
         data = event.get("data") or {}
-        subject = canon.get((data.get("project"), data.get("branch")), event.get("subject"))
+        subject = resolve(event)
         same = (event.get("source"), event.get("type"), event.get("time"), data.get("project"),
                 data.get("branch") or subject)
         if same in once:
