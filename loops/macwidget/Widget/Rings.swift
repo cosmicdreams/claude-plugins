@@ -45,9 +45,12 @@ func layout(_ units: [Snapshot.Unit], _ snap: Snapshot, _ size: CGSize) -> (spot
             }
             let sorted = list.sorted { seconds($0.since) < seconds($1.since) }
             let fits = sorted.count > room ? room - 1 : sorted.count
-            for (i, u) in sorted.prefix(fits).enumerated() { out.append((u, slot(i), dot)) }
-            if fits < sorted.count {
-                more.append(More(id: "\(g.loop)-\(step)", at: slot(fits), dot: dot, count: sorted.count - fits))
+            // Who goes behind the marker: the newest un-held units first. Held work keeps its dot.
+            let order = sorted.filter { $0.held } + sorted.filter { !$0.held }
+            let hidden = Set(order.suffix(sorted.count - fits).map(\.unit))
+            for (i, u) in sorted.filter({ !hidden.contains($0.unit) }).enumerated() { out.append((u, slot(i), dot)) }
+            if !hidden.isEmpty {
+                more.append(More(id: "\(g.loop)-\(step)", at: slot(fits), dot: dot, count: hidden.count))
             }
         }
     }

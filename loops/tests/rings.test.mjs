@@ -26,3 +26,12 @@ test("a quiet step has no marker", () => {
   assert.equal(spots.size, 3);
   assert.equal(spots.more.length, 0);
 });
+
+test("a held unit at a full step keeps its dot; newer un-held units go behind the marker", () => {
+  const units = crowd(40, "inner", 2);
+  units[39].held = true; // the newest, which used to be the first hidden
+  const spots = placements(units, steps);
+  assert.ok(spots.has(units[39].unit));
+  assert.ok(!spots.more[0].units.includes(units[39].unit));
+  assert.equal(spots.size + spots.more[0].count, 40);
+});

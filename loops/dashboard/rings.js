@@ -101,13 +101,17 @@ export function placements(units, steps) {
         return { deg, xy: at(g, g.r + (lane ? -g.w / 4.4 : g.w / 4.4), deg) };
       };
       const fits = list.length > room ? room - 1 : list.length;
-      list.slice(0, fits).forEach((u, i) => {
+      // Who goes behind the marker: the newest un-held units first. Held work needs attention, so it keeps its dot.
+      const hide = list.length - fits;
+      const extra = new Set(hide ? [...list.filter((u) => u.held), ...list.filter((u) => !u.held)].slice(-hide) : []);
+      const kept = list.filter((u) => !extra.has(u)), hid = list.filter((u) => extra.has(u));
+      kept.forEach((u, i) => {
         const { deg, xy: [x, y] } = slot(i);
         out.set(u.unit, { x, y, dot, deg });
       });
-      if (fits < list.length) {
+      if (hid.length) {
         const { deg, xy: [x, y] } = slot(fits);
-        out.more.push({ loop: g.loop, step, x, y, dot, deg, count: list.length - fits, units: list.slice(fits).map((u) => u.unit) });
+        out.more.push({ loop: g.loop, step, x, y, dot, deg, count: hid.length, units: hid.map((u) => u.unit) });
       }
     }
   }
