@@ -22,3 +22,12 @@ export function findStop(all, id) {
   }
   return null;
 }
+
+/** Replay frames: one per event, in order, so a fail and then a pass at one step are two frames.
+ *  `moved` says the dot must travel to reach this frame's stop. */
+export function replayFrames(history) {
+  const frames = [];
+  laps(history).forEach((lap, li) => lap.stops.forEach((stop, si) => stop.events.forEach((event, ei) =>
+    frames.push({ lap: li, stop: si, loop: lap.loop, step: stop.step, event, moved: ei === 0 }))));
+  return frames;
+}

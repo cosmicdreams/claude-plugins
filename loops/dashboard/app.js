@@ -1,7 +1,7 @@
 // Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
 // All text from events goes in with textContent, never as HTML.
 import { RINGS, drawFrame, el, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
-import { findStop, laps } from "./path.js";
+import { findStop, laps, replayFrames } from "./path.js";
 
 const $ = (id) => document.getElementById(id);
 const svg = $("rings");
@@ -508,39 +508,71 @@ function travel(ghost, from, to) {
   return tween(1300, (t) => place([x1 + (x2 - x1) * t, y1 + (y2 - y1) * t - 45 * Math.sin(Math.PI * t)]));
 }
 
+/** The caption under the path: which event this is, what it said, and how long after the one before. */
+function caption(frames, k) {
+  const box = $("replay-caption");
+  if (k == null) { box.hidden = true; box.textContent = ""; return; }
+  const f = frames[k], prev = frames[k - 1];
+  const bad = f.event.held || f.event.type === "pr.refused" || /fail/i.test(f.event.detail || "");
+  box.hidden = false;
+  box.className = "replay-caption" + (bad ? " bad" : "");
+  box.textContent = [`${k + 1} of ${frames.length}`, stepName(f.loop, f.step), describe(f.event), clock(f.event.time),
+                     prev ? "+" + (span(prev.event.time, f.event.time) || "0 min") : ""].filter(Boolean).join(" · ");
+}
+
+/** Show frame k at once (stepping while paused): the dot jumps, the station lights, the caption updates. */
+function showFrame(k) {
+  const r = replay;
+  const f = r.frames[k];
+  const count = (state.steps[f.loop] || []).length;
+  r.ghost.setAttribute("transform", `translate(${ringPoint(f.loop, stepAngle(f.loop, f.step, count)).join(" ")})`);
+  r.ghost.setAttribute("opacity", 1);
+  r.ghost.classList.toggle("bad", Boolean(f.event.held || f.event.type === "pr.refused" || /fail/i.test(f.event.detail || "")));
+  r.at = k;
+  showPlaying(f);
+  caption(r.frames, k);
+}
+
+/** Wait between frames; a pause holds here until resumed, and stepping moves the frame meanwhile. */
+async function hold(run, ms) {
+  await sleep(ms);
+  while (replay === run && run.paused) await new Promise((wake) => { run.wake = wake; });
+}
+
 async function playPath() {
   const u = picked && state.units.find((x) => x.unit === picked);
   if (!u) return;
   stopReplay();
-  const seq = [];
-  laps(u.history).forEach((lap, li) => lap.stops.forEach((stop, si) => seq.push({ lap: li, stop: si, loop: lap.loop, step: stop.step })));
+  const frames = replayFrames(u.history);
+  if (!frames.length) return;
   const color = projectColor(u.project);
   const ghost = el("g", { class: "ghost", opacity: 0 });
   el("circle", { r: 16, fill: color, opacity: 0.3 }, ghost);
-  el("circle", { r: 9, fill: color, stroke: "#fff", "stroke-width": 2 }, ghost);
+  el("circle", { class: "ghost-core", r: 9, fill: color, stroke: "#fff", "stroke-width": 2 }, ghost);
   svg.appendChild(ghost);
-  const run = replay = { ghost };
+  const run = replay = { ghost, frames, at: -1, paused: false, wake: null };
   svg.classList.add("replaying");
   setReplayButton(true);
-  let from = null;
-  for (const stop of seq) {
+  while (replay === run && run.at < frames.length - 1) {
+    const k = run.at + 1, f = frames[k], from = run.at >= 0 ? frames[run.at] : null;
+    if (f.moved) await travel(ghost, from, f); // only a change of step moves the dot; more events at one step do not
     if (replay !== run) return;
-    await travel(ghost, from, stop);
-    if (replay !== run) return;
-    showPlaying(stop);
-    from = stop;
-    await sleep(still.matches ? 900 : 650);
+    showFrame(k);
+    await hold(run, still.matches ? 1100 : f.moved ? 700 : 900);
   }
-  await sleep(1200);
+  await hold(run, 1200);
   if (replay === run) stopReplay();
 }
 
 function stopReplay() {
   if (!replay) return;
-  replay.ghost.remove();
+  const run = replay;
   replay = null;
+  run.ghost.remove();
+  if (run.wake) run.wake();
   svg.classList.remove("replaying");
   showPlaying(null);
+  caption(null);
   setReplayButton(false);
 }
 
@@ -548,9 +580,29 @@ function setReplayButton(on) {
   const button = $("replay");
   button.textContent = on ? "■ Stop" : "▶ Replay";
   button.setAttribute("aria-pressed", String(on));
+  for (const id of ["replay-pause", "replay-back", "replay-next"]) $(id).hidden = !on;
+  setPauseButton();
+}
+
+function setPauseButton() {
+  const paused = Boolean(replay?.paused);
+  $("replay-pause").textContent = paused ? "▶ Resume" : "❚❚ Pause";
+  $("replay-pause").setAttribute("aria-pressed", String(paused));
+  $("replay-back").disabled = !paused || !(replay?.at > 0);
+  $("replay-next").disabled = !paused || !(replay && replay.at < replay.frames.length - 1);
 }
 
 $("replay").addEventListener("click", () => (replay ? stopReplay() : playPath()));
+$("replay-pause").addEventListener("click", () => {
+  if (!replay) return;
+  replay.paused = !replay.paused;
+  if (!replay.paused && replay.wake) replay.wake();
+  setPauseButton();
+});
+$("replay-back").addEventListener("click", () => { if (replay?.paused && replay.at > 0) { showFrame(replay.at - 1); setPauseButton(); } });
+$("replay-next").addEventListener("click", () => {
+  if (replay?.paused && replay.at < replay.frames.length - 1) { showFrame(replay.at + 1); setPauseButton(); }
+});
 
 // ---------- settings (display only) ----------
 

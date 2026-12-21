@@ -41,7 +41,11 @@
       <h2 id="journey-title">Path</h2>
       <span class="hint">A new line each time the work moves between loops. Click a step for its details.</span>
       <button type="button" id="replay" class="replay" aria-pressed="false">▶ Replay</button>
+      <button type="button" id="replay-pause" class="replay" aria-pressed="false" hidden>❚❚ Pause</button>
+      <button type="button" id="replay-back" class="replay" aria-label="Previous event" hidden>◀</button>
+      <button type="button" id="replay-next" class="replay" aria-label="Next event" hidden>▶</button>
     </div>
+    <p id="replay-caption" class="replay-caption" aria-live="polite" hidden></p>
     <div id="laps"></div>
     <div class="stop-meta" id="stop-meta" hidden></div>
   </section>
