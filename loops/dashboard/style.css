@@ -168,3 +168,6 @@ input[type=text], input[type=url] { font: inherit; color: var(--ink); background
 .error { color: var(--held); }
 
 @media (max-width: 1000px) { .layout { grid-template-columns: 1fr; } }
+
+.station-why { font-size: 11px; color: var(--mute); font-style: italic; }
+.history-cut { margin: 0 0 10px; padding: 6px 10px; border-left: 3px solid var(--warn); background: var(--warn-bg); color: var(--ink); font-size: 13px; }

@@ -384,6 +384,7 @@ def placement(config):
 
 
 MERGED_DAYS = 3
+HISTORY = 60
 
 
 def moment(event):
@@ -458,7 +459,7 @@ def reduce(events, config, now=None):
                 (not data.get("branch") or data["branch"] == before["refs"].get("branch")):
             continue  # merged work is finished; a later proof of the same branch does not reopen it
         accepted.append((event, subject))
-        unit = units.setdefault(subject, {"unit": subject, "project": data.get("project"), "key": None, "attempt": 1,
+        unit = units.setdefault(subject, {"unit": subject, "project": data.get("project"), "key": None, "attempt": 1, "dropped": 0,
                                           "title": None, "refs": {}, "history": [], "proof": None, "gate": None})
         held_branch = unit["refs"].get("branch")
         if data.get("branch") and held_branch and data["branch"] != held_branch:
@@ -475,12 +476,15 @@ def reduce(events, config, now=None):
             if data.get(name):
                 unit["refs"][name] = data[name]
         unit["source"] = event.get("source", "")
-        unit["history"] = (unit["history"] + [{"time": event.get("time"), "type": etype, "step": step, "loop": loop,
+        unit["history"] = unit["history"] + [{"time": event.get("time"), "type": etype, "step": step, "loop": loop,
                                                "detail": data.get("detail") or data.get("status") or "",
                                                "source": event.get("source", ""), "held": bool(data.get("held")),
                                                "ref": clean(data.get("ref") or "")[:300],
                                                "branch": unit["refs"].get("branch", ""),
-                                               "url": data.get("url") or ""}])[-60:]
+                                               "url": data.get("url") or ""}]
+        if len(unit["history"]) > HISTORY:  # keep the newest, and say how many were let go
+            unit["dropped"] += len(unit["history"]) - HISTORY
+            unit["history"] = unit["history"][-HISTORY:]
         if etype == "proof.finished":
             unit["proof"] = {"time": event.get("time"), "status": data.get("status") or data.get("detail") or "",
                              "held": bool(data.get("held"))}

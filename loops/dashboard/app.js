@@ -294,7 +294,9 @@ function station(kind, loop, step, extra = {}) {
     head.setAttribute("aria-pressed", String(Boolean(extra.on)));
     head.title = "Details for " + name;
   } else {
-    head.title = kind === "ahead" ? "Not reached yet" : "Not visited on this pass";
+    head.title = kind === "ahead" ? "Not reached yet" : "No event recorded for this step on this pass";
+    // Say why the station is empty: not reached yet, or passed with nothing recorded (skipped, or never reported).
+    head.querySelector(".station-label").append(h("span", { class: "station-why", text: kind === "ahead" ? "not reached" : "no event recorded" }));
   }
   box.append(head);
   return box;
@@ -310,6 +312,8 @@ function drawJourney() {
   box.replaceChildren();
   const all = laps(u.history);
   const seen = {};
+  if (u.dropped) box.append(h("p", { class: "history-cut", role: "note",
+    text: `History starts part-way: ${u.dropped} earlier event${u.dropped === 1 ? " was" : "s were"} not kept, so this path and its replay begin later than the work did.` }));
   if (pickedStop && !all[pickedStop.lap]?.stops[pickedStop.stop]) pickedStop = null;
   all.forEach((lap, li) => {
     seen[lap.loop] = (seen[lap.loop] || 0) + 1;

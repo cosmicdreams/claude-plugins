@@ -125,6 +125,11 @@ class ReduceTests(unittest.TestCase):
         state = loops.reduce(events, CONFIG, now=300)
         self.assertEqual([r["type"] for r in state["recent"]], ["pr.merged"])
 
+    def test_history_keeps_sixty_events_and_counts_the_ones_it_dropped(self):
+        events = [ev("quick.checked", "acme:fix/a", 100 + i, branch="fix/a", detail=str(i)) for i in range(61)]
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual((len(unit["history"]), unit["dropped"], unit["history"][0]["detail"]), (60, 1, "1"))
+
     def test_held_closed_and_unplaced(self):
         events = [ev("proof.finished", "ACME-2", 100, held=True, detail="visual failed"),
                   ev("pr.opened", "acme:feature/gone", 100), ev("unit.closed", "acme:feature/gone", 200),
