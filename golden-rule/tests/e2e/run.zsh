@@ -105,6 +105,15 @@ argv $M '["git","push","origin",">","HEAD:main"]'; [ $? -eq 126 ] && ok "another
 argv $M '["git","-c","x.y=a b","commit","-q","--allow-empty","-m","x"]'; [ $? -eq 126 ] && unchanged $M $HEAD0 && ok "another plugin's argument with a space stays one word (commit in main refused)" || no "argv space differential"
 unchanged $M $HEAD0 && ok "main untouched by the happy path" || no "main changed by the happy path"
 
+# ---- harmless commands the guard once refused (tests/test_reading.py has the full list) ----
+gr $M 'git worktree add -q ../tmp4 -b feature/tmp4 --no-track origin/main'
+gr $root/p/worktrees 'git -C main worktree remove tmp4 && git -C main branch -q -D feature/tmp4'; [ $? -eq 0 ] && [ ! -e $root/p/worktrees/tmp4 ] && unchanged $M $HEAD0 && ok "git -C main worktree remove <feature> allowed" || no "remove feature via -C main" "$(tail -2 $root/out)"
+gr $M "S=$root/scratch; mkdir -p \$S/a && rm -rf \$S/a && git status -s"; [ $? -eq 0 ] && [ ! -e $root/scratch/a ] && ok "removing a scratch folder from main allowed" || no "scratch rm in main" "$(tail -2 $root/out)"
+gr $root/p/worktrees '(cd feat && git -c user.email=e@e -c user.name=e commit -q --allow-empty -m "feat: in (a subshell)") && git -C main status -s'; [ $? -eq 0 ] && unchanged $M $HEAD0 && ok "a commit in a feature worktree's subshell allowed" || no "subshell commit" "$(tail -2 $root/out)"
+mkdir -p $root/g/worktrees/main; echo "gitdir: $root/nowhere" > $root/g/worktrees/main/.git
+gr $root "ls $root/g/worktrees/main"; [ $? -eq 0 ] && ok "naming a main folder whose repository is gone allowed" || no "gone repository" "$(tail -2 $root/out)"
+gr $root/p/worktrees "D=main; cd \$D && echo x >> README.md"; [ $? -ne 0 ] && unchanged $M $HEAD0 && ok "a change in main reached through a variable is reverted" || no "variable cd revert" "$(tail -2 $root/out)"
+
 # ---- what stays allowed around a project ----
 gr $root/p 'echo notes > plans.md'; [ -e $root/p/plans.md ] && ok "writing in the project root (outside main) allowed" || no "project root write" "$(tail -2 $root/out)"
 gr $root 'mkdir -p new/worktrees && git init -q -b main new/worktrees/main'; [ -d $root/new/worktrees/main/.git ] && ok "creating a new project's main worktree allowed" || no "new project main" "$(tail -2 $root/out)"
