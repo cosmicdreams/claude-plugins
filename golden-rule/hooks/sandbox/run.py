@@ -190,9 +190,9 @@ def scratch(root: str, every: set[str]) -> bool:
 
 
 def readable(root: str) -> bool:
-    """False when a main folder's .git points at a repository that no longer exists."""
+    """False when a main folder's .git file points at a git directory that no longer exists at all."""
     try:
-        return os.path.lexists(os.path.join(git_dirs(root)[0], "HEAD"))
+        return os.path.lexists(git_dirs(root)[0])
     except (OSError, Refused):
         return True  # unreadable is not gone: the status check decides
 
@@ -349,7 +349,7 @@ def removes_main(target: str, where: str) -> str | None:
     path = deepest_real(absolute(target, where))
     if is_main(path):
         return path
-    if os.path.basename(target.rstrip("/")).casefold() == "main" and not os.path.lexists(path):
+    if os.path.basename(target.rstrip("/")).casefold() == "main" and not os.path.lexists(os.path.join(path, ".git")):
         repo = repository_of(deepest_real(where))
         return governed_repository(repo[1]) if repo else None
     return None
@@ -413,15 +413,25 @@ def carries_away(seen: reading.Reading, placed: list[str], every: set[str]) -> s
                      (root.casefold(), os.path.join(root, ".git").casefold())), None)
     named = next((root for path in placed if (root := names(path))), None)
     for call in seen.calls:
-        name = os.path.basename(call.words[0])
-        if name not in ("rm", "rmdir", "mv", "trash"):
+        w = call.words
+        first = os.path.basename(w[0])
+        if first in PRINTS or first == "git":
             continue
+        if first == "find" and named and "-delete" in w and not any(re.match(r"-(i?name|i?path|i?regex|type|[acm](time|min)|newer|size)", word) for word in w):
+            return named
+        # Not only the first word: rtk rm, find -exec rm
+        at = next((i for i, word in enumerate(w) if os.path.basename(word) in ("rm", "rmdir", "mv", "trash")), None)
+        if at is None:
+            continue
+        name, w = os.path.basename(w[at]), w[at:]
         if call.xargs and named:
             return named
         # Only these can take a whole folder away; `rm -f` of a file the reader does not know cannot.
         whole = name in ("mv", "trash") or name == "rm" and any(
-            word == "--recursive" or re.match(r"-[a-zA-Z]*[rR]", word) for word in call.words[1:])
-        args = [arg for arg in call.words[1:] if not arg.startswith("-")]
+            word == "--recursive" or re.match(r"-[a-zA-Z]*[rR]", word) for word in w[1:])
+        if first == "find" and whole and named:
+            return named
+        args = [arg for arg in w[1:] if not arg.startswith("-")]
         for arg in args[:-1] if name == "mv" and len(args) > 1 else args:
             if re.fullmatch(reading.UNKNOWN + r"+/?(\.git/?)?", arg):
                 if named and whole:

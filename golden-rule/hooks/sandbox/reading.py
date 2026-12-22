@@ -58,6 +58,8 @@ class Reader:
         self.scopes: list[tuple[list[str], dict[str, list[str]]]] = []
         self.heredocs: list[tuple[str, bool, bool, list[Word]]] = []
         self.piped = False
+        self.pipeline = {"shell": False, "text": ""}  # does a stage read commands from its input; what was printed into it
+        self.herestring = False
         self.clear()
 
     def clear(self):
@@ -172,7 +174,9 @@ class Reader:
     def end_word(self):
         if self.word.started:
             if self.target:
-                self.target = False
+                if self.herestring:
+                    self.pipeline["text"] = self.word.values[0]
+                self.target = self.herestring = False
             else:
                 self.stage.append(self.word)
         self.word = Word()
@@ -188,11 +192,11 @@ class Reader:
             return
         self.i = match.end()
         raw = match[1]
-        self.heredocs.append((re.sub(r"['\"\\]", "", raw), raw != re.sub(r"['\"\\]", "", raw), bool(dash), self.stage))
+        self.heredocs.append((re.sub(r"['\"\\]", "", raw), raw != re.sub(r"['\"\\]", "", raw), bool(dash), self.pipeline))
 
     def bodies(self):
         """At the start of a line: take the bodies of the heredocs the line before opened."""
-        for delimiter, literal, dash, stage in self.heredocs:
+        for delimiter, literal, dash, pipeline in self.heredocs:
             body = []
             while self.i < len(self.s):
                 end = self.s.find("\n", self.i)
@@ -203,8 +207,7 @@ class Reader:
                     break
                 body.append(line)
             text = "\n".join(body)
-            words = self.program([word.values[0] for word in stage])[0]
-            if words and os.path.basename(words[0]) in SHELLS:
+            if pipeline["shell"]:
                 self.nested(text)  # a shell reads the body as commands; to any other program it is data
             elif not literal:
                 for inner in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", text):
@@ -226,13 +229,21 @@ class Reader:
                 while i < len(words) and words[i].startswith("-"):
                     i += 2 if words[i] in ("-n", "-P", "-I", "-L", "-u", "-s", "-d") else 1
             elif name == "timeout" and i + 1 < len(words):
-                i += 2
+                i += 1
+                while i < len(words) and words[i].startswith("-"):
+                    i += 2 if words[i] in ("-s", "-k") else 1
+                i += 1  # the duration
             else:
                 break
         return words[i:], xargs
 
     def end_stage(self, pipe: bool = False):
         self.end_word()
+        self.stage_done(pipe)
+        if not pipe:
+            self.pipeline = {"shell": False, "text": ""}
+
+    def stage_done(self, pipe: bool):
         stage, piped = self.stage, self.piped or pipe
         self.piped = pipe
         self.stage, self.target = [], False
@@ -283,6 +294,11 @@ class Reader:
             if name == "eval":
                 self.nested(" ".join(words[1:]))
                 self.out.unclear = True
+            if name in ("echo", "printf", "print"):
+                self.pipeline["text"] = "\n".join(words[1:]).replace("\\n", "\n")
+            if name in SHELLS and all(word.startswith("-") and "c" not in word for word in words[1:]):
+                self.pipeline["shell"] = True
+                self.nested(self.pipeline["text"])
             if name in SHELLS:
                 for at, word in enumerate(words[1:-1], 1):
                     if re.fullmatch(r"-[a-z]*c[a-z]*", word):
@@ -299,7 +315,8 @@ class Reader:
         s = self.s
         while self.i < len(s):
             c = s[self.i]
-            test = bool(self.stage) and self.stage[0].values[0] == "[["
+            test = (bool(self.stage) and self.stage[0].values[0] == "[[" and self.word.values[0] != "]]"
+                    and self.stage[-1].values[0] != "]]")
             if c == "\\":
                 if s[self.i + 1:self.i + 2] != "\n":
                     self.word.add([s[self.i + 1:self.i + 2]])
@@ -330,7 +347,7 @@ class Reader:
                 self.bodies()
             elif s.startswith("<<<", self.i):
                 self.end_word()
-                self.target = True
+                self.target = self.herestring = True
                 self.i += 3
             elif s.startswith("<<", self.i):
                 self.end_word()
