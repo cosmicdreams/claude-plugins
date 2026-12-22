@@ -12,11 +12,13 @@
     "gpt-6-luna": {"pool": "openai", "cli": "gpt-6-luna"},
     "gpt-6-1-terra": {"pool": "openai", "cli": "gpt-6.1-terra"},
     "gpt-6-2-sol": {"pool": "openai", "cli": "gpt-6.2-sol"},
-    "gpt-6-2-astra": {"pool": "openai", "cli": "gpt-6.2-astra"},
+    "gpt-6-3-astra": {"pool": "openai", "cli": "gpt-6.3-astra"},
     "claude-haiku-5-5": {"pool": "anthropic", "cli": "claude-haiku-5-5"},
     "claude-sonnet-5": {"pool": "anthropic", "cli": "claude-sonnet-5"},
     "claude-sonnet-5-5": {"pool": "anthropic", "cli": "claude-sonnet-5-5"},
     "claude-opus-5-5": {"pool": "anthropic", "cli": "claude-opus-5-5"},
+    "claude-sonnet-5-6": {"pool": "anthropic", "cli": "claude-sonnet-5-6"},
+    "claude-opus-5-6": {"pool": "anthropic", "cli": "claude-opus-5-6"},
     "claude-fable-5-1": {"pool": "anthropic", "cli": "claude-fable-5-1"},
     "claude-fable-5-2": {"pool": "anthropic", "cli": "claude-fable-5-2"},
     "gemini-3-8-flash": {"pool": "google", "cli": "gemini-3.8-flash"},
@@ -37,14 +39,17 @@
     "gemini-4-neon": "medium"
   },
   "substitutions": [],
+  "manual_overrides": [
+    {"tier": 5, "pool": "anthropic", "route": "claude-sonnet-5-6 medium", "reason": "Chris chose medium over the computed primary for margin above the floor (2026-12-22)."}
+  ],
   "tiers": [
-    {"tier": 1, "floor": 15, "label": "Mechanical formatting, triage, trivial lookups"},
-    {"tier": 2, "floor": 25, "label": "Bulk edits and simple scripts"},
-    {"tier": 3, "floor": 32, "label": "Routine coding to a clear spec"},
-    {"tier": 4, "floor": 40, "label": "Multi-file features and debugging"},
-    {"tier": 5, "floor": 48, "label": "Hard or unsupervised work, expert review, coordination"},
-    {"tier": 6, "floor": 53, "label": "Deep or complex work", "locked": true},
-    {"tier": 7, "floor": 56, "label": "Apex work", "locked": true}
+    {"tier": 1, "floor": 12, "label": "Mechanical formatting, triage, trivial lookups"},
+    {"tier": 2, "floor": 22, "label": "Bulk edits and simple scripts"},
+    {"tier": 3, "floor": 29, "label": "Routine coding to a clear spec"},
+    {"tier": 4, "floor": 37, "label": "Multi-file features and debugging"},
+    {"tier": 5, "floor": 44, "label": "Hard or unsupervised work, expert review, coordination"},
+    {"tier": 6, "floor": 49, "label": "Deep or complex work", "locked": true},
+    {"tier": 7, "floor": 52, "label": "Apex work", "locked": true}
   ],
   "upgrade_tolerance": 0.10,
   "change_thresholds": {

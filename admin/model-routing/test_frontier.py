@@ -138,6 +138,11 @@ class AnalysisTests(unittest.TestCase):
         text = fr.report(CFG, self.res, None)
         self.assertIn('| 3 🔒 |', text)
 
+    def test_manual_override_rendered_with_computed_pick(self):
+        cfg = dict(CFG, manual_overrides=[{'tier': 1, 'pool': 'openai', 'route': 'gpt-b medium', 'reason': 'r'}])
+        text = fr.report(cfg, fr.analyze(cfg, {'models': MODELS}), None)
+        self.assertIn("**gpt-b medium** (Chris's override; computed: ", text)
+
 
 class CompareTests(unittest.TestCase):
     def snap(self, models, h='h1', when='2026-10-28T00:00:00Z'):

@@ -539,6 +539,9 @@ def report(cfg, res, cmp_):
             cell = fmt_variant(pk['primary'])
             if pk['step_up']:
                 cell += f"; step-up {pk['step_up']['cli']} {pk['step_up']['route_effort']}"
+            for o in cfg.get('manual_overrides', []):
+                if o['tier'] == t['tier'] and o['pool'] == p:
+                    cell = f"**{o['route']}** (Chris's override; computed: {cell})"
             cells.append(cell)
         lock = ' 🔒' if t.get('locked') else ''
         out.append(f"| {t['tier']}{lock} | {t['floor']} | " + ' | '.join(cells) + ' |')
