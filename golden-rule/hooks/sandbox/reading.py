@@ -215,6 +215,26 @@ class Reader:
         self.heredocs = []
 
     @staticmethod
+    def reads_input(args: list[str]) -> bool:
+        """Whether a shell with these arguments takes its commands from its input: no -c and no script."""
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg in ("-", "/dev/stdin", "/dev/fd/0"):
+                return True
+            if arg.startswith("--"):
+                i += 2 if arg in ("--rcfile", "--init-file") else 1
+            elif re.match(r"[-+][A-Za-z]", arg):
+                if "c" in arg:
+                    return False
+                if "s" in arg:
+                    return True
+                i += 2 if arg[-1] in "oO" else 1
+            else:
+                return False  # a script file
+        return True
+
+    @staticmethod
     def program(words: list[str]) -> tuple[list[str], bool]:
         """The words from the program itself on: keywords, assignments and wrappers such as sudo left out."""
         xargs, i = False, 0
@@ -295,8 +315,10 @@ class Reader:
                 self.nested(" ".join(words[1:]))
                 self.out.unclear = True
             if name in ("echo", "printf", "print"):
-                self.pipeline["text"] = "\n".join(words[1:]).replace("\\n", "\n")
-            if name in SHELLS and all(word.startswith("-") and "c" not in word for word in words[1:]):
+                # As echo joins its words, and as printf '%s\n' puts each on a line.
+                said = [word for word in words[1:] if not re.fullmatch(r"-[neErR]+", word)]
+                self.pipeline["text"] += "\n" + " ".join(said).replace("\\n", "\n") + "\n" + "\n".join(said)
+            if name in SHELLS and self.reads_input(words[1:]):
                 self.pipeline["shell"] = True
                 self.nested(self.pipeline["text"])
             if name in SHELLS:

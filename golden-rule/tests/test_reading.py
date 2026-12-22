@@ -62,6 +62,8 @@ class Decisions(unittest.TestCase):
             (m, f"T=$(mktemp); ls {m} > $T; rm -f \"$T\""),
             (m, f"T=$(mktemp -d); ls {m}; cd $T && git init -q && git commit -m x; rm -rf \"$T\""),
             (m, f"ls {m} | while read f; do rm -f \"$f\"; done"),
+            (m, f"ls {m}; find vendor -type f -delete"),
+            (m, "bash -c 'cat' <<'E'\ngit commit -m x\nE"),
             (w, "find main -name '*.log' -delete; find main/vendor -name x -exec rm {} +"),
             (m, "cat <<'E' > /private/tmp/x; sh /private/tmp/y\ngit commit -m x\nE"),
             (m, "git pull --ff-only && git fetch origin && git status"),
@@ -127,6 +129,13 @@ class Decisions(unittest.TestCase):
             (m, "printf 'cd .\\ngit commit -m x' | bash -s"),
             (m, "cat <<'E' | sh\ngit commit -m x\nE"),
             (m, "bash <<< 'git commit -m x'"),
+            (m, "bash -euo pipefail <<'E'\ngit commit -m x\nE"),
+            (m, "bash --norc <<'E'\ngit commit -m x\nE"),
+            (m, "bash -s arg <<'E'\ngit commit -m x\nE"),
+            (m, "echo git commit -m x | sh"),
+            (m, "printf '%s\\n' 'cd .' 'git commit -m x' | sh"),
+            (w, "find main -type f -delete"),
+            (m, "find . -not -name x -delete"),
             (w, f"ls -d {m} | while read d; do rm -rf \"$d\"; done"),
         ]:
             with self.subTest(command=command):

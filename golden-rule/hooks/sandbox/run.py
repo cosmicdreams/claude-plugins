@@ -417,8 +417,14 @@ def carries_away(seen: reading.Reading, placed: list[str], every: set[str]) -> s
         first = os.path.basename(w[0])
         if first in PRINTS or first == "git":
             continue
-        if first == "find" and named and "-delete" in w and not any(re.match(r"-(i?name|i?path|i?regex|type|[acm](time|min)|newer|size)", word) for word in w):
-            return named
+        if first == "find" and "-delete" in w:
+            # `find main -type f -delete` empties .git too; only a plain name or path test narrows it.
+            narrowed = any(re.match(r"-i?(name|path|regex)$", word) for word in w) and not {"!", "-not", "-o", "-or"} & set(w)
+            tests = next((i for i, word in enumerate(w) if i and re.match(r"[-(!]", word)), len(w))
+            for start in w[1:tests] or ["."]:
+                root = None if reading.UNKNOWN in start else names(deepest_real(absolute(start, call.where)))
+                if root and not narrowed:
+                    return root
         # Not only the first word: rtk rm, find -exec rm
         at = next((i for i, word in enumerate(w) if os.path.basename(word) in ("rm", "rmdir", "mv", "trash")), None)
         if at is None:
