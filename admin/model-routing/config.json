@@ -12,39 +12,46 @@
     "gpt-6-luna": {"pool": "openai", "cli": "gpt-6-luna"},
     "gpt-6-1-terra": {"pool": "openai", "cli": "gpt-6.1-terra"},
     "gpt-6-2-sol": {"pool": "openai", "cli": "gpt-6.2-sol"},
-    "gpt-6-2-astra": {"pool": "openai", "cli": "gpt-6.2-astra"},
+    "gpt-6-3-astra": {"pool": "openai", "cli": "gpt-6.3-astra"},
     "claude-haiku-5-5": {"pool": "anthropic", "cli": "claude-haiku-5-5"},
     "claude-sonnet-5": {"pool": "anthropic", "cli": "claude-sonnet-5"},
     "claude-sonnet-5-5": {"pool": "anthropic", "cli": "claude-sonnet-5-5"},
     "claude-opus-5-5": {"pool": "anthropic", "cli": "claude-opus-5-5"},
+    "claude-sonnet-5-6": {"pool": "anthropic", "cli": "claude-sonnet-5-6"},
+    "claude-opus-5-6": {"pool": "anthropic", "cli": "claude-opus-5-6"},
     "claude-fable-5-1": {"pool": "anthropic", "cli": "claude-fable-5-1"},
     "claude-fable-5-2": {"pool": "anthropic", "cli": "claude-fable-5-2"},
     "gemini-3-8-flash": {"pool": "google", "cli": "gemini-3.8-flash"},
     "gemini-4-argon": {"pool": "google", "cli": "gemini-4-argon"},
-    "gemini-4-hydrogen": {"pool": "google", "cli": "gemini-4-hydrogen"},
-    "gemini-4-neon": {"pool": "google", "cli": "gemini-4-neon"}
+    "gemini-4-neon": {"pool": "google", "cli": "gemini-4-neon"},
+    "gemini-helium": {"pool": "google", "cli": "gemini-helium"}
   },
   "denied": {
     "claude-fable-5-1": "Denied for the Velir Engineering Claude account by ~/.claude/model-access.md."
   },
   "ignored_families": {
     "gemini-4-carbon": "Dominated by Neon at the efforts Chris allows; not tier-routed (AGENTS.md, 2026-11-24).",
-    "kimi-k3-1-pro": "Chris has no access to Kimi 3.1."
+    "kimi-k3-1-pro": "Chris has no access to Kimi 3.1.",
+    "gemini-4-hydrogen": "Replaced by Gemini Helium: same prices, higher score and faster at every effort; medium costs $0.01 more per task (2026-12-22)."
   },
   "effort_ceiling": {
     "gemini-4-argon": "medium",
-    "gemini-4-hydrogen": "medium",
-    "gemini-4-neon": "medium"
+    "gemini-4-neon": "medium",
+    "gemini-helium": "medium"
   },
   "substitutions": [],
+  "manual_overrides": [
+    {"tier": 5, "pool": "anthropic", "route": "claude-sonnet-5-6 medium", "reason": "Chris chose medium over the computed primary for margin above the floor (2026-12-22)."},
+    {"tier": 1, "pool": "google", "route": "gemini-helium low", "reason": "T3 exposes no minimal thought_level for gemini-helium (2026-12-22)."}
+  ],
   "tiers": [
-    {"tier": 1, "floor": 15, "label": "Mechanical formatting, triage, trivial lookups"},
-    {"tier": 2, "floor": 25, "label": "Bulk edits and simple scripts"},
-    {"tier": 3, "floor": 32, "label": "Routine coding to a clear spec"},
-    {"tier": 4, "floor": 40, "label": "Multi-file features and debugging"},
-    {"tier": 5, "floor": 48, "label": "Hard or unsupervised work, expert review, coordination"},
-    {"tier": 6, "floor": 53, "label": "Deep or complex work", "locked": true},
-    {"tier": 7, "floor": 56, "label": "Apex work", "locked": true}
+    {"tier": 1, "floor": 12, "label": "Mechanical formatting, triage, trivial lookups"},
+    {"tier": 2, "floor": 22, "label": "Bulk edits and simple scripts"},
+    {"tier": 3, "floor": 29, "label": "Routine coding to a clear spec"},
+    {"tier": 4, "floor": 37, "label": "Multi-file features and debugging"},
+    {"tier": 5, "floor": 44, "label": "Hard or unsupervised work, expert review, coordination"},
+    {"tier": 6, "floor": 49, "label": "Deep or complex work", "locked": true},
+    {"tier": 7, "floor": 52, "label": "Apex work", "locked": true}
   ],
   "upgrade_tolerance": 0.10,
   "change_thresholds": {
