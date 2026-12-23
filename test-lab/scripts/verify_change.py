@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run an explicitly selected local verification profile. See test-lab/references/verify-change.md."""
 import argparse
+import datetime as dt
 import fcntl
 import fnmatch
 import hashlib
@@ -309,7 +310,9 @@ def main():
 
 
 def run(root, args, state, selected, uncovered, folder, history=None):
-    proof = dict(state=state, checks=[], uncovered=uncovered,
+    observed = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")  # when the tree was read
+    branch = git(root, "branch", "--show-current")
+    proof = dict(state=state, checks=[], uncovered=uncovered, branch=branch,
                  planned=[c["name"] for c in selected], status="UNVERIFIED")
     start = time.monotonic()
     reason = "no checks selected"
@@ -355,8 +358,41 @@ def run(root, args, state, selected, uncovered, folder, history=None):
             print("Delivery withheld | conflicting clean result |", proof["prior_failure"])
     (folder / "proof.tmp").write_text(json.dumps(proof, indent=2) + "\n")
     (folder / "proof.tmp").replace(folder / "proof.json")
+    publish_live(root, state, proof, folder, observed)
     print(proof["status"], "|", reason, "|", folder)
     return CODES[proof["status"]]
+
+
+def workspace_for(root):
+    """The enrolled workspace this checkout belongs to, from the test-lab policy file."""
+    try:
+        policy = json.loads((Path.home() / ".config/test-lab/projects.json").read_text())
+    except (OSError, ValueError):
+        return None
+    root = str(root)
+    for workspace, entry in policy.items():
+        trees = {b.get("tree") for b in (entry.get("branches") or {}).values() if isinstance(b, dict)}
+        if root in trees or root == workspace or root.startswith(workspace.rstrip("/") + "/"):
+            return workspace
+    return None
+
+
+def publish_live(root, state, proof, folder, observed):
+    """Tell Loops about this proof as it finishes. Never fails the run: with no bus, the importer backfills."""
+    if state.get("all") or not proof.get("branch"):
+        return
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+        from loops_emit import emit
+    except ImportError:
+        return
+    workspace = workspace_for(root)
+    if workspace:
+        status = proof["status"]
+        emit("proof.finished", workspace, proof["branch"],
+             {"status": status, "held": status != "PASS", "detail": str(proof.get("reason") or "")[:200],
+              "ref": folder.name, "receipt": folder.name, "sha": state.get("head") or "", "live": True,
+              "observed_at": observed}, "mac/test-lab-proof")
 
 
 if __name__ == "__main__":

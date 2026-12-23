@@ -98,12 +98,15 @@ def slug(text):
     return SLUG.sub("-", str(text).lower()).strip("-") or "unknown"
 
 
-def make_event(etype, subject, project, data, source, when=None):
+def make_event(etype, subject, project, data, source, when=None, ident=None):
+    """One CloudEvent. Its id hashes source, type, subject and time, unless the caller names what makes the
+    happening unique (ident): then the same happening seen again, at any time, gets the same id."""
     when = when or dt.datetime.now(dt.timezone.utc)
     if isinstance(when, (int, float)):
         when = dt.datetime.fromtimestamp(when, dt.timezone.utc)
     stamp = when.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
-    ident = hashlib.sha256("|".join([source, etype, subject, stamp]).encode()).hexdigest()[:24]
+    basis = ["id", etype, ident] if ident else [source, etype, subject, stamp]
+    ident = hashlib.sha256("|".join(basis).encode()).hexdigest()[:24]
     return {
         "specversion": "1.0",
         "id": ident,
@@ -196,9 +199,10 @@ def import_worktrees(project, since):
         if when < since:
             continue
         subject, key = unit_for(project, branch)
+        # One pick per branch: a later commit is the same pick-up, not a new one.
         events.append(make_event("unit.picked", subject, project["slug"],
                                  {"key": key, "branch": branch, "title": branch, "ref": path},
-                                 "mac/importer-worktrees", when))
+                                 "mac/importer-worktrees", when, ident="picked|%s|%s" % (project["slug"], branch)))
     return events
 
 
@@ -218,16 +222,21 @@ def import_receipts(project, since, runs=TESTLAB_RUNS):
         root = state.get("root") or ""
         if state.get("all") or not root.startswith(project["workspace"].rstrip("/") + "/"):
             continue
-        branch = git("branch", "--show-current", cwd=root).strip() if Path(root).exists() else ""
+        branch = record.get("branch") or (git("branch", "--show-current", cwd=root).strip()
+                                           if Path(root).exists() else "")
         if not branch or SKIP_BRANCH.match(branch):
             continue
         status = record.get("status", "")
         subject, key = unit_for(project, branch)
         events.append(make_event("proof.finished", subject, project["slug"],
                                  {"key": key, "branch": branch, "status": status, "held": status != "PASS",
-                                  "detail": (record.get("reason") or "")[:200], "ref": proof.parent.name},
+                                  "detail": (record.get("reason") or "")[:200], "ref": proof.parent.name,
+                                  "receipt": proof.parent.name, "sha": state.get("head") or ""},
                                  "mac/importer-testlab", when))
     return events
+
+
+REVIEW_VERDICTS = {"CHANGES_REQUESTED": (True, "changes requested"), "APPROVED": (False, "approved")}
 
 
 def iso(text):
@@ -239,7 +248,7 @@ def import_github(project, since, runner=None):
         return []
     runner = runner or (lambda args: subprocess.run(args, capture_output=True, text=True, timeout=120).stdout)
     fields = ("number,title,body,headRefName,state,createdAt,updatedAt,mergedAt,closedAt,reviewDecision,author,url,"
-              "isCrossRepository")
+              "isCrossRepository,reviews,headRefOid")
     raw = runner(["gh", "pr", "list", "--repo", project["repo"], "--state", "all", "--limit", "60", "--json", fields])
     prs = [pr for pr in json.loads(raw or "[]") if not pr.get("isCrossRepository")]
     # Keys a branch or title claims outright; a description may not take one of these from another PR.
@@ -268,9 +277,16 @@ def import_github(project, since, runner=None):
                 "author": (pr.get("author") or {}).get("login", "")}
         src = "mac/importer-github"
         events.append(make_event("pr.opened", subject, project["slug"], base, src, iso(pr["createdAt"])))
-        if pr.get("reviewDecision") == "CHANGES_REQUESTED" and pr["state"] == "OPEN":
+        # One event per submitted review, named by its id, so a later PR update never repeats it.
+        for review in pr.get("reviews") or []:
+            verdict = REVIEW_VERDICTS.get(review.get("state"))
+            if not verdict or not review.get("id") or not review.get("submittedAt"):
+                continue
             events.append(make_event("review.updated", subject, project["slug"],
-                                     dict(base, held=True, detail="changes requested"), src, iso(pr["updatedAt"])))
+                                     dict(base, held=verdict[0], detail=verdict[1],
+                                          sha=(review.get("commit") or {}).get("oid") or ""),
+                                     src, iso(review["submittedAt"]),
+                                     ident="review|%s|%s|%s" % (project["repo"], pr["number"], review["id"])))
         if pr.get("mergedAt"):
             events.append(make_event("pr.merged", subject, project["slug"], base, src, iso(pr["mergedAt"])))
         elif pr["state"] == "CLOSED" and pr.get("closedAt"):
@@ -412,9 +428,24 @@ def carve(events, config):
     return out
 
 
+def one_proof_per_receipt(events):
+    """A proof can arrive live from verify_change and again from the receipt importer. Keep one per receipt:
+    the live copy when there is one (it saw the tree when it ran), otherwise the first."""
+    chosen = {}
+    for event in events:
+        data = event.get("data") or {}
+        if event.get("type") == "proof.finished" and data.get("receipt"):
+            have = chosen.get(data["receipt"])
+            if have is None or (data.get("live") and not (have.get("data") or {}).get("live")):
+                chosen[data["receipt"]] = event
+    keep = {id(e) for e in chosen.values()}
+    return [e for e in events if not (e.get("type") == "proof.finished" and (e.get("data") or {}).get("receipt"))
+            or id(e) in keep]
+
+
 def reduce(events, config, now=None):
     where = placement(config)
-    events = carve(events, config)
+    events = one_proof_per_receipt(carve(events, config))
     seen, units, unplaced = set(), {}, {}
     # Hooks know the branch, not the Jira key: send their events to the unit the key names.
     canon = {(d.get("project"), d.get("branch")): d["key"]
@@ -625,9 +656,31 @@ def setup(args):
     if sense:
         agent(SENSE_LABEL, [sys.executable, "-I", stable, "sense"], STATE / "sense.log",
               interval=int(sense.get("every_seconds", 300)))
+    install_workflows()
     print(json.dumps({"ok": True, "server": "nats://127.0.0.1:%d" % PORT, "stream": STREAM, "bucket": BUCKET,
                       "config": str(CONFIG / "loops.json"), "gate_service": bool(gate.get("decider")),
                       "gate_mode": gate.get("mode", "local")}))
+
+
+T3_WORKFLOWS = Path(os.environ.get("T3_WORKFLOWS", HOME / ".t3/workflows"))
+
+
+def install_workflows(args=None):
+    """Copy the plugin's T3 Workflows into T3's folder, pointed at the stable loops.py. T3 reloads them itself."""
+    stable = INSTALL / "scripts/loops.py"
+    if (PLUGIN / "scripts/loops.py").resolve() != stable.resolve():
+        stable.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(PLUGIN / "scripts/loops.py", stable)
+    T3_WORKFLOWS.mkdir(parents=True, exist_ok=True)
+    names = []
+    for source in sorted((PLUGIN / "workflows").glob("*.ts")):
+        text = source.read_text().replace("__PYTHON__", sys.executable).replace("__LOOPS__", str(stable))
+        target = T3_WORKFLOWS / source.name
+        if not target.exists() or target.read_text() != text:
+            (T3_WORKFLOWS / (source.name + ".tmp")).write_text(text)
+            (T3_WORKFLOWS / (source.name + ".tmp")).replace(target)
+        names.append(source.stem)
+    print(json.dumps({"workflows": names, "folder": str(T3_WORKFLOWS)}))
 
 
 def xml(text):
@@ -1032,6 +1085,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("setup")
+    sub.add_parser("install-workflows")
     emit = sub.add_parser("emit")
     emit.add_argument("--type", required=True)
     emit.add_argument("--subject", required=True)
@@ -1055,8 +1109,8 @@ def main(argv=None):
     sense.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
-        {"setup": setup, "emit": cmd_emit, "import": cmd_import, "status": cmd_status,
-         "serve-gate": cmd_serve_gate, "sense": cmd_sense, "watch": cmd_watch,
+        {"setup": setup, "install-workflows": install_workflows, "emit": cmd_emit, "import": cmd_import,
+         "status": cmd_status, "serve-gate": cmd_serve_gate, "sense": cmd_sense, "watch": cmd_watch,
          "dashboard": cmd_dashboard}[args.cmd](args)
     except LoopsError as exc:
         print(json.dumps({"error": str(exc)}))
