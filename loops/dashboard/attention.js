@@ -79,3 +79,15 @@ export function unplacedLine(unplaced) {
   const kinds = Object.entries(unplaced || {}).sort((a, b) => b[1] - a[1]);
   return kinds.length ? "Not on any step: " + kinds.map(([k, n]) => `${k} (${n})`).join(", ") : "";
 }
+
+/** The page address fragment for a picked unit, so the address names it. */
+export function unitHash(id) {
+  return id ? "#unit=" + encodeURIComponent(id) : "";
+}
+
+/** The unit a page address names, or null. A broken address picks nothing. */
+export function refFromHash(hash) {
+  const m = /^#unit=(.+)$/.exec(hash || "");
+  if (!m) return null;
+  try { return decodeURIComponent(m[1]); } catch { return null; }
+}

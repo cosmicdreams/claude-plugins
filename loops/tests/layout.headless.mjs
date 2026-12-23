@@ -80,6 +80,23 @@ try {
     check(await inView(page, "#replay-pause"), `${size} replay controls in the first viewport`);
     await page.close();
   }
+  // the picked unit can be named in a conversation: the card shows its reference and the address keeps it
+  {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(attention.url);
+    await page.waitForSelector(".live.live");
+    await page.click("#held-chip");
+    await page.waitForSelector("#details:not([hidden]) .ref code");
+    const ref = (await page.textContent(".ref code")).trim();
+    check(ref.length > 0, `the facts card shows the unit's reference (${ref})`);
+    check(decodeURIComponent(new URL(page.url()).hash) === "#unit=" + ref, "the address names the picked unit");
+    await page.reload();
+    await page.waitForSelector("#details:not([hidden]) .ref code");
+    check((await page.textContent(".ref code")).trim() === ref, "opening that address shows the same unit");
+    await page.click("#close-details");
+    check(new URL(page.url()).hash === "", "closing the card clears the address");
+    await page.close();
+  }
   // 3.6 trust outranks everything
   {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });

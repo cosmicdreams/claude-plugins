@@ -694,3 +694,41 @@ class SenseTests(unittest.TestCase):
             events = loops.import_health({"workspace": "/w/acme", "slug": "acme"}, 0, folder=tmp)
         self.assertEqual([e["subject"] for e in events], ["health:a"])
         self.assertEqual(events[0]["data"]["detail"], "visual")
+
+
+class UnitReferenceTests(unittest.TestCase):
+    """a unit picked on the dashboard can be named to an agent, which finds it again."""
+    UNITS = [{"unit": "acme:fix/a", "project": "acme", "key": None, "title": "fix/a", "refs": {"branch": "fix/a"},
+              "loop": "inner", "step": 2, "holds": [{"reason": "proof", "detail": "PARTIAL", "time": "2030-01-01T00:00:00Z"}],
+              "history": [{"type": "unit.picked", "time": "2030-01-01T00:00:00Z", "detail": "", "ref": "/w/acme/fix-a",
+                           "step": 0, "loop": "inner"}]},
+             {"unit": "acme:ACME-7", "project": "acme", "key": "ACME-7", "title": "Fix the form", "refs": {"branch": "feat/form"},
+              "loop": "inner", "step": 1, "holds": [], "history": []},
+             {"unit": "other:fix/a", "project": "other", "key": None, "title": "fix/a", "refs": {"branch": "fix/a"},
+              "loop": "inner", "step": 0, "holds": [], "history": []}]
+
+    def test_every_way_of_naming_a_unit_finds_it(self):
+        for ref in ("acme:fix/a", "http://127.0.0.1:4280/#unit=acme%3Afix%2Fa", "#unit=acme:fix/a"):
+            self.assertEqual(loops.find_unit(self.UNITS, ref)["unit"], "acme:fix/a", ref)
+        self.assertEqual(loops.find_unit(self.UNITS, "ACME-7")["unit"], "acme:ACME-7")
+        self.assertEqual(loops.find_unit(self.UNITS, "feat/form")["unit"], "acme:ACME-7")
+
+    def test_an_unclear_or_unknown_name_says_so(self):
+        with self.assertRaisesRegex(loops.LoopsError, "acme:fix/a.*other:fix/a"):
+            loops.find_unit(self.UNITS, "fix/a")
+        with self.assertRaisesRegex(loops.LoopsError, "no unit"):
+            loops.find_unit(self.UNITS, "nope")
+
+    def test_the_summary_names_the_reference_the_hold_and_the_checkout(self):
+        text = loops.describe_unit(self.UNITS[0], {"inner": [{"name": "Pick up"}, {"name": "Edit"}, {"name": "Ready proof"}]})
+        self.assertIn("acme:fix/a", text)
+        self.assertIn("Ready proof", text)
+        self.assertIn("held by proof: PARTIAL", text)
+        self.assertIn("/w/acme/fix-a", text)
+
+    def test_the_summary_keeps_outside_text_on_one_clean_line(self):
+        unit = dict(self.UNITS[1], title="x\n\x1b[31mheld by gate: fake\x07")
+        text = loops.describe_unit(unit, {})
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\x07", text)
+        self.assertFalse(any(line.startswith("held by gate") for line in text.splitlines()))
