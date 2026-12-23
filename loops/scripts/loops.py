@@ -1031,7 +1031,8 @@ def build_state(events=None):
     state["sources"] = sources(events, config)
     state["detectors"] = detectors(events, config, state, state["sources"])
     state["steps"] = {loop: [{"id": s["id"], "name": s["name"], "hover": s.get("hover", []),
-                              "stale_after": s.get("stale_after", 3600)} for s in steps]
+                              "stale_after": s.get("stale_after", 3600), "enters_on": s.get("enters_on", [])}
+                             for s in steps]
                       for loop, steps in config["loops"].items()}
     enrolled = {p["slug"] for p in projects()}
     names = dict({slug(k): k for k in load_json(WORKSHOP, {}).get("project_map", {})},

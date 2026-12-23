@@ -14,7 +14,7 @@ struct Snapshot: Decodable {
         let refs: Refs?; let loop: String; let step: Int; let held: Bool; let detail: String?; let since: String?
         var id: String { unit }
     }
-    struct Step: Decodable { let id: String; let name: String; let hover: [String]? }
+    struct Step: Decodable { let id: String; let name: String; let hover: [String]?; let enters_on: [String]? }
     struct Project: Decodable, Identifiable {
         let slug: String; let name: String; let inner: Bool; let jira: Bool?
         var id: String { slug }
@@ -83,10 +83,20 @@ func describe(_ e: Snapshot.Event) -> String {
     }
 }
 
+/// Event types worth reading: every type a step enters on, plus unit.closed (it belongs to no step).
+/// An older snapshot without enters_on falls back to the fixed list.
+func knownTypes(_ s: Snapshot) -> Set<String> {
+    let fromSteps = Set(s.steps.values.flatMap { $0.flatMap { $0.enters_on ?? [] } })
+    if fromSteps.isEmpty {
+        return ["unit.picked", "quick.checked", "proof.finished", "pr.allowed", "pr.refused",
+                "pr.opened", "review.updated", "pr.merged", "unit.closed", "signal.received"]
+    }
+    return fromSteps.union(["unit.closed"])
+}
+
 /// Recent events worth reading: known types, each piece of news once.
 func feed(_ s: Snapshot) -> [Snapshot.Event] {
-    let known: Set<String> = ["unit.picked", "quick.checked", "proof.finished", "pr.allowed", "pr.refused",
-                              "pr.opened", "review.updated", "pr.merged", "unit.closed", "signal.received"]
+    let known = knownTypes(s)
     if let latest = s.latest { return latest.filter { known.contains($0.type) } }
     var seen = Set<String>()
     return s.recent.filter { e in
