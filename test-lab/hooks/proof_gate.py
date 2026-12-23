@@ -176,8 +176,13 @@ def check(event, policy, seen=None):
     if shell:
         require(request.get("repo") == repo and os.environ.get("GH_HOST", "github.com") == "github.com",
                 "specify the enrolled GitHub repository with --repo")
-        require(git(tree, "rev-parse", "--verify", "refs/remotes/origin/" + head)
-                == git(tree, "rev-parse", "HEAD"), "origin tracking branch differs from HEAD")
+        try:
+            pushed = git(tree, "rev-parse", "--verify", "refs/remotes/origin/" + head)
+        except subprocess.CalledProcessError:
+            pushed = None  # git's own error text means nothing to the reader
+        require(pushed, head + " is not on GitHub yet: push it, then ask again")
+        require(pushed == git(tree, "rev-parse", "HEAD"),
+                "GitHub's " + head + " differs from this checkout: push the latest commit, then ask again")
     else:
         require(not request.get("environmentId") and not request.get("private"),
                 "cross-environment or private delivery needs separate verification")
