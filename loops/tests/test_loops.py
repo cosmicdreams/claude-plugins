@@ -565,6 +565,62 @@ class ChecksTests(unittest.TestCase):
         self.assertEqual([h["reason"] for h in unit["holds"]], ["merge conflict"])
 
 
+class OuterPathTests(unittest.TestCase):
+    """5.1: one Loop health finding, from signal to picked work, and a dismissed one."""
+
+    def finding(self, folder, failing):
+        report = Path(folder) / "health-1"
+        report.mkdir()
+        (report / "report.json").write_text(json.dumps({"healthy": False, "checks": [
+            {"name": n, "statuses": ["FAIL"]} for n in failing] + [{"name": "ok", "statuses": ["PASS"]}]}))
+        return loops.make_event("signal.received", "health:health-1", "acme",
+                                {"title": "Loop health on main: 2 checks not passing", "ref": str(report)},
+                                "mac/sense-health", 100)
+
+    def run_path(self, tmp, failing):
+        workspace = Path(tmp) / "acme"
+        (workspace / ".beads").mkdir(parents=True)
+        events, calls = [self.finding(tmp, failing)], []
+        def runner(argv, cwd):
+            calls.append((argv[:2], cwd))
+            return json.dumps({"id": "gap-1"}) if argv[1] == "create" else ""
+        project = dict(PROJECT, workspace=str(workspace))
+        with mock.patch.object(loops, "publish", events.append), mock.patch.object(loops, "projects", lambda: [project]), \
+                mock.patch.object(loops, "steps_config", lambda: CONFIG):
+            step = lambda action, subject, priority=None: loops.outer_step(
+                action, subject, priority, runner, loops.reduce(events, CONFIG))
+            out = [step("diagnose", "health:health-1")]
+            if out[0]["disposition"] == "ticket":
+                out.append(step("ticket", "health:health-1"))
+                out.append(step("prioritize", out[1]["key"], out[1]["priority"]))
+        return events, calls, out
+
+    def test_a_finding_becomes_one_ticket_then_priority_then_inner_work(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            events, calls, out = self.run_path(tmp, ["visual mobile", "unit"])
+        self.assertEqual([o.get("disposition") or o.get("priority") for o in out], ["ticket", "P2", "P2"])
+        self.assertEqual([c[0] for c in calls], [["bd", "create"], ["bd", "update"]])
+        events.append(loops.make_event("unit.picked", "gap-1", "acme", {"key": "gap-1", "branch": "fix/gap-1"}, "x",
+                                       time.time() + 10))
+        state = loops.reduce(events, CONFIG)
+        self.assertEqual(len(state["units"]), 1)
+        unit = state["units"][0]
+        self.assertEqual((unit["unit"], unit["loop"], unit["origin_source"]), ("gap-1", "inner", "mac/sense-health"))
+        self.assertEqual([h["type"] for h in unit["history"]],
+                         ["signal.received", "signal.diagnosed", "ticket.created", "unit.prioritized", "unit.picked"])
+        self.assertEqual(sum(1 for e in events if e["type"] == "ticket.created"), 1)
+        self.assertEqual(unit["history"][2]["tracker"], "Beads")
+
+    def test_a_dismissed_finding_leaves_and_counts_for_its_detector(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            events, calls, out = self.run_path(tmp, [])
+        self.assertEqual((out[0]["disposition"], calls), ("dismiss", []))
+        state = loops.reduce(events, CONFIG)
+        self.assertEqual((state["units"], state["unplaced"], state["dismissed"]), ([], {}, ["mac/sense-health"]))
+        rows = {d["source"]: d for d in loops.detectors(events, dict(CONFIG, sense={"health": True}), state)}
+        self.assertEqual((rows["mac/sense-health"]["dismissed"], rows["mac/sense-health"]["waiting"]), (1, 0))
+
+
 if __name__ == "__main__":
     unittest.main()
 
