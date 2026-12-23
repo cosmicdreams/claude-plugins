@@ -67,6 +67,7 @@ button.small { width: 26px; height: 26px; padding: 0; line-height: 1; }
 .atom:hover .core, .atom:focus .core { stroke: #fff; }
 .atom:focus { outline: none; }
 .atom.gone { opacity: 0; }
+.atom.idle { opacity: .45; }
 .atom.fresh { animation: arrive 1.2s ease-out; }
 @keyframes arrive { from { opacity: 0; } }
 
@@ -107,7 +108,7 @@ button.small { width: 26px; height: 26px; padding: 0; line-height: 1; }
 .lap-name > span:first-child { color: var(--loop); }
 .track { display: flex; align-items: flex-start; overflow-x: auto; padding-bottom: 6px; }
 .station { flex: 0 0 auto; width: 180px; position: relative; padding-right: 12px; }
-.station.dim, .station.ahead { width: 96px; }
+.station.dim, .station.ahead, .station.unknown { width: 96px; }
 .station::before { content: ""; position: absolute; left: 9px; right: 0; top: 9px; height: 2px; background: var(--loop); opacity: .55; }
 .station.ahead::before, .station.here::before { background: var(--edge); opacity: 1; }
 .track .station:last-child::before { display: none; }
@@ -121,8 +122,8 @@ button.station-head:hover .station-name, .station.on .station-name { text-decora
 .station.on .node { outline: 2px solid #fff; outline-offset: 2px; }
 .station-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .station-name { font-weight: 600; font-size: 13px; }
-.station.dim .station-name, .station.ahead .station-name { color: var(--mute); font-weight: 400; font-size: 12px; }
-.station.dim .node, .station.ahead .node { width: 12px; height: 12px; margin: 4px 4px 2px; }
+.station.dim .station-name, .station.ahead .station-name, .station.unknown .station-name { color: var(--mute); font-weight: 400; font-size: 12px; }
+.station.dim .node, .station.ahead .node, .station.unknown .node { width: 12px; height: 12px; margin: 4px 4px 2px; }
 .tag { font-size: 10px; font-weight: 600; border-radius: 999px; padding: 0 6px; background: var(--line); color: var(--soft); }
 .tag.now { background: color-mix(in srgb, var(--loop) 25%, transparent); color: var(--ink); }
 .notes { list-style: none; margin: 6px 0 0 9px; padding: 0 0 0 14px; border-left: 1px dashed var(--edge); display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--soft); }

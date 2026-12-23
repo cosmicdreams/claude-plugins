@@ -185,15 +185,43 @@ def git(*args, cwd):
     return proc.stdout if proc.returncode == 0 else ""
 
 
-def import_worktrees(project, since):
-    events = []
+def worktree_branches(project):
+    """{branch: (path, sha)} for every worktree of the project's repository."""
+    found = {}
     out = git("worktree", "list", "--porcelain", cwd=project["reference"])
     for block in out.strip().split("\n\n"):
         fields = dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
         path, ref = fields.get("worktree"), fields.get("branch", "")
         branch = ref.replace("refs/heads/", "")
-        if not path or not branch or SKIP_BRANCH.match(branch):
-            continue
+        if path and branch and not SKIP_BRANCH.match(branch):
+            found[branch] = (path, fields.get("HEAD", ""))
+    return found
+
+
+def observe(project, branch, sha, heads, source):
+    """A head.observed event when this branch's commit differs from its current head from any source, else None.
+    Its id counts this source's observations of the branch, so a reset back to an earlier commit is new."""
+    if heads is None or not sha:
+        return None
+    have = heads.get((project["slug"], branch)) or {}
+    if have.get("sha") == sha:
+        return None
+    count = (have.get("seen") or {}).get(source, 0) + 1
+    subject, key = unit_for(project, branch)
+    now = dt.datetime.now(dt.timezone.utc)
+    return make_event("head.observed", subject, project["slug"],
+                      {"key": key, "branch": branch, "sha": sha,
+                       "observed_at": now.isoformat().replace("+00:00", "Z")},
+                      source, now, ident="head|%s|%s|%s|%d" % (project["slug"], branch, source, count))
+
+
+def import_worktrees(project, since, heads=None):
+    events = []
+    for branch, (path, sha) in worktree_branches(project).items():
+        # A head observation uses capture time, so the commit-age window below does not apply to it.
+        seen = observe(project, branch, sha, heads, "mac/importer-worktrees")
+        if seen:
+            events.append(seen)
         stamp = git("log", "-1", "--format=%ct", cwd=path).strip()
         when = int(stamp) if stamp.isdigit() else 0
         if when < since:
@@ -206,7 +234,7 @@ def import_worktrees(project, since):
     return events
 
 
-def import_receipts(project, since, runs=TESTLAB_RUNS):
+def import_receipts(project, since, runs=TESTLAB_RUNS, heads=None):
     events = []
     if not runs.exists():
         return events
@@ -222,8 +250,9 @@ def import_receipts(project, since, runs=TESTLAB_RUNS):
         root = state.get("root") or ""
         if state.get("all") or not root.startswith(project["workspace"].rstrip("/") + "/"):
             continue
-        branch = record.get("branch") or (git("branch", "--show-current", cwd=root).strip()
-                                           if Path(root).exists() else "")
+        # The branch recorded at proof time, not whatever the checkout holds now. An older receipt without one
+        # attaches only when exactly one branch sits at its commit (Rule 2.1).
+        branch = record.get("branch") or only_branch_at(project, state.get("head") or "")
         if not branch or SKIP_BRANCH.match(branch):
             continue
         status = record.get("status", "")
@@ -236,6 +265,14 @@ def import_receipts(project, since, runs=TESTLAB_RUNS):
     return events
 
 
+def only_branch_at(project, sha):
+    if not sha or not Path(project.get("reference") or "").exists():
+        return ""
+    names = [b for b in git("for-each-ref", "--points-at", sha, "--format=%(refname:short)", "refs/heads",
+                            cwd=project["reference"]).split() if not SKIP_BRANCH.match(b)]
+    return names[0] if len(names) == 1 else ""
+
+
 REVIEW_VERDICTS = {"CHANGES_REQUESTED": (True, "changes requested"), "APPROVED": (False, "approved")}
 
 
@@ -243,7 +280,7 @@ def iso(text):
     return dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
-def import_github(project, since, runner=None):
+def import_github(project, since, runner=None, heads=None, local=None):
     if not project.get("repo"):
         return []
     runner = runner or (lambda args: subprocess.run(args, capture_output=True, text=True, timeout=120).stdout)
@@ -258,7 +295,14 @@ def import_github(project, since, runner=None):
         if own:
             claimed.setdefault(own, set()).add(pr["headRefName"])
     events = []
+    if heads is not None and local is None:
+        local = set(worktree_branches(project)) if Path(project.get("reference") or "").exists() else set()
     for pr in prs:
+        if pr["state"] == "OPEN" and pr["headRefName"] not in (local or ()):
+            # Only branches no local worktree holds: a stale remote must not rewind a local head.
+            seen = observe(project, pr["headRefName"], pr.get("headRefOid"), heads, "mac/importer-github")
+            if seen:
+                events.append(seen)
         if iso(pr["updatedAt"]).timestamp() < since:
             continue
         if pr.get("isCrossRepository"):
@@ -422,7 +466,7 @@ def carve(events, config):
                 subject = event.get("subject") or ""
                 if subject.startswith(parent + ":"):
                     subject = child + subject[len(parent):]
-                event = dict(event, subject=subject, data=dict(data, project=child))
+                event = dict(event, subject=subject, data=dict(data, project=child, parent=parent))
                 break
         out.append(event)
     return out
@@ -441,6 +485,29 @@ def one_proof_per_receipt(events):
     keep = {id(e) for e in chosen.values()}
     return [e for e in events if not (e.get("type") == "proof.finished" and (e.get("data") or {}).get("receipt"))
             or id(e) in keep]
+
+
+# Evidence about a commit, and the hold reason each kind sets or clears.
+EVIDENCE = {"quick.checked": "quick check", "proof.finished": "proof", "pr.allowed": "gate", "pr.refused": "gate",
+            "review.updated": "review", "checks.updated": "checks"}
+UNSTEPPED = {"head.observed", "source.ran"}  # facts about sources and commits, not steps a unit takes
+
+
+def seconds(text):
+    try:
+        return iso(str(text)).timestamp()
+    except ValueError:
+        return None
+
+
+def observed_head(event):
+    """(sha, observed_at seconds) when this event read the branch's head: a quick check, a head observation,
+    or a live proof or gate decision. Backfilled receipts, reviews and checks never move the head."""
+    etype, data = event.get("type"), event.get("data") or {}
+    live = etype in ("proof.finished", "pr.allowed", "pr.refused") and data.get("live")
+    if not data.get("sha") or not data.get("branch") or not (etype in ("quick.checked", "head.observed") or live):
+        return None
+    return data["sha"], seconds(data.get("observed_at")) or moment(event)
 
 
 def reduce(events, config, now=None):
@@ -466,6 +533,7 @@ def reduce(events, config, now=None):
             or canon.get((project, "signal:" + str(subject))) or subject
 
     accepted = []  # what the rings used, so Recent never disagrees with them
+    heads = {}  # (project, branch) -> the latest head observation, by when the tree was read (Rule 2.1)
     for event in sorted(events, key=lambda e: (moment(e), e.get("id", ""))):
         etype, subject, data = event.get("type"), event.get("subject"), event.get("data") or {}
         # The same happening can arrive twice under two names (a re-import that found the Jira key).
@@ -474,6 +542,18 @@ def reduce(events, config, now=None):
             continue
         seen.update((event.get("id"), same))
         subject = resolve(event)
+        looked = observed_head(event)
+        if looked:
+            place = (data.get("project"), data["branch"])
+            head = heads.setdefault(place, {"sha": None, "at": None, "parent": data.get("parent") or data.get("project"),
+                                            "branch": data["branch"], "seen": {}})
+            if etype == "head.observed":
+                head["seen"][event.get("source", "")] = head["seen"].get(event.get("source", ""), 0) + 1
+            if head["at"] is None or looked[1] >= head["at"]:
+                head.update(sha=looked[0], at=looked[1], source=event.get("source", ""),
+                            observed_at=data.get("observed_at") or event.get("time"))
+        if etype in UNSTEPPED:
+            continue
         if etype == "unit.closed" or etype not in where:
             accepted.append((event, subject))
         if etype == "unit.closed":
@@ -493,12 +573,34 @@ def reduce(events, config, now=None):
         unit = units.setdefault(subject, {"unit": subject, "project": data.get("project"), "key": None, "attempt": 1, "dropped": 0,
                                           "title": None, "refs": {}, "history": [], "proof": None, "gate": None})
         held_branch = unit["refs"].get("branch")
+        reason = EVIDENCE.get(etype)
+        branch = data.get("branch") or held_branch
+        head = heads.get((data.get("project"), branch)) if branch else None
+        late = data.get("branch") and held_branch and data["branch"] != held_branch \
+            and data["branch"] in unit.get("branches", [])
+        if late or (reason and head and head["sha"] and data.get("sha") != head["sha"]):
+            # Evidence for an earlier attempt or another commit is history only: it moves nothing (Rule 2.1).
+            accepted.pop()
+            unit["history"] = (unit["history"] + [dict(entry(event, data, step, loop, data.get("branch") or ""),
+                                                       stale=True)])[-HISTORY:]
+            continue
         if data.get("branch") and held_branch and data["branch"] != held_branch:
             # Another branch for the same ticket is a new attempt: the old branch's PR, gate and proof are not its.
-            unit.update(refs={}, proof=None, gate=None, since=None, attempt=unit["attempt"] + 1)
+            unit["branches"] = unit.get("branches", []) + [held_branch]
+            unit.update(refs={}, proof=None, gate=None, since=None, holds={}, attempt=unit["attempt"] + 1)
         if (unit.get("loop"), unit.get("step")) != (loop, step) or not unit.get("since"):
             unit["since"] = event.get("time")  # when it entered this step; more work here does not reset it
-        unit.update(loop=loop, step=step, held=bool(data.get("held")), detail=data.get("detail", ""),
+        holds = unit.setdefault("holds", {})
+        if etype == "pr.merged":
+            holds.clear()
+        elif reason or data.get("held"):
+            # Holds are kept per reason; each clears only on its own resolving event (Rule 2.2).
+            if data.get("held"):
+                holds[reason or etype] = {"detail": data.get("detail") or data.get("status") or "",
+                                          "sha": data.get("sha") or "", "time": event.get("time")}
+            else:
+                holds.pop(reason or etype, None)
+        unit.update(loop=loop, step=step, held=bool(holds), detail=data.get("detail", ""),
                     active=event.get("time"), last=etype)
         unit["key"] = data.get("key") or unit["key"]
         if data.get("title") and (etype.startswith("pr.") or not unit["title"]):
@@ -507,20 +609,16 @@ def reduce(events, config, now=None):
             if data.get(name):
                 unit["refs"][name] = data[name]
         unit["source"] = event.get("source", "")
-        unit["history"] = unit["history"] + [{"id": event.get("id"), "time": event.get("time"), "type": etype, "step": step, "loop": loop,
-                                               "detail": data.get("detail") or data.get("status") or "",
-                                               "source": event.get("source", ""), "held": bool(data.get("held")),
-                                               "ref": clean(data.get("ref") or "")[:300],
-                                               "branch": unit["refs"].get("branch", ""),
-                                               "url": data.get("url") or ""}]
+        unit["history"] = unit["history"] + [entry(event, data, step, loop, unit["refs"].get("branch", ""))]
         if len(unit["history"]) > HISTORY:  # keep the newest, and say how many were let go
             unit["dropped"] += len(unit["history"]) - HISTORY
             unit["history"] = unit["history"][-HISTORY:]
         if etype == "proof.finished":
             unit["proof"] = {"time": event.get("time"), "status": data.get("status") or data.get("detail") or "",
-                             "held": bool(data.get("held"))}
+                             "held": bool(data.get("held")), "sha": data.get("sha") or ""}
         if etype in ("pr.allowed", "pr.refused"):
-            unit["gate"] = {"time": event.get("time"), "allowed": etype == "pr.allowed", "detail": data.get("detail", "")}
+            unit["gate"] = {"time": event.get("time"), "allowed": etype == "pr.allowed", "detail": data.get("detail", ""),
+                            "sha": data.get("sha") or ""}
     recent, once = [], set()
     for event, subject in accepted[-200:]:
         data = event.get("data") or {}
@@ -540,13 +638,41 @@ def reduce(events, config, now=None):
     for subject in [k for k, u in units.items()
                     if u["last"] == "pr.merged" and iso(u["since"]).timestamp() < cutoff]:
         units.pop(subject)
+    for unit in units.values():
+        found = heads.get((unit["project"], unit["refs"].get("branch")))
+        unit["head"] = {k: found[k] for k in ("sha", "observed_at", "source")} if found and found["sha"] else None
+        unit["holds"] = [dict(v, reason=k) for k, v in (unit.get("holds") or {}).items()]
+        sha = (unit["head"] or {}).get("sha")
+        if unit["proof"]:
+            unit["proof"]["current"] = not sha or unit["proof"]["sha"] == sha
+        if unit["gate"]:
+            unit["gate"]["superseded"] = bool(sha and unit["gate"]["sha"] != sha)
     latest, shown = [], set()
     for row in recent[::-1]:  # one line per unit: its newest event
         if row["unit"] not in shown:
             shown.add(row["unit"])
             latest.append(row)
     return {"units": sorted(units.values(), key=lambda u: (u["loop"], u["step"], u["since"])), "unplaced": unplaced,
-            "recent": recent[::-1][:40], "latest": latest[:40]}
+            "recent": recent[::-1][:40], "latest": latest[:40],
+            "heads": [{"project": h["parent"], "branch": h["branch"], "sha": h["sha"], "seen": h["seen"]}
+                      for h in heads.values()]}
+
+
+KEPT = ("file", "checks", "seconds", "sha", "tracker")  # evidence a hook already sends, kept for the stop table (2.5)
+
+
+def entry(event, data, step, loop, branch):
+    """One history line for a unit."""
+    line = {"id": event.get("id"), "time": event.get("time"), "type": event.get("type"), "step": step, "loop": loop,
+            "detail": data.get("detail") or data.get("status") or "", "source": event.get("source", ""),
+            "held": bool(data.get("held")), "ref": clean(data.get("ref") or "")[:300], "branch": branch,
+            "url": data.get("url") or ""}
+    for name in KEPT:
+        if data.get(name) not in (None, "", []):
+            value = data[name]
+            line[name] = [clean(c)[:80] for c in value][:20] if isinstance(value, list) else \
+                value if isinstance(value, (int, float)) else clean(value)[:200]
+    return line
 
 
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -714,13 +840,15 @@ def cmd_emit(args):
 
 def cmd_import(args):
     since = time.time() - args.days * 86400
-    known = {e.get("id") for e in replay()}
+    events = replay()
+    known = {e.get("id") for e in events}
+    heads = {(h["project"], h["branch"]): h for h in reduce(events, steps_config())["heads"]}
     fresh = []
     for project in projects():
         if args.project and project["slug"] != slug(args.project):
             continue
         for importer in (import_worktrees, import_receipts, import_github):
-            fresh.extend(e for e in importer(project, since) if e["id"] not in known)
+            fresh.extend(e for e in importer(project, since, heads=heads) if e["id"] not in known)
     for event in fresh:
         publish(event)
     print(json.dumps({"published": len(fresh)}))
@@ -760,7 +888,8 @@ def build_state(events=None):
     events = replay() if events is None else events
     state = reduce(events, config)
     state["detectors"] = detectors(events, config, state)
-    state["steps"] = {loop: [{"id": s["id"], "name": s["name"], "hover": s.get("hover", [])} for s in steps]
+    state["steps"] = {loop: [{"id": s["id"], "name": s["name"], "hover": s.get("hover", []),
+                              "stale_after": s.get("stale_after", 3600)} for s in steps]
                       for loop, steps in config["loops"].items()}
     enrolled = {p["slug"] for p in projects()}
     names = dict({slug(k): k for k in load_json(WORKSHOP, {}).get("project_map", {})},

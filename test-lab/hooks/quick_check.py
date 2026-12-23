@@ -4,6 +4,7 @@
 Feedback only: it never writes a receipt, so it cannot stand in for the full proof the gate requires.
 See test-lab/references/verify-change.md.
 """
+import datetime as dt
 import hashlib
 import json
 import os
@@ -106,11 +107,17 @@ def main():
         return 0
     checks, _ = select(config, [rel], "edit")
     started = time.monotonic()
+    observed = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    try:  # the commit the edit sits on: Loops counts this check only for that commit
+        sha = git(tree, "rev-parse", "HEAD")
+    except (OSError, subprocess.SubprocessError):
+        sha = ""
 
     def report(status, detail=""):
         emit("quick.checked", workspace, branch,
              {"file": rel, "status": status, "held": status == "fail", "detail": detail[:200],
-              "checks": [c["name"] for c in checks], "seconds": round(time.monotonic() - started, 1)},
+              "checks": [c["name"] for c in checks], "seconds": round(time.monotonic() - started, 1),
+              "sha": sha, "observed_at": observed},
              "mac/test-lab-quick")
     failures, skipped = [], []
     deadline = time.monotonic() + BUDGET

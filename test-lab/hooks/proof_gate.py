@@ -1,4 +1,5 @@
 """Opt-in PreToolUse check. Never runs a profile command or a publishing tool."""
+import datetime as dt
 import hashlib
 import json
 import os
@@ -15,6 +16,10 @@ RUNNER = Path(__file__).resolve().parents[1] / "scripts/verify_change.py"
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def git(tree, *args):
@@ -153,6 +158,10 @@ def check(event, policy, seen=None):
         entry = default_entry(project["default"], workspace, head, base)
     require(entry and entry["base"] == base, "no reviewed profile for this branch and target")
     tree = Path(entry["tree"]).resolve(strict=True)
+    try:  # the commit this decision is about, and when it was read (Loops Rule 2.1)
+        seen.update(sha=git(tree, "rev-parse", "HEAD"), observed_at=now())
+    except (OSError, subprocess.SubprocessError):
+        pass
     require(tree.is_relative_to(workspace) and tree != workspace and
             Path(git(tree, "rev-parse", "--show-toplevel")).resolve() == tree,
             "unexpected candidate checkout")
@@ -197,7 +206,9 @@ def report(seen, allowed, reason=""):
     except ImportError:
         return
     emit("pr.allowed" if allowed else "pr.refused", seen["workspace"], seen.get("head"),
-         {"base": seen.get("base") or "", "held": not allowed, "detail": str(reason)[:200]}, "mac/test-lab-gate")
+         dict({"base": seen.get("base") or "", "held": not allowed, "detail": str(reason)[:200]},
+              **({"sha": seen["sha"], "observed_at": seen["observed_at"], "live": True} if seen.get("sha") else {})),
+         "mac/test-lab-gate")
 
 
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)

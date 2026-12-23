@@ -87,6 +87,9 @@ class Gate(unittest.TestCase):
         self.assertEqual(events[0][0], "loops.evt.site.pr.allowed")
         self.assertEqual(events[0][1]["subject"], "site:fix")
         self.assertIn("no reviewed profile", events[1][1]["data"]["detail"])
+        head = subprocess.run(["git", "-C", str(self.tree), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual((events[0][1]["data"]["sha"], events[0][1]["data"]["live"]), (head, True))
+        self.assertNotIn("sha", events[1][1]["data"])  # refused before the checkout was known
 
     def test_any_unexpected_failure_refuses(self):
         # A gate copied without its helper module must refuse, not exit 1, which Claude treats as allow.
