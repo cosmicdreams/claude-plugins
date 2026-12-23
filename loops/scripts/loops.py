@@ -605,6 +605,9 @@ def reduce(events, config, now=None):
         if before.get("last") == "pr.merged" and etype != "pr.merged" and \
                 (not data.get("branch") or data["branch"] == before["refs"].get("branch")):
             continue  # merged work is finished; a later proof of the same branch does not reopen it
+        if etype == "unit.picked" and before and \
+                (not data.get("branch") or data["branch"] == before["refs"].get("branch")):
+            continue  # the same branch picked up again is one pick-up, not a return to the start
         accepted.append((event, subject))
         unit = units.setdefault(subject, {"unit": subject, "project": data.get("project"), "key": None, "attempt": 1, "dropped": 0,
                                           "title": None, "refs": {}, "history": [], "proof": None, "gate": None})
