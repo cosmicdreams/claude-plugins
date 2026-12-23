@@ -975,6 +975,7 @@ DASH_LABEL = "com.cosmicdreams.loops.dashboard"
 DASH_FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
               "/rings.js": ("rings.js", "text/javascript; charset=utf-8"),
               "/path.js": ("path.js", "text/javascript; charset=utf-8"),
+              "/attention.js": ("attention.js", "text/javascript; charset=utf-8"),
               "/style.css": ("style.css", "text/css; charset=utf-8")}
 JIRA_URL = re.compile(r"^https://([A-Za-z0-9.-]+)(?:[/?#].*)?$")
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "

@@ -12,10 +12,19 @@ export function projectColor(slug) {
 
 // Each ring starts (and ends) where it faces the other, so work changing loops makes a short hop:
 // the inner loop at 3 o'clock, the outer loop at 9 o'clock. Steps run clockwise from there.
+// The inner ring takes about 60% of the ring area; an empty outer ring shrinks and dims (fitRings).
 export const RINGS = [
-  { loop: "inner", name: "Inner loop", cx: 300, cy: 262, r: 150, w: 46, start: 90 },
-  { loop: "outer", name: "Outer loop", cx: 800, cy: 262, r: 172, w: 50, start: 270 },
+  { loop: "inner", name: "Inner loop", cx: 320, cy: 262, r: 172, w: 52, start: 90 },
+  { loop: "outer", name: "Outer loop", cx: 815, cy: 262, r: 136, w: 42, start: 270 },
 ];
+const OUTER = { busy: { cx: 815, r: 136, w: 42 }, empty: { cx: 860, r: 88, w: 26 } };
+
+/** Size the outer ring by what it holds. Returns true when it is empty (drawn dimmed). */
+export function fitRings(svg, outerEmpty) {
+  Object.assign(RINGS[1], outerEmpty ? OUTER.empty : OUTER.busy);
+  svg?.classList?.toggle("outer-empty", outerEmpty);
+  return outerEmpty;
+}
 
 const rad = (deg) => ((deg - 90) * Math.PI) / 180;
 const at = (g, radius, deg) => [g.cx + radius * Math.cos(rad(deg)), g.cy + radius * Math.sin(rad(deg))];
@@ -46,15 +55,17 @@ export function ringPoint(loop, deg) {
   return at(g, g.r, deg);
 }
 
-/** Draw the rings' fixed parts: segments, step names, counts, centre labels. */
-export function drawFrame(svg, steps, counts) {
+/** Draw the rings' fixed parts: segments, step names, counts, centre labels.
+ *  `info[loop]` is ringCounts(): the centre text and per-step totals and held counts. A step with units opens
+ *  its list through `open(loop, step)`. */
+export function drawFrame(svg, steps, info, open) {
   const frame = svg.querySelector("g.frame") || el("g", { class: "frame" }, svg);
   frame.replaceChildren();
   for (const g of RINGS) {
     const list = steps[g.loop] || [];
     const span = 360 / Math.max(list.length, 1);
     list.forEach((step, i) => {
-      const n = counts[g.loop]?.[i] || 0;
+      const { total: n = 0, held = 0 } = info[g.loop]?.perStep?.[i] || {};
       el("path", { d: sector(g, g.start + i * span + 1.6, g.start + (i + 1) * span - 1.6),
                    class: `sector sector-${g.loop}${n ? " busy" : ""}` }, frame);
       const mid = g.start + i * span + span / 2;
@@ -64,15 +75,24 @@ export function drawFrame(svg, steps, counts) {
                                  "dominant-baseline": "middle" }, frame);
       label.textContent = step.name;
       const count = el("tspan", { class: "step-count", dx: 6 }, label);
-      count.textContent = n ? String(n) : "";
+      // "3", "2 held" when all here are held, or "3 · 1 held".
+      count.textContent = n && held !== n ? String(n) + (held ? " ·" : "") : "";
+      if (held) el("tspan", { class: "step-held", dx: held === n ? 6 : 4 }, label).textContent = `${held} held`;
       const hint = el("title", {}, label);
-      hint.textContent = (step.hover || []).join(" · ");
+      hint.textContent = (step.hover || []).join(" · ") + (n ? ` · ${n} here: press to list them` : "");
+      if (n && open) {
+        label.setAttribute("tabindex", "0");
+        label.setAttribute("role", "button");
+        label.setAttribute("aria-label", `${step.name}: ${n} unit${n === 1 ? "" : "s"}${held ? `, ${held} held` : ""}. List them`);
+        label.classList.add("openable");
+        label.addEventListener("click", (ev) => { ev.stopPropagation(); open(g.loop, i); });
+        label.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(g.loop, i); } });
+      }
     });
-    const total = (counts[g.loop] || []).reduce((a, b) => a + b, 0);
-    const name = el("text", { x: g.cx, y: g.cy - 6, class: "ring-name", "text-anchor": "middle" }, frame);
+    const name = el("text", { x: g.cx, y: g.cy - 6, class: `ring-name ring-name-${g.loop}`, "text-anchor": "middle" }, frame);
     name.textContent = g.name;
     const sub = el("text", { x: g.cx, y: g.cy + 16, class: "ring-sub", "text-anchor": "middle" }, frame);
-    sub.textContent = total === 1 ? "1 unit" : `${total} units`;
+    sub.textContent = info[g.loop]?.text || "0 units";
   }
   return frame;
 }

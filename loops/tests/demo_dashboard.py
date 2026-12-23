@@ -1,0 +1,74 @@
+"""Serve the dashboard with made-up acme events, for layout checks and demos. Touches no real data.
+
+Run it with HOME and LOOPS_CONFIG pointed at an empty folder, as tests/layout.headless.mjs does:
+    demo_dashboard.py <port> <scenario>
+Scenarios:
+    attention  one held unit (ACME-42, with a full path) older than the latest events of 25 passing units
+    crowd      a step with more held units than fit, so some sit behind "+N", and outer-loop signals waiting
+"""
+import datetime as dt
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import loops  # noqa: E402
+
+NOW = dt.datetime.now(dt.timezone.utc)
+
+
+def event(n, hours, etype, subject, **data):
+    when = (NOW - dt.timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+    return {"id": "demo-%s-%d" % (subject, n), "source": data.pop("source", "demo"), "type": etype, "subject": subject,
+            "time": when, "data": dict({"project": "acme"}, **data)}
+
+
+def acme_42():
+    story = [(50, "signal.received", {"detail": "Slack: search page times out for editors", "source": "mac/sense-slack"}),
+             (49, "signal.diagnosed", {"detail": "PHP fatal in SearchController, 14 hits"}),
+             (47, "ticket.created", {"detail": "created ACME-42", "tracker": "Jira"}),
+             (30, "unit.picked", {"branch": "fix/ACME-42-search"}),
+             (29.5, "quick.checked", {"branch": "fix/ACME-42-search", "status": "fail", "held": True, "detail": "lint fail"}),
+             (29, "quick.checked", {"branch": "fix/ACME-42-search", "status": "pass"}),
+             (27, "proof.finished", {"branch": "fix/ACME-42-search", "status": "FAIL", "held": True,
+                                     "detail": "PHPUnit 2 failing"}),
+             (25, "proof.finished", {"branch": "fix/ACME-42-search", "status": "PASS"}),
+             (24.8, "pr.allowed", {"branch": "fix/ACME-42-search", "detail": "fresh receipt"}),
+             (24.7, "pr.opened", {"branch": "fix/ACME-42-search", "pr": 512, "url": "https://example.com/acme/pull/512"}),
+             (3, "proof.finished", {"branch": "fix/ACME-42-search", "status": "FAIL", "held": True,
+                                    "detail": "visual mobile"})]
+    return [event(i, h, t, "ACME-42", key="ACME-42", title="Search page times out for editors", **d)
+            for i, (h, t, d) in enumerate(story)]
+
+
+def scenario(name):
+    if name == "attention":
+        passing = [event(0, 0.5 - i * 0.01, "quick.checked", "ACME-%d" % (100 + i), key="ACME-%d" % (100 + i),
+                         title="Passing item %d" % i, branch="fix/acme-%d" % (100 + i), status="pass")
+                   for i in range(25)]
+        return acme_42() + passing
+    if name == "crowd":
+        held = [event(0, 10 - i * 0.1, "proof.finished", "ACME-%d" % (200 + i), key="ACME-%d" % (200 + i),
+                      title="Held item %d" % i, branch="fix/acme-%d" % (200 + i), status="FAIL", held=True,
+                      detail="unit tests failing") for i in range(14)]
+        signals = [event(0, 1 + i, "signal.received", "acme:sig-%d" % i, title="Signal %d" % i, detail="error spike")
+                   for i in range(3)]
+        return acme_42() + held + signals
+    raise SystemExit("unknown scenario " + name)
+
+
+def main():
+    port, name = int(sys.argv[1]), sys.argv[2]
+    events = scenario(name)
+
+    def load():
+        state, _ = loops.build_state(events)
+        state["projects"] = [{"slug": "acme", "name": "Acme", "inner": True, "jira": True}]
+        return state
+
+    server = loops.make_dashboard(loops.Hub(load), "demo", loops.PLUGIN / "dashboard", port)
+    print("http://127.0.0.1:%d/?t=demo" % port, flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -11,49 +11,49 @@
 <body>
 <header class="top">
   <h1>Loops</h1>
-  <div class="ticker" id="ticker" aria-live="polite"></div>
-  <div class="live" id="live"><span class="pulse"></span><span id="live-text">Connecting…</span></div>
+  <div class="live" id="live" role="status"><span class="pulse"></span><span id="live-text">Connecting…</span></div>
+  <button type="button" class="held-chip" id="held-chip" hidden></button>
+  <div class="pills" id="pills" aria-label="Projects: click to show or hide"></div>
   <button class="icon" id="open-settings" type="button" aria-label="Display settings" title="Display settings">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Zm7.4-2.3.1-1.2-.1-1.2 2-1.6-2-3.4-2.4 1a7.6 7.6 0 0 0-2-1.2L14.6 3h-4l-.4 2.6a7.6 7.6 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6-.1 1.2.1 1.2-2 1.6 2 3.4 2.4-1c.6.5 1.3.9 2 1.2l.4 2.6h4l.4-2.6c.7-.3 1.4-.7 2-1.2l2.4 1 2-3.4-2.1-1.6Z"/></svg>
   </button>
 </header>
 
 <main class="layout">
-  <section class="stage" aria-label="Inner and outer loops">
-    <svg id="rings" class="rings" viewBox="0 0 1100 520" role="img" aria-label="Inner loop and outer loop"></svg>
-    <div class="pills" id="pills" aria-label="Projects: click to show or hide"></div>
-    <div class="tip" id="tip" hidden></div>
-  </section>
+  <div class="left">
+    <section class="stage" aria-label="Inner and outer loops">
+      <svg id="rings" class="rings" viewBox="0 0 1100 520" role="img" aria-label="Inner loop and outer loop"></svg>
+      <div class="detectors" id="detectors" aria-label="Outer loop detectors"></div>
+      <div class="tip" id="tip" hidden></div>
+    </section>
+
+    <section class="journey panel" id="journey" aria-label="Path of the picked unit of work" hidden>
+      <div class="panel-head">
+        <h2 id="journey-title" title="A new line each time the work moves between loops. Click a step for its details.">Path</h2>
+        <span class="replay-keys hint">Space plays or pauses · ← → step · Esc stops</span>
+        <button type="button" id="replay" class="replay" aria-pressed="false">▶ Replay</button>
+        <button type="button" id="replay-pause" class="replay" aria-pressed="false" hidden>❚❚ Pause</button>
+        <button type="button" id="replay-back" class="replay" aria-label="Previous event" hidden>◀</button>
+        <button type="button" id="replay-next" class="replay" aria-label="Next event" hidden>▶</button>
+      </div>
+      <p id="replay-caption" class="replay-caption" aria-live="polite" hidden></p>
+      <div id="laps"></div>
+      <div class="stop-meta" id="stop-meta" hidden></div>
+    </section>
+  </div>
 
   <aside class="side">
     <section class="panel" id="details" hidden>
       <div class="panel-head"><h2>Unit of work</h2><button class="icon small" id="close-details" type="button" aria-label="Close details">×</button></div>
       <div id="details-body"></div>
     </section>
-    <section class="panel" id="recent-panel">
-      <div class="panel-head"><h2>Recent</h2><span class="hint">latest per unit</span></div>
-      <ol class="recent" id="recent"></ol>
+    <section class="panel queue-panel" id="queue-panel" aria-label="What needs you">
+      <div class="panel-head"><h2 id="queue-title">Needs you</h2><button class="icon small" id="queue-back" type="button" aria-label="Back to what needs you" hidden>×</button></div>
+      <p class="queue-note" id="queue-note" hidden>Counts may be stale.</p>
+      <ol class="queue" id="queue"></ol>
+      <p class="hint" id="queue-rest"></p>
     </section>
   </aside>
-
-  <section class="journey panel" id="journey" aria-label="Path of the picked unit of work" hidden>
-    <div class="panel-head">
-      <h2 id="journey-title">Path</h2>
-      <span class="hint">A new line each time the work moves between loops. Click a step for its details.</span>
-      <button type="button" id="replay" class="replay" aria-pressed="false">▶ Replay</button>
-      <button type="button" id="replay-pause" class="replay" aria-pressed="false" hidden>❚❚ Pause</button>
-      <button type="button" id="replay-back" class="replay" aria-label="Previous event" hidden>◀</button>
-      <button type="button" id="replay-next" class="replay" aria-label="Next event" hidden>▶</button>
-    </div>
-    <p id="replay-caption" class="replay-caption" aria-live="polite" hidden></p>
-    <div id="laps"></div>
-    <div class="stop-meta" id="stop-meta" hidden></div>
-  </section>
-
-  <section class="detectors panel" aria-label="Outer loop detectors">
-    <div class="panel-head"><h2>Detectors</h2><span class="hint">outer-loop sources, last 8 days</span></div>
-    <div class="detector-row" id="detectors"></div>
-  </section>
 </main>
 
 <dialog id="settings">

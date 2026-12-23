@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { attentionQueue, heldChip, liveState, ringCounts, stepList } from "../dashboard/attention.js";
+
+const NOW = Date.parse("2030-01-01T12:00:00Z");
+const ago = (s) => new Date(NOW - s * 1000).toISOString();
+const STEPS = { inner: [{ stale_after: 600 }, { stale_after: 600 }], outer: [{ stale_after: 600 }] };
+const unit = (id, extra = {}) => ({ unit: id, key: id, loop: "inner", step: 0, active: ago(10), since: ago(10), ...extra });
+
+test("one held and three idle units: header, ring centre and step counts", () => {
+  const units = [unit("ACME-42", { held: true, holds: [{ reason: "proof", time: ago(50) }], step: 1 }),
+                 unit("ACME-1", { active: ago(7200) }), unit("ACME-2", { active: ago(7200) }), unit("ACME-3", { active: ago(7200) }),
+                 unit("ACME-4")];
+  assert.deepEqual(heldChip(units), { count: 1, text: "1 held · ACME-42" });
+  const ring = ringCounts(units, "inner", STEPS, NOW);
+  assert.equal(ring.text, "5 units · 1 held · 3 idle");
+  assert.deepEqual(ring.perStep, [{ total: 4, held: 0 }, { total: 1, held: 1 }]);
+  assert.equal(heldChip([unit("x")]), null);
+  assert.equal(heldChip([unit("a", { held: true }), unit("b", { held: true })]).text, "2 held");
+});
+
+test("a held unit older than 25 newer passing units is the only row", () => {
+  const units = [unit("ACME-42", { held: true, holds: [{ reason: "proof", time: ago(5000) }], active: ago(500) }),
+                 ...Array.from({ length: 25 }, (_, i) => unit("ACME-" + (100 + i), { active: ago(i) }))];
+  const q = attentionQueue(units, STEPS, NOW);
+  assert.deepEqual(q.rows.map((r) => r.u.unit), ["ACME-42"]);
+  assert.equal(q.active, 25);
+});
+
+test("held oldest first, then idle, then outer signals waiting", () => {
+  const units = [unit("new-held", { held: true, holds: [{ time: ago(100) }] }),
+                 unit("idle", { active: ago(9000) }),
+                 unit("old-held", { held: true, holds: [{ time: ago(900) }] }),
+                 unit("signal", { loop: "outer", step: 0 }),
+                 unit("merged", { last: "pr.merged" })];
+  assert.deepEqual(attentionQueue(units, STEPS, NOW).rows.map((r) => [r.why, r.u.unit]),
+                   [["held", "old-held"], ["held", "new-held"], ["idle", "idle"], ["waiting", "signal"]]);
+});
+
+test("every unit behind a +N marker is listed, held first", () => {
+  const units = [unit("a"), unit("b", { held: true }), unit("c"), unit("d")];
+  assert.deepEqual(stepList(units, ["a", "b", "c"]).map((u) => u.unit), ["b", "a", "c"]);
+});
+
+test("trust: stale past the limit, disconnected, failed source", () => {
+  assert.equal(liveState({ connected: true, generated: ago(30), now: NOW }).kind, "live");
+  assert.equal(liveState({ connected: true, generated: ago(400), now: NOW }).kind, "stale");
+  assert.equal(liveState({ connected: false, generated: ago(5), now: NOW }).kind, "disconnected");
+  assert.equal(liveState({ connected: true, generated: ago(5), now: NOW, failed: ["Slack"] }).kind, "failed");
+  assert.equal(liveState({ connected: true, generated: ago(5), now: NOW }).trusted, true);
+});
