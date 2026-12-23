@@ -26,17 +26,18 @@ const counts = Effect.map(loops(["status", "--json"]), (out) => {
   };
 });
 const lastJson = (out: string) => JSON.parse(out.trim().split("\n").pop() ?? "{}");
-const Published = Schema.Struct({ published: Schema.Number });
+const Published = Schema.Struct({ published: Schema.Number, failed: Schema.Array(Schema.String) });
 
 workflow(
   "loops-import",
-  { version: 3, payload: Tick, triggers: [every("5 minutes")], concurrency: 1 },
+  { version: 4, payload: Tick, triggers: [every("5 minutes")], concurrency: 1 },
   Effect.fn(function* () {
     yield* tags(["loops"]);
     const before = yield* step("count-before", { returns: Counts }, counts);
     const out = yield* step("import", { returns: Published }, Effect.map(loops(["import", "--days", "2"]), lastJson));
     const after = yield* step("count-after", { returns: Counts }, counts);
-    yield* title(`Loops import: ${out.published} new event${out.published === 1 ? "" : "s"} · ${after.units} units (${after.held} held)`);
+    const failed = out.failed.length ? ` · failed: ${out.failed.join(", ")}` : "";
+    yield* title(`Loops import: ${out.published} new event${out.published === 1 ? "" : "s"} · ${after.units} units (${after.held} held)${failed}`);
     return { published: out.published, before, after };
   }),
 );

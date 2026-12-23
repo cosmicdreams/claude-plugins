@@ -49,3 +49,18 @@ test("trust: stale past the limit, disconnected, failed source", () => {
   assert.equal(liveState({ connected: true, generated: ago(5), now: NOW, failed: ["Slack"] }).kind, "failed");
   assert.equal(liveState({ connected: true, generated: ago(5), now: NOW }).trusted, true);
 });
+
+import { detectorChip, unplacedLine } from "../dashboard/attention.js";
+
+test("a detector chip says 0 found, failed, or off", () => {
+  const ago = () => "3 min ago";
+  assert.equal(detectorChip({ name: "Slack", enabled: true, ran: "t", found: 0 }, ago).text, "Slack · 0 found · 3 min ago");
+  assert.deepEqual(detectorChip({ name: "Slack", enabled: true, ran: "t", found: 0, failed: true, error: "gh exit 1" }, ago),
+                   { text: "Slack · failed", bad: true, title: "gh exit 1" });
+  assert.equal(detectorChip({ name: "Slack", enabled: false }, ago).text, "Slack · off");
+});
+
+test("unplaced event types are named on a quiet line", () => {
+  assert.equal(unplacedLine({ "weird.thing": 2, "odd.one": 5 }), "Not on any step: odd.one (5), weird.thing (2)");
+  assert.equal(unplacedLine({}), "");
+});

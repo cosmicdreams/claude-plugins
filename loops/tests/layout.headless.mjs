@@ -20,13 +20,17 @@ const check = (ok, what) => { if (!ok) failures.push(what); console.error((ok ? 
 
 const freePort = () => new Promise((done) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => done(port)); }); });
 
+const children = new Set();
+process.on("exit", () => { for (const child of children) child.kill(); });
+
 async function serve(scenario) {
   const port = await freePort();
   const home = mkdtempSync(join(tmpdir(), "loops-demo-"));
   const child = spawn("python3", [join(here, "demo_dashboard.py"), String(port), scenario],
                       { env: { ...process.env, HOME: home, LOOPS_CONFIG: home }, stdio: ["ignore", "pipe", "inherit"] });
+  children.add(child);
   await new Promise((done, fail) => { child.stdout.once("data", done); child.once("exit", () => fail(new Error("demo server exited"))); });
-  return { url: `http://127.0.0.1:${port}/?t=demo`, stop: () => child.kill() };
+  return { url: `http://127.0.0.1:${port}/?t=demo`, stop: () => { child.kill(); children.delete(child); } };
 }
 
 const inView = (page, selector) => page.$eval(selector, (n) => {
@@ -117,8 +121,28 @@ try {
     await page.close();
     crowd.stop();
   }
+  // 4.1 and 4.3: a failed source turns the badge and its chip red; a quiet one reads "0 found"; unplaced types show
+  {
+    const failing = await serve("failing");
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(failing.url);
+    await page.waitForSelector(".chip");
+    check(await page.$eval("#live", (n) => n.classList.contains("failed")), "a failed source turns the badge red");
+    const chips = await page.$$eval(".chip", (n) => n.map((x) => [x.textContent, x.classList.contains("failed")]));
+    check(chips.some(([t, bad]) => t === "Slack · failed" && bad), "the failed source's chip is red");
+    check(chips.some(([t]) => /^Loop health · 0 found/.test(t)), "a quiet source reads 0 found");
+    check((await page.textContent("#unplaced")).includes("weird.thing (1)"), "an unplaced event type shows on its line");
+    const det = await page.$eval("#detectors", (n) => n.getBoundingClientRect().height);
+    check(det <= 48, `detectors stay a strip with run details (${Math.round(det)} px)`);
+    await page.close();
+    failing.stop();
+  }
+} catch (err) {
+  failures.push(String(err.message || err).split("\n")[0]);
+  console.error("FAIL " + failures.at(-1));
 } finally {
   await browser.close();
+  for (const child of children) child.kill();
 }
 if (failures.length) { console.error(`${failures.length} layout check(s) failed`); process.exit(1); }
 console.log("layout checks OK");

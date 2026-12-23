@@ -5,6 +5,7 @@ Run it with HOME and LOOPS_CONFIG pointed at an empty folder, as tests/layout.he
 Scenarios:
     attention  one held unit (ACME-42, with a full path) older than the latest events of 25 passing units
     crowd      a step with more held units than fit, so some sit behind "+N", and outer-loop signals waiting
+    failing    one source failed, one ran and found nothing, and an event type no step claims
 """
 import datetime as dt
 from pathlib import Path
@@ -53,6 +54,11 @@ def scenario(name):
         signals = [event(0, 1 + i, "signal.received", "acme:sig-%d" % i, title="Signal %d" % i, detail="error spike")
                    for i in range(3)]
         return acme_42() + held + signals
+    if name == "failing":
+        broken = loops.ran("mac/sense-slack", 0, ["HTTP 401: Bad credentials"])
+        quiet = loops.ran("mac/sense-health", 0, [])
+        odd = event(0, 0.1, "weird.thing", "acme:odd", title="Odd")
+        return acme_42() + [broken, quiet, odd]
     raise SystemExit("unknown scenario " + name)
 
 
