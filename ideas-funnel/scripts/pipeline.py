@@ -49,15 +49,24 @@ def sweep_redirects(vault, index, index_path, dry_run=False):
     return {'swept': len(matched), 'dry_run': dry_run, 'items': matched}
 
 
-LOW_SCORE = re.compile(r'^skip score [0-9]', re.I)
+LOW_SCORE = re.compile(r'^skip score [1-3]\b', re.I)
+# Reasons that suggest the page was never read. Such an item keeps its retry.
+UNREAD = re.compile(r'fetch|headline|inaccessible|unavailable|unreadable|could not|cannot be|timed? ?out|throttl|'
+                    r'restricted|blocked|truncated|paywall|\bno\b[^.;]*\b(?:body|content)\b|\b[45]\d\d\b', re.I)
+
+
+def final_low_score(reason):
+    """True when the item was read and scored low, so a retry cannot change the result."""
+    reason = str(reason or '')
+    return bool(LOW_SCORE.match(reason)) and not UNREAD.search(reason)
 
 
 def sweep_low_score(vault, index, index_path, dry_run=False):
-    """Reject failed items whose recorded reason is a low rubric score: retrying cannot change that."""
+    """Reject failed items that were read and scored low: retrying cannot change that."""
     matched = []
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     for item_path, record in sorted(index.get('items', {}).items()):
-        if record.get('state') != 'failed' or not LOW_SCORE.match(record.get('error') or ''):
+        if record.get('state') != 'failed' or not final_low_score(record.get('error')):
             continue
         matched.append(item_path)
         if not dry_run:
@@ -171,7 +180,7 @@ def run(vault, action, owner=None, item=None, pages=None, error=None, url=None,
             elif action == 'release':
                 record['state'] = record.pop('prior_state', 'collected')
             elif action == 'fail':
-                if LOW_SCORE.match(str(error or '')):
+                if final_low_score(error):
                     raise ValueError('a low score is final; use reject')
                 record.update(state='failed', error=str(error or 'item failed')[:1000])
             elif action == 'reject':

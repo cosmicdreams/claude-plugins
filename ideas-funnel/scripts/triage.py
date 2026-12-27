@@ -4,6 +4,7 @@
 Listens on 127.0.0.1 only. The notes stay the source of truth: a decision edits
 that note's frontmatter and appends one line to _meta/ideas-funnel-decisions.jsonl."""
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
 
 _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
@@ -23,7 +25,7 @@ if _SCRIPTS_DIR not in sys.path:
 import yaml
 from adventures import as_date, frontmatter, read_note, with_fields, write_note
 from health import DEFAULT_READY_CAP, pipeline_state
-from runtime import require_in_place_vault
+from runtime import locked, require_in_place_vault
 
 OPEN = ('ready', 'shaped', 'idea')
 DECISIONS = ('start', 'keep', 'park', 'kill')
@@ -101,6 +103,7 @@ class Triage:
             try:
                 text = read_note(path)
                 data = frontmatter(path)
+                with_fields(text, {'triaged_at': ''})  # a note that cannot be edited cannot be triaged
             except (OSError, ValueError, yaml.YAMLError):
                 unreadable.append(path.name)
                 continue
@@ -140,9 +143,29 @@ class Triage:
             raise Refused('No such adventure.')
         return path
 
-    def log(self, entry):
-        with (self.vault / LOG).open('a') as stream:
-            stream.write(json.dumps(entry, ensure_ascii=False) + '\n')
+    def try_log(self, entry):
+        """Append to the decision log; return a warning instead of failing a decision already made."""
+        try:
+            with (self.vault / LOG).open('a') as stream:
+                stream.write(json.dumps(entry, ensure_ascii=False, default=str) + '\n')
+        except OSError as exc:
+            return f'Saved, but not added to the decision log: {exc}'
+        return None
+
+    @contextlib.contextmanager
+    def vault_lock(self):
+        """Hold the funnel's short writer lock. A durable run may own the vault: runs never set an
+        adventure's status except auto-park, which rechecks each note under this same lock."""
+        with contextlib.ExitStack() as stack:
+            for attempt in range(20):
+                try:
+                    stack.enter_context(locked(self.vault))
+                    break
+                except RuntimeError as exc:
+                    if attempt == 19:
+                        raise Refused(f'The vault is busy, so nothing was written: {exc}') from None
+                    time.sleep(0.1)
+            yield
 
     def decide(self, name, seen_hash, decision, reason=''):
         if decision not in DECISIONS:
@@ -164,38 +187,55 @@ class Triage:
             if decision == 'start':
                 fields['status'] = 'running'
             elif decision == 'park':
-                fields.update(status='parked', revisit_when=reason or 'A current project needs it.')
+                fields.update(status='parked', revisit_when=reason or text_of(data.get('revisit_when'))
+                              or 'A current project needs it.')
             elif decision == 'kill':
                 fields.update(status='killed', killed_reason=reason or 'Not worth the attention.')
             try:
                 new = with_fields(old, fields)
             except (ValueError, yaml.YAMLError) as exc:
                 raise Refused('Could not edit this note safely: ' + str(exc)[:200]) from None
-            thread = self.starter(self.vault, name, data) if decision == 'start' else None
-            # The thread runs in this vault, so it may already have edited the note.
-            if read_note(path) != old:
-                raise Refused('The note changed while saving, so its status was not updated.'
-                              + (f' T3 thread {thread} did start.' if thread else ''))
-            write_note(path, new)
             hint = self.suggestions().get(name)
-            self.log({'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'file': name, 'decision': decision,
-                      'from': data['status'], 'reason': reason, 'payoff': data.get('payoff'),
-                      'source': text_of(data.get('source')),
-                      'suggested': hint.get('decision') if isinstance(hint, dict) else None, 'thread': thread})
-            if decision != 'start':  # a started thread cannot be taken back
-                self.undo_stack.append((path, old, digest(new)))
-            return {'thread': thread}
+            entry = {'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'file': name, 'decision': decision,
+                     'from': data['status'], 'reason': reason, 'payoff': data.get('payoff'),
+                     'source': text_of(data.get('source')),
+                     'suggested': hint.get('decision') if isinstance(hint, dict) else None, 'thread': None}
+            if decision == 'start':
+                with self.vault_lock():
+                    pass  # a pull holds this lock for minutes; find out before opening a thread
+                return self.start(path, data, fields, entry)
+            with self.vault_lock():
+                if read_note(path) != old:
+                    raise Refused('This note changed while saving, so nothing was written. Reload.')
+                write_note(path, new)
+            self.undo_stack.append((path, old, digest(new)))
+            return {'thread': None, 'warning': self.try_log(entry)}
+
+    def start(self, path, data, fields, entry):
+        """Record the thread as soon as it exists, so a later failure cannot lose it."""
+        entry['thread'] = thread = self.starter(self.vault, path.name, data)
+        warning = self.try_log(entry)
+        try:
+            with self.vault_lock():
+                # The new thread may already have edited the note: apply the fields to what is there now.
+                write_note(path, with_fields(read_note(path), fields))
+        except (Refused, OSError, ValueError, yaml.YAMLError) as exc:
+            warning = f'T3 thread {thread} started, but the note was not marked running: {exc}'
+        return {'thread': thread, 'warning': warning}
 
     def undo(self):
         with self.lock:
             if not self.undo_stack:
                 raise Refused('Nothing to undo.')
-            path, old, written = self.undo_stack.pop()
-            if digest(read_note(path)) != written:
-                raise Refused('That note changed after your decision, so it was left alone.')
-            write_note(path, old)
-            self.log({'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'file': path.name, 'decision': 'undo'})
-            return {'file': path.name}
+            path, old, written = self.undo_stack[-1]
+            with self.vault_lock():
+                if digest(read_note(path)) != written:
+                    self.undo_stack.pop()
+                    raise Refused('That note changed after your decision, so it was left alone.')
+                write_note(path, old)
+            self.undo_stack.pop()
+            entry = {'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'file': path.name, 'decision': 'undo'}
+            return {'file': path.name, 'warning': self.try_log(entry)}
 
 
 def handler(triage, token):

@@ -27,11 +27,15 @@ def collected_time(vault, relative, record):
 
 
 def keywords(config):
+    """Keywords per domain slug; None marks a domain configured inactive."""
     import yaml
     result = {}
     for path in sorted(Path(config).glob('*.yaml')):
         try:
             conf = yaml.safe_load(path.read_text()) or {}
+            if conf.get('active') is False:
+                result[conf.get('slug') or path.stem] = None
+                continue
             words = (conf.get('feeds') or {}).get('keywords') or []
             result[conf.get('slug') or path.stem] = [w.lower() for w in words if isinstance(w, str)]
         except (OSError, AttributeError, yaml.YAMLError):
@@ -59,7 +63,7 @@ def select(vault, config, limit=24, max_domains=2, now=None):
         parts = Path(relative).parts
         if record.get('state') != 'collected' or len(parts) != 4 or parts[:2] != ('Raw', 'Inbox'):
             continue
-        if conflicted & set(record.get('urls') or []):
+        if words.get(parts[2], []) is None or conflicted & set(record.get('urls') or []):
             continue
         try:
             text = (vault / relative).read_text(errors='replace')

@@ -131,6 +131,7 @@ const decide = decision => run(async () => {
   if (decision !== 'keep') state.counts[item.status]--;
   if (decision !== 'start') state.can_undo = true;
   say({ start: 'Started in T3: ', keep: 'Kept: ', park: 'Parked: ', kill: 'Killed: ' }[decision] + item.title);
+  if (result.warning) say(result.warning, true);
   show();
 });
 const undo = () => run(async () => {

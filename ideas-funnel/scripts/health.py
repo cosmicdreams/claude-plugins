@@ -63,7 +63,9 @@ def parse_time(value):
 def activity(records, last_pull, now):
     """When pull and ingest last ran, and which are late. A sleeping Mac starts
     no scheduled task and reports nothing, so lateness is judged from the data."""
-    started = [t for t in (parse_time(r.get('started_at')) for r in records.values()) if t]
+    # A released claim keeps started_at but returns to collected: nothing was ingested.
+    started = [t for t in (parse_time(r.get('started_at')) for r in records.values()
+                           if r.get('state') != 'collected') if t]
     times = {'pull': parse_time(last_pull), 'ingest': max(started, default=None)}
     ages = {k: round((now - t).total_seconds() / 3600, 1) if t else None for k, t in times.items()}
     return {'last': {k: t.isoformat() if t else None for k, t in times.items()}, 'hours_ago': ages,

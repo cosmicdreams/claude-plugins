@@ -155,17 +155,31 @@ def park_stale(vault, days=30, limit=10, today=None, owner=None, apply=False):
             stale.append((max(seen), path.name))
     stale.sort()
     chosen = [name for _, name in stale[:max(0, limit)]]
+    parked, skipped = chosen, []
     if apply and chosen:
+        parked = []
         with locked(vault):
             lease = read_json(vault / '_meta/ideas-funnel-owner.json', {})
             if not owner or lease.get('owner') != owner:
                 raise ValueError('wrong or missing run owner')
             for name in chosen:
                 path = vault / 'Next-Adventures' / name
-                write_note(path, with_fields(read_note(path), {
-                    'status': 'parked', 'parked_by': 'auto', 'triaged_at': today.isoformat(),
-                    'revisit_when': f'A current project needs it; auto-parked after {days} days without a decision.'}))
-    return {'parked': chosen, 'applied': apply, 'remaining': len(stale) - len(chosen), 'unreadable_or_undated': undated}
+                try:
+                    # Decide again under the lock: the user may have triaged it since the scan.
+                    data, text = frontmatter(path), read_note(path)
+                    seen = [d for d in (as_date(data.get('date')), as_date(data.get('triaged_at'))) if d]
+                    if data.get('status') != 'idea' or not seen or (today - max(seen)).days < days:
+                        skipped.append({'file': name, 'reason': 'changed since the scan'})
+                        continue
+                    fields = {'status': 'parked', 'parked_by': 'auto', 'triaged_at': today.isoformat()}
+                    if not data.get('revisit_when'):
+                        fields['revisit_when'] = f'A current project needs it; auto-parked after {days} days without a decision.'
+                    write_note(path, with_fields(text, fields))
+                    parked.append(name)
+                except (ValueError, OSError, AttributeError, yaml.YAMLError) as exc:
+                    skipped.append({'file': name, 'reason': str(exc)[:200]})
+    return {'parked': parked, 'applied': apply, 'skipped': skipped, 'remaining': len(stale) - len(chosen),
+            'unreadable_or_undated': undated}
 
 
 if __name__ == '__main__':
