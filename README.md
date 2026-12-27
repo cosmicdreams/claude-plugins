@@ -80,7 +80,7 @@ Skills: `initialize`, `lint`, `advance`, `retro`, `codify`, `recommend-tickets`,
 ### `ideas-funnel`
 Passive knowledge capture pipeline — Karpathy-derived LLM Wiki with Fable-supervised singleton Workflow, cost-aware worker delegation, bounded ingest, confidence decay, graph-aware consolidation, and Obsidian wiki output.
 
-Skills: `decay`, `delegate`, `funnel-export`, `ingest`, `init`, `lint`, `query`, `rescue`, `schedule`, `stats`, `supervise`
+Skills: `decay`, `delegate`, `funnel-export`, `ingest`, `init`, `lint`, `query`, `rescue`, `schedule`, `stats`, `supervise`, `triage`
 
 ### `design-lab`
 Build and maintain a Figma component library from a codebase. Pluggable component, token, and usage sources — Site Studio, Single Directory Components, and others.

@@ -68,7 +68,8 @@ class BacklogTests(unittest.TestCase):
             (inbox/'failed.md').write_text('note')
             (v/'Raw/.url-index.json').write_text(json.dumps({'items':{'Raw/Inbox/test/gave-up.md':{'state':'skipped'},'Raw/Inbox/test/failed.md':{'state':'failed'}},'urls':{},'conflicts':[]}))
             result=health.snapshot(v,v/'missing')
-            self.assertEqual(result['domains']['test']['waiting'],1)
+            self.assertEqual(result['domains']['test']['waiting'],0)
+            self.assertEqual(result['domains']['test']['failed'],1)
             self.assertEqual(result['url_index']['states']['skipped'],1)
             self.assertEqual(result['url_index']['states']['failed'],1)
 

@@ -49,6 +49,28 @@ def sweep_redirects(vault, index, index_path, dry_run=False):
     return {'swept': len(matched), 'dry_run': dry_run, 'items': matched}
 
 
+LOW_SCORE = re.compile(r'^skip score [0-9]', re.I)
+
+
+def sweep_low_score(vault, index, index_path, dry_run=False):
+    """Reject failed items whose recorded reason is a low rubric score: retrying cannot change that."""
+    matched = []
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    for item_path, record in sorted(index.get('items', {}).items()):
+        if record.get('state') != 'failed' or not LOW_SCORE.match(record.get('error') or ''):
+            continue
+        matched.append(item_path)
+        if not dry_run:
+            record.pop('prior_state', None)
+            record.update(state='rejected', rejected_at=now)
+            for u in record.get('urls') or []:
+                if u in index['urls'] and index['urls'][u].get('state') != 'ingested':
+                    index['urls'][u]['state'] = 'rejected'
+    if not dry_run and matched:
+        atomic_json(index_path, index)
+    return {'swept': len(matched), 'dry_run': dry_run, 'items': matched}
+
+
 def run(vault, action, owner=None, item=None, pages=None, error=None, url=None,
         allow_source_only=None, dry_run=False):
     lease_path = vault / '_meta/ideas-funnel-owner.json'
@@ -93,6 +115,8 @@ def run(vault, action, owner=None, item=None, pages=None, error=None, url=None,
             return resolve(vault, index, index_path, url, pages)
         if action == 'sweep-redirects':
             return sweep_redirects(vault, index, index_path, dry_run=dry_run)
+        if action == 'sweep-low-score':
+            return sweep_low_score(vault, index, index_path, dry_run=dry_run)
         if action == 'index':
             if not isinstance(item, str) or not item.startswith('Raw/Inbox/') or '..' in Path(item).parts:
                 raise ValueError('index requires a vault-relative inbox file')
@@ -103,7 +127,8 @@ def run(vault, action, owner=None, item=None, pages=None, error=None, url=None,
                 from pull import urls
                 from runtime import hubs
                 identities = sorted(urls(path, hubs(vault)))
-                index['items'][item] = {'urls': identities, 'state': 'collected'}
+                index['items'][item] = {'urls': identities, 'state': 'collected',
+                                        'collected_at': dt.datetime.now(dt.timezone.utc).isoformat()}
                 for url in identities:
                     entry = index['urls'].setdefault(url, {'state': 'collected', 'paths': []})
                     if item not in entry['paths']:
@@ -146,6 +171,8 @@ def run(vault, action, owner=None, item=None, pages=None, error=None, url=None,
             elif action == 'release':
                 record['state'] = record.pop('prior_state', 'collected')
             elif action == 'fail':
+                if LOW_SCORE.match(str(error or '')):
+                    raise ValueError('a low score is final; use reject')
                 record.update(state='failed', error=str(error or 'item failed')[:1000])
             elif action == 'reject':
                 # Terminal on first pass: off-topic, low-value, duplicate, or permanently blocked.
@@ -229,7 +256,7 @@ def resolve(vault, index, index_path, url, pages):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--vault', type=Path, required=True)
-    parser.add_argument('action', choices=['acquire','status','index','claim','finish','fail','reject','skip','release','close','recover','resolve','sweep-redirects'])
+    parser.add_argument('action', choices=['acquire','status','index','claim','finish','fail','reject','skip','release','close','recover','resolve','sweep-redirects','sweep-low-score'])
     parser.add_argument('--owner')
     parser.add_argument('--item')
     parser.add_argument('--pages', nargs='+')
