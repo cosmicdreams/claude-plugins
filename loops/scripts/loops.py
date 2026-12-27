@@ -542,7 +542,7 @@ def import_health(project, since, folder=TESTLAB_HEALTH):
         if outdated(report, folder):
             continue
         bad = [c["name"] for c in data.get("checks") or [] if any(s != "PASS" for s in c.get("statuses") or [])]
-        events.append(make_event("signal.received", "health:" + report.parent.name, project["slug"],
+        events.append(make_event("signal.received", "health:%s:%s" % (project["slug"], report.parent.name), project["slug"],
                                  {"title": "Loop health on %s: %d checks not passing" % (data.get("base"), len(bad)),
                                   "detail": ", ".join(bad)[:300], "ref": str(report.parent), "via": "health"},
                                  "mac/sense-health", when))
@@ -644,7 +644,7 @@ def reduce(events, config, now=None):
                 canon[(data.get("project"), "signal:" + data["signal"])] = data["key"]
             if event.get("type") in ("ticket.created", "unit.linked", "unit.prioritized"):
                 canon[(data.get("project"), "signal:" + str(event.get("subject")))] = data["key"]
-                canon[(data.get("project"), "issue:" + data["key"])] = data["key"]
+                canon[(data.get("project"), "issue:" + data["key"].rpartition("#")[2])] = data["key"]
 
     def resolve(event):
         data = event.get("data") or {}
@@ -652,7 +652,7 @@ def reduce(events, config, now=None):
         number = re.match(r"[a-z]+/(\d+)\b", data.get("branch") or "")  # fix/181-title: the branch names its issue
         return (canon.get((project, data.get("branch"))) if data.get("branch") else None) \
             or canon.get((project, "signal:" + str(subject))) \
-            or (number and canon.get((project, "issue:#" + number.group(1)))) or subject
+            or (number and canon.get((project, "issue:" + number.group(1)))) or subject
 
     accepted = []  # what the rings used, so Recent never disagrees with them
     dismissed = []  # the detector of each signal a diagnosis dismissed
@@ -1077,8 +1077,9 @@ def create_ticket(draft, runner):
     """File an approved draft. Returns (key, address). A ticket already filed for this finding is returned, not repeated."""
     book = STATE / "tickets.json"
     filed = load_json(book, {})
-    if draft["subject"] in filed:
-        return tuple(filed[draft["subject"]])
+    entry_name = draft["project"] + "|" + draft["subject"]
+    if entry_name in filed:
+        return tuple(filed[entry_name])
     tracker = draft["tracker"]
     if tracker["kind"] == "jira":
         out = runner(["twg", "--site", tracker["site"], "jira", "workitem", "create", "--space", tracker["space"],
@@ -1091,10 +1092,10 @@ def create_ticket(draft, runner):
         out = runner(["gh", "issue", "create", "--repo", tracker["repo"], "--title", draft["title"], "--body", draft["body"]])
         found = re.search(r"https://\S+/issues/(\d+)", out)
         require(found, "GitHub did not return an issue address; look in %s before trying again" % tracker["repo"])
-        key, url = "#" + found.group(1), found.group(0)
+        key, url = draft["project"] + "#" + found.group(1), found.group(0)  # numbers repeat across repositories
     else:
         raise LoopsError("unknown tracker " + str(tracker["kind"]))
-    filed[draft["subject"]] = [key, url]
+    filed[entry_name] = [key, url]
     write_private(book, json.dumps(filed, indent=2) + "\n")
     return key, url
 

@@ -643,9 +643,16 @@ class OuterPathTests(unittest.TestCase):
     def test_tooling_goes_to_github_and_its_number_names_the_branch(self):
         with tempfile.TemporaryDirectory() as tmp:
             events, calls, out = self.run_path(tmp, ["unit"], dict(PROJECT, prefixes=[]))
-        self.assertEqual((calls[0][:5], out[2]["key"]), (["gh", "issue", "create", "--repo", "example/acme"], "#181"))
+        self.assertEqual((calls[0][:5], out[2]["key"]), (["gh", "issue", "create", "--repo", "example/acme"], "acme#181"))
         events.append(loops.make_event("unit.picked", "acme:fix/181-unit", "acme", {"branch": "fix/181-unit"}, "x", time.time() + 10))
-        self.assertEqual([(u["unit"], u["loop"]) for u in loops.reduce(events, CONFIG)["units"]], [("#181", "inner")])
+        self.assertEqual([(u["unit"], u["loop"]) for u in loops.reduce(events, CONFIG)["units"]], [("acme#181", "inner")])
+
+    def test_two_projects_with_the_same_report_name_get_their_own_tickets(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(loops, "STATE", Path(tmp)):
+            made = [loops.create_ticket({"project": p, "subject": "health:1", "title": "t", "body": "b",
+                                         "tracker": {"kind": "github", "repo": "example/" + p}},
+                                        lambda argv: "https://github.com/%s/issues/5" % argv[4])[0] for p in ("one", "two", "one")]
+        self.assertEqual(made, ["one#5", "two#5", "one#5"])
 
     def test_a_finding_that_went_stale_while_the_question_waited_is_not_filed(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(loops, "outdated", side_effect=["", "older than 3 days"]):
@@ -725,7 +732,7 @@ class SenseTests(unittest.TestCase):
             self.assertEqual(loops.outdated(replaced, tmp), "a newer run covers this branch")
             self.assertEqual(loops.outdated(fixed, tmp), "a newer run covers this branch")
             events = loops.import_health({"workspace": "/w/acme", "slug": "acme"}, 0, folder=tmp)
-        self.assertEqual([e["subject"] for e in events], ["health:2026-01-02-b"])
+        self.assertEqual([e["subject"] for e in events], ["health:acme:2026-01-02-b"])
 
     def test_unhealthy_health_reports_for_the_project_become_signals(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -736,7 +743,7 @@ class SenseTests(unittest.TestCase):
                     "checks": [{"name": "lint", "statuses": ["PASS", "PASS"]},
                                {"name": "visual", "statuses": ["FAIL", "PASS"]}]}))
             events = loops.import_health({"workspace": "/w/acme", "slug": "acme"}, 0, folder=tmp)
-        self.assertEqual([e["subject"] for e in events], ["health:a"])
+        self.assertEqual([e["subject"] for e in events], ["health:acme:a"])
         self.assertEqual(events[0]["data"]["detail"], "visual")
 
 
