@@ -102,23 +102,33 @@ def snapshot(root: str) -> dict:
     head = git(root, "rev-parse", "--verify", "-q", "HEAD", ok=(0, 1)).decode().strip()
     branch = git(root, "symbolic-ref", "-q", "HEAD", ok=(0, 1)).decode().strip()
     origin = git(root, "config", "--get", "remote.origin.url", ok=(0, 1)).decode().strip()
-    return {"entries": entries, "sums": sums, "head": head, "branch": branch, "origin": origin, "mark": mark()}
+    return {"entries": entries, "sums": sums, "head": head, "branch": branch, "origin": origin, "mark": mark(root)}
 
 
-def mark() -> tuple[int, int]:
-    """The disk and the newest file number on it. APFS never gives a number twice and always counts up."""
-    with tempfile.TemporaryFile() as handle:
+def mark(root: str) -> tuple[int, int]:
+    """Main's disk and the newest file number on it. APFS never gives a number twice and always counts up."""
+    with tempfile.TemporaryFile(dir=root) as handle:
         info = os.fstat(handle.fileno())
     return info.st_dev, info.st_ino
 
 
 def older(path: str, since: tuple[int, int]) -> bool:
-    """Whether a file existed before the mark was taken: it was moved here, so it may be the only copy."""
+    """Whether a file existed before the mark was taken: it was moved here, so it may be the only copy. A move
+    from another disk makes a new file, which this cannot tell from a copy."""
     try:
         info = os.lstat(path)
     except OSError:
         return False
-    return info.st_dev == since[0] and info.st_ino < since[1]
+    return info.st_dev != since[0] or info.st_ino < since[1]
+
+
+def replaced(root: str, path: str, since: tuple[int, int]) -> bool:
+    """Whether an older file now stands where a tracked one was. An edit in place keeps the number git recorded."""
+    full = os.path.join(root, path)
+    if not os.path.isfile(full) or not older(full, since):
+        return False
+    noted = re.search(rb"\bino: (\d+)", git(root, "ls-files", "--debug", "--", ":(literal)" + path))
+    return bool(noted) and int(noted.group(1)) != os.lstat(full).st_ino & 0xFFFFFFFF
 
 
 def digest(path: str) -> str | None:
@@ -195,6 +205,7 @@ def revert(root: str, before: dict) -> dict:
         notes.append(undo_move(root, before, after))
         after = snapshot(root)
     restore: list[str] = []
+    kept = "{} was moved into main and may be the only copy, so it was not {}: move it to a sibling worktree"
     for path, code in sorted(after["entries"].items()):
         was = before["entries"].get(path)
         if was == code and before["sums"].get(path) == after["sums"].get(path):
@@ -207,7 +218,7 @@ def revert(root: str, before: dict) -> dict:
                 left.append(path)  # a nested repository: not ours to delete
             elif older(full, before["mark"]):
                 left.append(path)
-                notes.append(f"{path} was moved into main and may be the only copy, so it was not deleted: move it to a sibling worktree")
+                notes.append(kept.format(path, "deleted"))
             else:
                 try:
                     os.unlink(full)
@@ -215,6 +226,13 @@ def revert(root: str, before: dict) -> dict:
                 except OSError as error:
                     left.append(path)
                     notes.append(f"{path}: {error.strerror}")
+        elif code[0] == "A" and older(os.path.join(root, path), before["mark"]):
+            git(root, "restore", "--staged", "--", ":(literal)" + path)
+            left.append(path)
+            notes.append(kept.format(path, "deleted"))
+        elif code[0] != "A" and replaced(root, path, before["mark"]):
+            left.append(path)
+            notes.append(kept.format(path, "replaced from HEAD"))
         else:
             restore.append(path)
     if restore:
