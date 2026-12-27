@@ -7,6 +7,7 @@
 - Findings become ticket drafts on one page; `loops-outer` asks about them once a day and files only approved ones, in the project's official tracker.
 - Health findings expire after three days. One PHP error logged twice is one signal, and web server errors are recognised.
 - New: a signal when the same kind of correction comes back in five threads in a week, and `loops.py week` with four numbers.
+- The menu bar app no longer holds a processor core after its connection to the bus ends.
 
 ## 0.3.0
 
