@@ -19,7 +19,7 @@ const INSTALL = "__TEST_LAB__"; // set at install
 const NIGHTLY = join(HOME, ".config/test-lab/nightly.json");
 const POLICY = join(HOME, ".config/test-lab/projects.json");
 const STATE = join(HOME, ".local/state/test-lab/health");
-const PYTHON = "/opt/homebrew/bin/python3";
+const PYTHON = "python3"; // found on PATH below
 // The server may not share a login shell's PATH; checks call git, ddev and npx.
 const PATH = [join(HOME, ".nvm/versions/node/v24.22.1/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].join(":");
 

@@ -93,8 +93,12 @@ def enroll(args):
     require(project["repo"] == repository(reference), "origin differs from the enrolled repository")
     default = {"reference": str(reference), "profile": str(profile),
                "sha256": hashlib.sha256(raw).hexdigest()}
+    kept = (project.get("default") or {}).get("bases")  # a new profile does not widen where it may be used
     if args.bases:
         default["bases"] = [b.strip() for b in args.bases.split(",") if b.strip()]
+    elif kept:
+        default["bases"] = kept
+        print("Allowed targets kept: " + ", ".join(kept) + ". Change them with --bases.")
     project["default"] = default
     save(projects)
     print(f"Enrolled {workspace} ({project['repo']}). Profile {profile.name} pinned at "
@@ -134,7 +138,7 @@ def main(argv=None):
     on.add_argument("--workspace", required=True, help="outer workspace holding the worktrees")
     on.add_argument("--profile", required=True, help="reviewed profile, outside the workspace")
     on.add_argument("--reference", help="main reference checkout (default worktrees/main)")
-    on.add_argument("--bases", help="comma-separated allowed targets (default any)")
+    on.add_argument("--bases", help="comma-separated allowed targets (default: as enrolled before, else any)")
     on.add_argument("--codex", action="store_true", help="also write the workspace Codex hook")
     off = sub.add_parser("unenroll", help="opt a workspace out")
     off.add_argument("--workspace", required=True)

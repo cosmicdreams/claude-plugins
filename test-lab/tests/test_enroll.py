@@ -45,6 +45,13 @@ class Enroll(unittest.TestCase):
         self.assertEqual(project["default"]["bases"], ["main", "release/2027-1"])
         self.assertEqual(len(project["default"]["sha256"]), 64)
 
+    def test_a_new_profile_keeps_the_allowed_targets(self):
+        args = ("enroll", "--workspace", self.workspace, "--profile", self.profile)
+        self.run_enroll(*args, "--bases", "release/next")
+        self.assertIn("Allowed targets kept: release/next", self.run_enroll(*args).stdout)
+        project = json.loads(self.policy.read_text())[str(self.workspace)]
+        self.assertEqual(project["default"]["bases"], ["release/next"])
+
     def test_reenroll_keeps_branch_entries_and_backs_up(self):
         self.run_enroll("enroll", "--workspace", self.workspace, "--profile", self.profile)
         projects = json.loads(self.policy.read_text())
