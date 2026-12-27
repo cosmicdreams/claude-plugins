@@ -15,7 +15,7 @@ import { join } from "node:path";
 const { workflow, step, ask, title, tags, skip, daily, Tick } = T3;
 
 const HOME = homedir();
-const INSTALL = join(HOME, ".local/share/test-lab/claude-plugins/CURRENT"); // set at install
+const INSTALL = "__TEST_LAB__"; // set at install
 const NIGHTLY = join(HOME, ".config/test-lab/nightly.json");
 const POLICY = join(HOME, ".config/test-lab/projects.json");
 const STATE = join(HOME, ".local/state/test-lab/health");
@@ -74,17 +74,16 @@ export default workflow(
         continue;
       }
       if (result.healthy) continue;
-      const report = readFileSync(result.report!, "utf8").slice(0, 3000);
       attention.push(`${workspace}: ${result.report}`);
+      if (!result.draft) continue; // Loops reads the report and drafts the ticket; a second question here is noise.
+      const report = readFileSync(result.report!, "utf8").slice(0, 3000);
       const answer = yield* ask(`profile-${i}`, {
         kind: "profile",
-        title: result.draft
-          ? `Loop health needs attention. The tests that ran differ from the reviewed profile; a draft is at ${result.draft}. Apply it and re-pin?\n\n${report}`
-          : `Loop health needs attention.\n\n${report}`,
-        choices: result.draft ? ["keep profile", "apply draft"] : ["seen"],
-        timeout: "24 hours",
+        title: `Loop health: the tests that ran differ from the reviewed profile; a draft is at ${result.draft}. Apply it and re-pin?\n\n${report}`,
+        choices: ["keep profile", "apply draft"],
+        timeout: "20 hours", // ends before the next night's run, so runs never pile up behind a question
       });
-      if (!result.draft || Option.isNone(answer) || answer.value.choice !== "apply draft") continue;
+      if (Option.isNone(answer) || answer.value.choice !== "apply draft") continue;
       yield* step(
         `apply-${i}`,
         { returns: Schema.String },

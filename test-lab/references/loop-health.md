@@ -26,4 +26,4 @@ The report compares the runs case by case for JUnit and Playwright checks:
 
 It writes `report.md`, `report.json` and any `profile.draft.json` to `--out`. It never changes the reviewed profile or the policy.
 
-`workflows/loop-health-nightly.ts` is the T3 Workflow around it. It runs nightly at 03:30, is quiet when every workspace is healthy, and otherwise asks Chris. Only the answer "apply draft" copies the draft over the profile, keeping a backup, and re-pins it with `enroll.py`.
+`workflows/loop-health-nightly.ts` is the T3 Workflow around it. It runs nightly at 03:30, and is quiet when every workspace is healthy. Loops reads an unhealthy report and drafts the ticket, unless the report is over three days old or a newer run covers the same branch. The workflow asks only when the tests that ran differ from the reviewed profile. Only the answer "apply draft" copies the draft over the profile, keeping a backup, and re-pins it with `enroll.py`.
