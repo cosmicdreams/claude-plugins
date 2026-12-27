@@ -10,6 +10,7 @@
 - Git commands written into a heredoc, a commit message or an `echo` were read as commands.
 - Every command naming a main folder whose repository no longer exists was refused.
 - Main folders in the system's temporary folders (test fixtures) are no longer governed for commands, unless a policy container covers them.
+- `mv` of a file into a place main could commit is still refused, now with the reason: the check afterwards would delete the only copy.
 
 It also sees more: a commit or push inside `bash -c`, `eval`, `$(...)` or a function, and a main worktree reached through a variable or a loop, is now refused.
 

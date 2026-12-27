@@ -447,6 +447,44 @@ def carries_away(seen: reading.Reading, placed: list[str], every: set[str]) -> s
     return None
 
 
+def moves_in(seen: reading.Reading, every: set[str]) -> str | None:
+    """Why a mv would lose a file, or None: the check afterwards deletes a new committable file in main, and
+    after a mv that is the only copy. A copy or a redirection leaves its source, so only mv is refused."""
+    for call in seen.calls:
+        at = next((i for i, word in enumerate(call.words) if os.path.basename(word) == "mv"), None)
+        if at is None or os.path.basename(call.words[0]) in PRINTS or os.path.basename(call.words[0]) == "git":
+            continue
+        words, given, folder = call.words[at + 1:], [], None
+        while words:
+            word = words.pop(0)
+            if word in ("-t", "--target-directory") and words:
+                folder = words.pop(0)
+            elif word.startswith("--target-directory="):
+                folder = word.split("=", 1)[1]
+            elif not word.startswith("-"):
+                given.append(word)
+        if folder is None:
+            if len(given) < 2:
+                continue
+            folder = given.pop()
+        if reading.UNKNOWN in folder:
+            continue
+        there = deepest_real(absolute(folder, call.where))
+        root = main_worktree_of(there, "/")
+        if not root or scratch(root, every):
+            continue
+        for source in given:
+            source = source.replace(reading.UNKNOWN, "unknown")
+            real = deepest_real(absolute(source, call.where))
+            if inside(real, root) and not committable.check(root, real):
+                continue  # a file main tracks is put back from HEAD
+            target = os.path.join(there, os.path.basename(real)) if os.path.isdir(there) else there
+            if not committable.check(root, target):
+                return (f"moving {source} into the main worktree {root} would lose it: a new file there is deleted again. "
+                        "Move it to a sibling worktree, or copy it.")
+    return None
+
+
 def guard_violation(text: str, seen: reading.Reading, cwd: str, policy: dict, every: set[str]) -> str | None:
     """Why the command reaches the guard's own files or would carry a main worktree away, or None."""
     # A guard folder inside a main worktree may be named (read, or updated by a pull); everything else of
@@ -538,7 +576,8 @@ def main() -> int:
     cwd = os.path.realpath(os.getcwd())
     every = every_main(policy)
     seen = reading.read(text, cwd, absolute)
-    for why in (governed_pushes(seen, every), head_violation(seen, cwd, every), guard_violation(text, seen, cwd, policy, every)):
+    for why in (governed_pushes(seen, every), head_violation(seen, cwd, every), guard_violation(text, seen, cwd, policy, every),
+                moves_in(seen, every)):
         if why:
             raise Refused(why)
     # A folder whose repository is gone has nothing git could commit, so there is nothing to keep clean.

@@ -39,7 +39,7 @@ class Decisions(unittest.TestCase):
     def why(self, command, cwd):
         seen = reading.read(command, cwd, run.absolute)
         return (run.governed_pushes(seen, self.every) or run.head_violation(seen, cwd, self.every)
-                or run.guard_violation(command, seen, cwd, POLICY, self.every))
+                or run.guard_violation(command, seen, cwd, POLICY, self.every) or run.moves_in(seen, self.every))
 
     def test_allowed(self):
         m, w, f = self.m, self.w, self.w + "/feat"
@@ -142,6 +142,20 @@ class Decisions(unittest.TestCase):
         ]:
             with self.subTest(command=command):
                 self.assertIsNotNone(self.why(command, cwd))
+
+    def test_a_move_into_main_keeps_the_only_copy(self):
+        m, w = self.m, self.w
+        with open(m + "/.git/info/exclude", "a") as handle:
+            handle.write("*.log\n")
+        for cwd, command in [(w, "mv /tmp/only.md main/"), (w, f"mv -f /tmp/only.md {m}/docs.md"), (w, "mv -t main/docs /tmp/a.md /tmp/b.md"),
+                             (m, "mv ../feat/x.md ."), (m, "mv kept.log notes.md"), (w, "for f in a b; do mv $f main/; done"),
+                             (w, "D=main; mv /tmp/only.md $D/")]:
+            with self.subTest(command=command):
+                self.assertIn("would lose it", self.why(command, cwd) or "")
+        for cwd, command in [(w, "mv /tmp/x.log main/"), (m, "mv /tmp/x.md ../feat/"), (w, "cp /tmp/only.md main/"),
+                             (m, "mv a.log b.log"), (m, "echo mv /tmp/x.md ."), (w, "mv a.md feat/; ls main")]:
+            with self.subTest(command=command):
+                self.assertIsNone(self.why(command, cwd))
 
     def test_never_fails(self):
         for command in ["", "'", '"', "$(", "`", "((", "a <<", "a <<E", ")", "${", "[[ a < b ]]", "x=(a b)", "case x in a) b;; esac",
