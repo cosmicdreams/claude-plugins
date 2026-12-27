@@ -1,8 +1,8 @@
 {
-    "name": "ideas-funnel",
-    "version": "3.6.0",
-    "description": "T3 knowledge funnel with deterministic collection, bounded tier routing and a locked single writer.",
-    "author": {
-        "name": "Chris Weber"
-    }
+  "name": "ideas-funnel",
+  "version": "3.6.0",
+  "description": "T3 knowledge funnel with deterministic collection, bounded tier routing and a locked single writer.",
+  "author": {
+    "name": "Chris Weber"
+  }
 }
