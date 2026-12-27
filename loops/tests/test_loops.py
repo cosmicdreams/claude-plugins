@@ -939,8 +939,14 @@ class WeekTests(unittest.TestCase):
         self.assertIn("1 of 2 branches passed", loops.week_text(n))
         github = [ev("signal.received", "health:2", h(30)), ev("ticket.created", "health:2", h(29), key="acme#181", signal="health:2"),
                   ev("pr.merged", "acme:fix/181-title", h(6), branch="fix/181-title"),
-                  ev("pr.merged", "acme:fix/182-other", h(6), branch="fix/182-other")]
+                  ev("pr.merged", "acme:fix/182-other", h(6), branch="fix/182-other"),
+                  ev("pr.merged", "ACME-9", h(6), branch="fix/181-again", key="ACME-9")]  # its own key wins over the number
         self.assertEqual(loops.week_numbers(github, [], now)["signal_to_merge_hours"], {"merged": 1, "middle": 24.0})
+        rules = dict(CONFIG, subprojects=[{"parent": "acme", "branch": "^fix/181", "slug": "acme-part"}])
+        carved = loops.carve(github[:3], rules)
+        self.assertEqual(carved[2]["data"]["project"], "acme-part")
+        self.assertEqual(loops.week_numbers(carved, [], now)["signal_to_merge_hours"], {"merged": 1, "middle": 24.0})
+        self.assertIn("acme#181", [u["unit"] for u in loops.reduce(github[:3], rules)["units"]])
         self.assertIn("no branch was proven", loops.week_text(loops.week_numbers([], [], now)))
 
 

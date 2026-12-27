@@ -716,7 +716,8 @@ def reduce(events, config, now=None):
         number = re.match(r"[a-z]+/(\d+)\b", data.get("branch") or "")  # fix/181-title: the branch names its issue
         return (canon.get((project, data.get("branch"))) if data.get("branch") else None) \
             or canon.get((project, "signal:" + str(subject))) \
-            or (number and canon.get((project, "issue:" + number.group(1)))) or subject
+            or (number and (canon.get((project, "issue:" + number.group(1)))
+                            or canon.get((data.get("parent"), "issue:" + number.group(1))))) or subject
 
     accepted = []  # what the rings used, so Recent never disagrees with them
     dismissed = []  # the detector of each signal a diagnosis dismissed
@@ -1252,9 +1253,10 @@ def week_numbers(events, messages, now=None, days=7):
             if "#" in str(data.get("key")):  # a branch names a GitHub issue by its number: fix/181-title
                 signals.setdefault((data.get("project"), data["key"].rpartition("#")[2]), signals[data["signal"]])
         elif etype == "pr.merged" and moment(e) >= start:
-            number = re.match(r"[a-z]+/(\d+)\b", data.get("branch") or "")
+            number = None if data.get("key") else re.match(r"[a-z]+/(\d+)\b", data.get("branch") or "")
             began = signals.get(data.get("key")) or signals.get(e["subject"]) \
-                or (number and signals.get((data.get("project"), number.group(1))))
+                or (number and (signals.get((data.get("project"), number.group(1)))
+                                or signals.get((data.get("parent"), number.group(1)))))  # filed for the whole workspace
             if began:
                 merged.append(moment(e) - began)
     tried = [e for e in first.values() if moment(e) >= start]
