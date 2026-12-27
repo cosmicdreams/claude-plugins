@@ -52,6 +52,7 @@ echo only > $root/only.txt; gr $root "mv $root/only.txt $M/only.txt"; s=$?; [ "$
 /bin/rm -f $M/only.txt; echo only > $root/only.txt; gr $M "mv $root/only.txt only.txt && git add only.txt"; [ "$(cat $M/only.txt)" = only ] && [ -z "$(git -C $M diff --cached --name-only)" ] && ok "a file moved into main and staged is kept, unstaged" || no "moved and staged" "$(tail -3 $root/out)"
 /bin/rm -f $M/only.txt; echo only > $root/only.txt; gr $M "mv -f $root/only.txt README.md"; [ "$(cat $M/README.md)" = only ] && grep -q "may be the only copy" $root/out && ok "a file moved over a tracked one is kept and reported" || no "moved over tracked" "$(tail -3 $root/out)"
 git -C $M checkout -q -- README.md
+echo only > $root/only.txt; gr $M "mv -f $root/only.txt README.md && git add README.md"; blob=$(sed -n 's/.*cat-file -p \([0-9a-f]*\).*/\1/p' $root/out); unchanged $M $HEAD0 && [ "$(git -C $M cat-file -p $blob)" = only ] && ok "a file moved over a tracked one and staged can be got back" || no "moved over and staged" "$(tail -3 $root/out)"
 gr $M "echo made > new.tmp && mv new.tmp README.md"; unchanged $M $HEAD0 && ok "a file the command made and moved over a tracked one is reverted" || no "made and moved" "$(tail -3 $root/out)"
 /bin/rm -f $M/only.txt; echo only > $root/only.txt; gr $root "cp $root/only.txt $M/only.txt"; [ ! -e $M/only.txt ] && ok "a copy into main is deleted" || no "copy into main"
 /bin/rm -f $M/only.txt

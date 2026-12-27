@@ -107,7 +107,11 @@ def snapshot(root: str) -> dict:
 
 def mark(root: str) -> tuple[int, int]:
     """Main's disk and the newest file number on it. APFS never gives a number twice and always counts up."""
-    with tempfile.TemporaryFile(dir=root) as handle:
+    try:
+        handle = tempfile.TemporaryFile(dir=root)
+    except OSError:  # a folder nobody can write to: nothing can be moved in either
+        handle = tempfile.TemporaryFile()
+    with handle:
         info = os.fstat(handle.fileno())
     return info.st_dev, info.st_ino
 
@@ -234,6 +238,10 @@ def revert(root: str, before: dict) -> dict:
             left.append(path)
             notes.append(kept.format(path, "replaced from HEAD"))
         else:
+            if code[0] in "MT" and older(os.path.join(root, path), before["mark"]):
+                # Staging makes a moved file look like an edit, but it also saved the content in git.
+                blob = git(root, "rev-parse", ":" + path).decode().strip()
+                notes.append(f"{path} was staged; that content is still in git: git -C {root} cat-file -p {blob}")
             restore.append(path)
     if restore:
         try:
