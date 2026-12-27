@@ -1127,6 +1127,7 @@ def outer_step(action, subject, priority=None, runner=None, state=None):
         require(unit["need"] == "decide", "diagnose it first")
         require(re.fullmatch(r"P[0-4]", priority or ""), "priority must be P0 to P4")
         draft = draft_ticket(unit)
+        draft["body"] += "\n\nPriority: " + priority  # trackers name and order priorities differently; the text holds everywhere
         key, url = create_ticket(draft, runner)
         send("ticket.created", key=key, tracker="Jira" if draft["tracker"]["kind"] == "jira" else "GitHub", signal=subject,
              title=draft["title"], url=url, detail="created " + key)

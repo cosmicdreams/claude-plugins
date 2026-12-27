@@ -644,6 +644,7 @@ class OuterPathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             events, calls, out = self.run_path(tmp, ["unit"], dict(PROJECT, prefixes=[]))
         self.assertEqual((calls[0][:5], out[2]["key"]), (["gh", "issue", "create", "--repo", "example/acme"], "acme#181"))
+        self.assertTrue(calls[0][-1].endswith("Priority: P1"))  # the approved one, where a person reads it
         events.append(loops.make_event("unit.picked", "acme:fix/181-unit", "acme", {"branch": "fix/181-unit"}, "x", time.time() + 10))
         self.assertEqual([(u["unit"], u["loop"]) for u in loops.reduce(events, CONFIG)["units"]], [("acme#181", "inner")])
 
