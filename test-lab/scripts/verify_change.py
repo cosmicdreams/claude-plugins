@@ -130,18 +130,20 @@ def quarantined(check, cases, today=None):
     return active
 
 
-def fingerprint(text):
-    """An error message without what differs between two sites or runs: colours, hosts, folders and timings.
+def fingerprint(text, root=""):
+    """An error message without what differs between two sites or runs: colours, hosts, the checkout folder and timings.
 
     Page addresses stay: landing on another page is another failure."""
     text = re.sub(r"\x1b\[[0-9;]*m", "", str(text))
     text = re.sub(r"https?://[^/\s\"']+", "SITE", text)
-    text = re.sub(r"(?<![\w/])/(?:Users|private|tmp|var)/(?:[\w.@+-]+/)*", "PATH/", text)
+    for place in sorted({str(root), os.path.realpath(root)} if root else (), key=len, reverse=True):
+        text = re.sub(re.escape(place) + r"(?![\w.-])", "TREE", text)
+    text = re.sub(r"/(?:private/)?var/folders/[\w.+/-]+", "TEMPORARY", text)
     text = re.sub(r"\d+(?:\.\d+)?\s*m?s\b", "TIME", text)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def failing_cases(check, code, output):
+def failing_cases(check, code, output, root=""):
     """{case: fingerprint} of what failed, or None when the failure is not one that can be compared.
 
     A case that did not run is never comparable: two sites that both skip everything have proven nothing."""
@@ -164,7 +166,7 @@ def failing_cases(check, code, output):
             shot = next((a["path"] for a in results[0].get("attachments") or []
                          if a.get("name", "").endswith("-actual.png") and a.get("path")), None)
             failed[name] = "image:" + digest(Path(shot)) if shot else \
-                "error:" + fingerprint([e.get("message", "") for e in results[0].get("errors") or []])
+                "error:" + fingerprint([e.get("message", "") for e in results[0].get("errors") or []], root)
     else:
         if code not in (1, 2):
             return None
@@ -175,18 +177,18 @@ def failing_cases(check, code, output):
                 return None
             bad = [e for tag in ("failure", "error") for e in case.findall(tag)]
             if bad:
-                failed[name] = "error:" + fingerprint([e.get("type", "") + (e.text or "") for e in bad])
+                failed[name] = "error:" + fingerprint([e.get("type", "") + (e.text or "") for e in bad], root)
     if sorted(ran) != sorted(check["cases"]) or not failed or len(failed) == len(ran):
         return None
     return failed
 
 
-def judge(check, code, output, base=None, today=None):
+def judge(check, code, output, base=None, today=None, root=""):
     """Sort a failed check's cases into new, also on the base, and set aside. None when they cannot be compared."""
     if not check.get("compare") and not check.get("quarantine"):
         return None
     try:
-        failed = failing_cases(check, code, output)
+        failed = failing_cases(check, code, output, root)
     except ERRORS:
         return None
     if failed is None:
@@ -199,7 +201,7 @@ def judge(check, code, output, base=None, today=None):
             out = base / f"{index}.out"
             require(digest(out) == proof["checks"][index]["logs"][out.name], "base evidence changed")
             try:
-                before = failing_cases(check, proof["checks"][index]["code"], out) or {}
+                before = failing_cases(check, proof["checks"][index]["code"], out, proof["state"]["root"]) or {}
             except ERRORS:
                 before = {}
     aside = quarantined(check, check.get("cases", []), today)
@@ -326,7 +328,7 @@ def invoke(root, check, folder, index, fork, base=None):
                 raise
             inputs(root, check)
             row["status"] = assess(check, row["code"], out)
-            sorted_out = judge(check, row["code"], out, base) if row["status"] == "FAIL" else None
+            sorted_out = judge(check, row["code"], out, base, root=root) if row["status"] == "FAIL" else None
             if sorted_out:
                 row.update(sorted_out)
                 if not sorted_out["new"]:
@@ -378,7 +380,7 @@ def verify(folder, state, selected, uncovered):
             require(digest(path) == row["logs"][path.name], "evidence changed")
         if excused:
             # Judged again from the logs, so an ended quarantine or a changed base run no longer excuses anything.
-            again = judge(check, row["code"], folder / f"{i}.out", base)
+            again = judge(check, row["code"], folder / f"{i}.out", base, root=state["root"])
             require(again and not again["new"], "a failure is no longer excused: " + check["name"])
         else:
             require(assess(check, 0, folder / f"{i}.out") == "PASS", "invalid result")

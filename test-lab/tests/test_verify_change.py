@@ -118,12 +118,12 @@ class Compare(unittest.TestCase):
 
     def ran(self, text, code=1, check=None):
         (self.base / "0.out").write_text(text)
-        (self.base / "proof.json").write_text(json.dumps(dict(checks=[dict(
+        (self.base / "proof.json").write_text(json.dumps(dict(state=dict(root="/srv/base"), checks=[dict(
             name=(check or self.check)["name"], code=code, logs={"0.out": v.digest(self.base / "0.out")})])))
 
     def judge(self, text, code=1, check=None, **extra):
         self.out.write_text(text)
-        return v.judge(check or self.check, code, self.out, self.base, **extra)
+        return v.judge(check or self.check, code, self.out, self.base, root="/srv/fix", **extra)
 
     def test_same_image_is_known_and_another_image_is_new(self):
         shot = lambda name: ("differs", self.tmp / (name + ".png"))
@@ -142,9 +142,9 @@ class Compare(unittest.TestCase):
     def test_another_page_is_new_and_another_checkout_is_not(self):
         said = lambda tree, page: ("%s/t.spec.ts:3 expected /account/settings, got %s (https://a.test%s)" % (tree, page, page), None)
         rows = lambda error: playwright({"home": error, "about": "passed", "login": "passed"})
-        self.ran(rows(said("/Users/me/site/worktrees/base", "/account/login")))
-        self.assertEqual(self.judge(rows(said("/Users/me/site/worktrees/fix", "/account/login")))["new"], [])
-        self.assertEqual(self.judge(rows(said("/Users/me/site/worktrees/fix", "/account/logout")))["new"], ["visual/home"])
+        self.ran(rows(said("/srv/base", "/var/account/login")))
+        self.assertEqual(self.judge(rows(said("/srv/fix", "/var/account/login")))["new"], [])
+        self.assertEqual(self.judge(rows(said("/srv/fix", "/var/admin/login")))["new"], ["visual/home"])
 
     def test_nothing_is_excused_when_cases_did_not_run(self):
         bad = ("no login", None)
@@ -179,8 +179,8 @@ class Compare(unittest.TestCase):
         check = dict(name="unit", kind="junit", cases=["A/one", "A/two"], compare="base")
         xml = '<testsuite><testcase classname="A" name="one"><failure type="E">%s</failure></testcase>' \
               '<testcase classname="A" name="two"/></testsuite>'
-        self.ran(xml % "wrong in /var/www/a/x.php", 1, check)
-        self.assertEqual(self.judge(xml % "wrong in /var/www/b/x.php", 1, check)["known"], ["A/one"])
+        self.ran(xml % "wrong in /srv/base/x.php", 1, check)
+        self.assertEqual(self.judge(xml % "wrong in /srv/fix/x.php", 1, check)["known"], ["A/one"])
         self.assertEqual(self.judge(xml % "another", 1, check)["new"], ["A/one"])
         self.assertIsNone(self.judge(xml % "wrong", 255, check))
 
