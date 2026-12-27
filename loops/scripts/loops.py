@@ -1249,8 +1249,12 @@ def week_numbers(events, messages, now=None, days=7):
             signals.setdefault(e["subject"], moment(e))
         elif etype == "ticket.created" and data.get("signal") in signals:
             signals.setdefault(data.get("key"), signals[data["signal"]])
+            if "#" in str(data.get("key")):  # a branch names a GitHub issue by its number: fix/181-title
+                signals.setdefault((data.get("project"), data["key"].rpartition("#")[2]), signals[data["signal"]])
         elif etype == "pr.merged" and moment(e) >= start:
-            began = signals.get(data.get("key")) or signals.get(e["subject"])
+            number = re.match(r"[a-z]+/(\d+)\b", data.get("branch") or "")
+            began = signals.get(data.get("key")) or signals.get(e["subject"]) \
+                or (number and signals.get((data.get("project"), number.group(1))))
             if began:
                 merged.append(moment(e) - began)
     tried = [e for e in first.values() if moment(e) >= start]

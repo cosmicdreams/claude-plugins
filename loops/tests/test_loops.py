@@ -937,6 +937,10 @@ class WeekTests(unittest.TestCase):
         self.assertEqual(n["signal_to_merge_hours"], {"merged": 1, "middle": 24.0})
         self.assertEqual(n["stepped_in"], {"messages": 3, "threads": 2, "middle": 1.5})
         self.assertIn("1 of 2 branches passed", loops.week_text(n))
+        github = [ev("signal.received", "health:2", h(30)), ev("ticket.created", "health:2", h(29), key="acme#181", signal="health:2"),
+                  ev("pr.merged", "acme:fix/181-title", h(6), branch="fix/181-title"),
+                  ev("pr.merged", "acme:fix/182-other", h(6), branch="fix/182-other")]
+        self.assertEqual(loops.week_numbers(github, [], now)["signal_to_merge_hours"], {"merged": 1, "middle": 24.0})
         self.assertIn("no branch was proven", loops.week_text(loops.week_numbers([], [], now)))
 
 
