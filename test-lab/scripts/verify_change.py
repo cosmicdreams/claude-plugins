@@ -131,10 +131,12 @@ def quarantined(check, cases, today=None):
 
 
 def fingerprint(text):
-    """An error message without what differs between two sites or runs: colours, hosts, folders and timings."""
+    """An error message without what differs between two sites or runs: colours, hosts, folders and timings.
+
+    Page addresses stay: landing on another page is another failure."""
     text = re.sub(r"\x1b\[[0-9;]*m", "", str(text))
     text = re.sub(r"https?://[^/\s\"']+", "SITE", text)
-    text = re.sub(r"(?:/[\w.@+-]+){2,}", "PATH", text)
+    text = re.sub(r"(?<![\w/])/(?:Users|private|tmp|var)/(?:[\w.@+-]+/)*", "PATH/", text)
     text = re.sub(r"\d+(?:\.\d+)?\s*m?s\b", "TIME", text)
     return hashlib.sha256(text.encode()).hexdigest()
 

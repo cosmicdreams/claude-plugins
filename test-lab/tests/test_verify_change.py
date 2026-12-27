@@ -139,6 +139,13 @@ class Compare(unittest.TestCase):
         rows["home"] = ("expected 500", None)
         self.assertEqual(self.judge(playwright(rows))["new"], ["visual/home"])
 
+    def test_another_page_is_new_and_another_checkout_is_not(self):
+        said = lambda tree, page: ("%s/t.spec.ts:3 expected /account/settings, got %s (https://a.test%s)" % (tree, page, page), None)
+        rows = lambda error: playwright({"home": error, "about": "passed", "login": "passed"})
+        self.ran(rows(said("/Users/me/site/worktrees/base", "/account/login")))
+        self.assertEqual(self.judge(rows(said("/Users/me/site/worktrees/fix", "/account/login")))["new"], [])
+        self.assertEqual(self.judge(rows(said("/Users/me/site/worktrees/fix", "/account/logout")))["new"], ["visual/home"])
+
     def test_nothing_is_excused_when_cases_did_not_run(self):
         bad = ("no login", None)
         for rows in ({"home": bad, "about": "skipped", "login": "skipped"},   # setup failed, the rest never ran
