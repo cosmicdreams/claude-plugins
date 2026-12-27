@@ -25,7 +25,7 @@ def now():
 
 def git(tree, *args):
     return subprocess.check_output(["git", "-C", tree, *args], text=True,
-                                   stderr=subprocess.DEVNULL, timeout=3).strip()
+                                   stderr=subprocess.DEVNULL, timeout=10).strip()
 
 
 def shell_request(command):
@@ -71,6 +71,7 @@ PHRASE = re.compile(r"\bgh\b.*?\bpr" + OPTIONS + r"\s+(?:create|new)\b", re.S)  
 MERGE = re.compile(r"\bgh\b.*?\bpr" + OPTIONS + r"\s+merge\b", re.S)
 API_MERGE = re.compile(r"\bgh\b.*?\bapi\b.*?(?:/pulls/[^\s/]+/merge\b|"
                        r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b)", re.S)
+# Each step gets longer than it needs, because a busy machine is slow; the whole decision still ends in time.
 SECONDS = 25  # for the whole decision, under the hook's 30: a hook that times out lets the request through
 
 
@@ -182,7 +183,7 @@ def pull_request(selector, repo):
     """The branch, target and head commit GitHub would merge."""
     raw = subprocess.run(["gh", "pr", "view", str(selector), "--repo", repo,
                           "--json", "headRefName,baseRefName,headRefOid"],
-                         capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+                         capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
     require(raw.returncode == 0, "GitHub did not say what this pull request would merge; try again")
     facts = json.loads(raw.stdout)
     return facts["headRefName"], facts["baseRefName"], facts["headRefOid"]
@@ -250,7 +251,7 @@ def proven(entry, tree, base):
             "profile changed since review")
     result = subprocess.run([sys.executable, "-I", RUNNER, "--tree", tree, "--profile", profile,
                              "--base", "refs/remotes/origin/" + base, "--verify", receipt, "--delivery"],
-                            capture_output=True, timeout=6)
+                            capture_output=True, timeout=15)
     if result.returncode:
         diagnostic = result.stderr.decode(errors="replace").strip()
         if diagnostic.startswith(("UNVERIFIED | conflicting clean", "UNVERIFIED | a newer attempt")):

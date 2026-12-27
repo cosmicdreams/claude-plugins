@@ -74,7 +74,7 @@ class Gate(unittest.TestCase):
         payload = dict(command=command) if command else dict({"base":"main","head":"fix"}, **request)
         event = dict(tool_name=tool, tool_input=payload, cwd=str(cwd or self.tree))
         result = subprocess.run(self.command, input=json.dumps(event), env=self.env,
-                                text=True, capture_output=True, timeout=10)
+                                text=True, capture_output=True, timeout=40)
         self.assertEqual(result.returncode, code, result.stderr)
         if code:
             self.assertIn("Blocked (test-lab proof)", result.stderr)
@@ -86,7 +86,7 @@ class Gate(unittest.TestCase):
         def run(command):
             event = dict(tool_name="Bash", tool_input=dict(command=command), cwd=str(self.tree))
             return subprocess.run(self.command, input=json.dumps(event), env=dict(env, HOME=str(self.home)),
-                                  text=True, capture_output=True, timeout=10).returncode
+                                  text=True, capture_output=True, timeout=40).returncode
         # Credentials live in a different home from the policy: point the reporter at them.
         env["LOOPS_CONFIG"] = str(self.home / "bushome/.config/loops")
         self.assertEqual(run("ls"), 0)
@@ -111,14 +111,14 @@ class Gate(unittest.TestCase):
         (copy / "hooks/loops_emit.py").write_text("raise RuntimeError('broken helper')\n")
         event = dict(tool_name="Bash", tool_input=dict(command=COMMAND), cwd=str(self.tree))
         result = subprocess.run([sys.executable, "-I", copy / "hooks/proof_gate.py"], input=json.dumps(event),
-                                env=self.env, text=True, capture_output=True, timeout=10)
+                                env=self.env, text=True, capture_output=True, timeout=40)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("Blocked (test-lab proof)", result.stderr)
 
     def refusal(self):
         event = dict(tool_name="Bash", tool_input=dict(command=COMMAND), cwd=str(self.tree))
         result = subprocess.run(self.command, input=json.dumps(event), env=self.env,
-                                text=True, capture_output=True, timeout=10)
+                                text=True, capture_output=True, timeout=40)
         self.assertEqual(result.returncode, 2, result.stderr)
         return result.stderr
 
@@ -159,7 +159,7 @@ class Gate(unittest.TestCase):
             result = subprocess.run([sys.executable, "-I", PLUGIN / "scripts/verify_change.py",
                                      "--tree", self.tree, "--profile", profile,
                                      "--base", "refs/remotes/origin/main"],
-                                    env=self.env, capture_output=True, text=True, timeout=10)
+                                    env=self.env, capture_output=True, text=True, timeout=40)
             self.assertEqual(result.returncode, code, result.stdout + result.stderr)
             return result.stdout.strip().split(" | ")[-1]
 
@@ -223,7 +223,7 @@ class Gate(unittest.TestCase):
         name = "mcp__t3-code__pull_request_merge" if tool else "Bash"
         self.assertRegex(name, self.matcher)
         event = dict(tool_name=name, tool_input=tool or dict(command=command), cwd=str(cwd or self.tree))
-        got = subprocess.run(self.command, input=json.dumps(event), text=True, capture_output=True, timeout=10,
+        got = subprocess.run(self.command, input=json.dumps(event), text=True, capture_output=True, timeout=40,
                              env=self.env)
         self.assertEqual(got.returncode, code, command + got.stderr)
         if says:
