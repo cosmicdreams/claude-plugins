@@ -23,7 +23,9 @@ class Gate(unittest.TestCase):
         cls.home = Path(tmp.name).resolve()
         cls.workspace = cls.home / "site"
         cls.tree = cls.workspace / "worktrees/fix"
-        cls.env = dict(os.environ, HOME=str(cls.home), GH_HOST="github.com")
+        # A stand-in gh goes in bin when a test needs GitHub to answer; the bus service sees the same PATH.
+        cls.env = dict(os.environ, HOME=str(cls.home), GH_HOST="github.com",
+                       PATH=str(cls.home / "bin") + os.pathsep + os.environ["PATH"])
         cls.policy = cls.home / ".config/test-lab/projects.json"
         cls.policy.parent.mkdir(parents=True)
         cls.profile = cls.home / "profile.json"
@@ -198,6 +200,68 @@ class Gate(unittest.TestCase):
         self.invoke(2, None)
         self.use_default(receipt="/tmp/elsewhere")
         self.invoke(2)
+
+    def merge(self, code, command="gh pr merge 7 --repo example/site --squash", cwd=None, head="fix", base="main",
+              sha=None, says=None, **tool):
+        """Ask to merge pull request 7, with GitHub answered by a stand-in gh."""
+        folder = self.home / "bin"
+        folder.mkdir(exist_ok=True)
+        now = subprocess.check_output(["git", "-C", self.tree, "rev-parse", "HEAD"], text=True).strip()
+        (folder / "gh").write_text("#!/bin/sh\ncat <<'E'\n" + json.dumps(
+            dict(headRefName=head, baseRefName=base, headRefOid=sha or now)) + "\nE\n")
+        (folder / "gh").chmod(0o755)
+        name = "mcp__t3-code__pull_request_merge" if tool else "Bash"
+        self.assertRegex(name, self.matcher)
+        event = dict(tool_name=name, tool_input=tool or dict(command=command), cwd=str(cwd or self.tree))
+        got = subprocess.run(self.command, input=json.dumps(event), text=True, capture_output=True, timeout=10,
+                             env=self.env)
+        self.assertEqual(got.returncode, code, command + got.stderr)
+        if says:
+            self.assertIn(says, got.stderr)
+
+    def test_merging_needs_the_same_proof(self):
+        """Two client pull requests merged on 2026-12-18 with no passing proof."""
+        self.merge(0)
+        self.merge(0, number=7, expectedHeadSha="x")
+        self.merge(2, sha="0" * 40, says="not the one in fix")
+        self.entry["receipt"] = str(self.home / "none")
+        self.save()
+        self.merge(2, says="no passing proof of this commit")
+        self.merge(2, number=7, expectedHeadSha="x")
+        self.merge(2, cwd=self.home, says="no passing proof")
+        self.merge(2, number=7, repository="example/site", expectedHeadSha="x")
+
+    def test_merges_the_gate_cannot_read_are_refused(self):
+        for command in ("gh pr merge", "gh pr merge 7", "gh pr merge 7 --repo example/site --admin",
+                        "true && gh pr merge 7 --repo example/site", "gh pr merge $N --repo example/site",
+                        "gh api -X PUT repos/example/site/pulls/7/merge"):
+            self.merge(2, command)
+        self.merge(2, number=7, stack=True, expectedHeadSha="x")
+
+    def test_merges_outside_the_policy_pass(self):
+        self.merge(0, head="unlisted")
+        self.merge(0, "gh pr merge 7 --repo other/place --squash", cwd=self.home)
+        self.merge(0, "gh pr merge --help")
+        self.merge(0, "git commit -m 'explain gh pr merge'")
+        self.merge(0, "gh pr view 7 --repo example/site")
+
+    def test_a_status_is_posted_only_for_a_deliverable_proof(self):
+        fake = self.home / "poster"
+        fake.mkdir(exist_ok=True)
+        (fake / "gh").write_text('#!/bin/sh\necho "$@" >> ' + str(fake / "log") + "\n")
+        (fake / "gh").chmod(0o755)
+        profile = self.home / "poster.json"  # its own profile, so the shared receipt stays the latest of its kind
+        profile.write_text(self.profile.read_text() + " ")
+        argv = [sys.executable, "-I", PLUGIN / "scripts/post_status.py", "--tree", self.tree, "--profile", profile]
+        env = dict(self.env, PATH=str(fake) + os.pathsep + self.env["PATH"])
+        subprocess.run([sys.executable, "-I", PLUGIN / "scripts/verify_change.py", "--tree", self.tree, "--profile",
+                        profile, "--base", "refs/remotes/origin/main"], env=env, check=True, capture_output=True)
+        good = subprocess.run([*argv, "--base", "refs/remotes/origin/main"], env=env, capture_output=True, text=True)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertIn("state=success", (fake / "log").read_text())
+        (fake / "log").unlink()
+        bad = subprocess.run([*argv, "--base", "HEAD"], env=env, capture_output=True, text=True)
+        self.assertEqual((bad.returncode, (fake / "log").exists()), (2, False))
 
     def test_missing_and_wrong_profile(self):
         self.entry["receipt"] = str(self.home / "absent")

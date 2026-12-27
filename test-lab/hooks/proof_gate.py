@@ -66,6 +66,8 @@ def explicit_repositories(command):
 
 
 PHRASE = re.compile(r"\bgh\b.*?\bpr\s+create\b", re.S)
+MERGE = re.compile(r"\bgh\b.*?\bpr\s+merge\b", re.S)
+API_MERGE = re.compile(r"\bgh\b.*?\bapi\b.*?/pulls/[^\s/]+/merge\b", re.S)
 
 
 def mentions_only(words):
@@ -75,9 +77,9 @@ def mentions_only(words):
     return words[0] == "git" and words[1:2] == ["commit"]
 
 
-def is_request(cmd):
+def is_request(cmd, phrase=PHRASE, verb="create"):
     """Fail closed. A mention passes only as quoted data in one echo, printf or git commit."""
-    if not PHRASE.search(cmd):
+    if not phrase.search(cmd):
         return False
     if any(c in cmd for c in "$`\n\r#{}"):
         # Substitution or indirection could run or hide the request. A newline starts another
@@ -91,13 +93,13 @@ def is_request(cmd):
     except ValueError:
         return True  # Unparseable.
     for i, word in enumerate(words):
-        if Path(word).name == "gh" and ["pr", "create"] in (words[j:j+2] for j in range(i+1, len(words))):
-            return True  # A gh word followed by pr create is a request wherever it appears.
+        if Path(word).name == "gh" and ["pr", verb] in (words[j:j+2] for j in range(i+1, len(words))):
+            return True  # A gh word followed by the subcommand is a request wherever it appears.
     # One simple command only: no pipes, lists, subshells or input. Output to a file is data.
     if any(set(w) <= set(";&|()<>") and w not in (">", ">>") for w in words):
         return True
     # If no single word holds the phrase, it spans words (an alias or other indirection).
-    return not (mentions_only(words) and any(PHRASE.search(w) for w in words))
+    return not (mentions_only(words) and any(phrase.search(w) for w in words))
 
 
 def default_entry(default, workspace, head, base):
@@ -118,8 +120,114 @@ def default_entry(default, workspace, head, base):
                 receipt="latest")
 
 
+def is_merge_request(event):
+    """True when the tool call would merge a pull request."""
+    tool = event["tool_name"]
+    if tool == "Bash":
+        cmd = event["tool_input"]["command"].replace("\\\n", "")
+        if re.fullmatch(r"gh[ \t]+pr[ \t]+merge[ \t]+(?:--help|-h)", cmd.strip()):
+            return False
+        return is_request(cmd, MERGE, "merge") or is_request(cmd, API_MERGE, "merge")
+    return tool == "pull_request_merge" or tool.endswith("__pull_request_merge")
+
+
+def merge_target(cmd):
+    """(selector, repository) of one literal gh pr merge command."""
+    words = shlex.split(cmd)
+    require(len(words) >= 3 and Path(words[0]).name == "gh" and words[1:3] == ["pr", "merge"]
+            and not any(c in cmd for c in "\n`$;&|<>"),
+            "run gh pr merge directly, as one command, with the pull request number and --repo")
+    selector, repo, args = "", "", iter(words[3:])
+    for word in args:
+        key, sep, value = word.partition("=")
+        if key in ("--repo", "-R"):
+            repo = value if sep else next(args, "")
+        elif key in ("--body", "-b", "--body-file", "-F", "--subject", "-t", "--author-email", "-A",
+                     "--match-head-commit"):
+            if not sep:
+                next(args, "")
+        elif not word.startswith("-"):
+            require(not selector, "name one pull request")
+            selector = word
+        else:
+            require(key in ("--merge", "-m", "--squash", "-s", "--rebase", "-r", "--delete-branch", "-d", "--auto"),
+                    "unsupported gh pr merge option " + key)
+    require(selector and repo, "name the pull request and its --repo")
+    return selector, repo
+
+
+def pull_request(selector, repo):
+    """The branch, target and head commit GitHub would merge."""
+    raw = subprocess.run(["gh", "pr", "view", str(selector), "--repo", repo,
+                          "--json", "headRefName,baseRefName,headRefOid"],
+                         capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
+    require(raw.returncode == 0, "GitHub did not say what this pull request would merge; try again")
+    facts = json.loads(raw.stdout)
+    return facts["headRefName"], facts["baseRefName"], facts["headRefOid"]
+
+
+def check_merge(event, policy, seen):
+    """Merging needs the proof that opening needed, for the commit GitHub would merge."""
+    shell, data = event["tool_name"] == "Bash", event["tool_input"]
+    cmd = data["command"].replace("\\\n", "") if shell else ""
+    cwd = Path(event["cwd"]).resolve(strict=True)
+    projects = json.loads(policy.read_text())
+    require(isinstance(projects, dict), "expected a workspace map")
+    inside = [Path(p) for p in projects if cwd.is_relative_to(Path(p))]
+    workspace = max(inside, key=lambda p: len(p.parts)) if inside else None
+    named = list(explicit_repositories(cmd)) if shell else \
+        [str(data["repository"]).casefold()] if data.get("repository") else []
+    if named:  # the repository named decides, not the folder the command runs in
+        workspace = next((Path(p) for p, entry in projects.items() if entry["repo"].casefold() in named), None)
+    if workspace is None:
+        return
+    project = projects[str(workspace)]
+    if shell:
+        selector, repo = merge_target(cmd)
+        require(repo.casefold().removeprefix("github.com/") == project["repo"].casefold(), "name one repository")
+    else:
+        require(not data.get("environmentId") and not data.get("stack"),
+                "merge one pull request at a time, from this machine")
+        selector = data.get("number") or git(cwd, "branch", "--show-current")
+    head, base, sha = pull_request(selector, project["repo"])
+    entry = project["branches"].get(head)
+    if entry is None and "default" not in project:
+        return  # this workspace proves only the branches it lists
+    seen.update(request=True, workspace=workspace, head=head, base=base, merge=True)
+    if entry is None:
+        entry = default_entry(project["default"], workspace, head, base)
+    tree = Path(entry["tree"]).resolve(strict=True)
+    require(tree.is_relative_to(workspace) and tree != workspace, "unexpected candidate checkout")
+    seen.update(sha=git(tree, "rev-parse", "HEAD"), observed_at=now())
+    require(seen["sha"] == sha, "the pull request's commit is not the one in " + tree.name +
+            ": update that checkout, prove it, then merge")
+    # A stacked branch is re-targeted as the ones below it merge; its proof must be for the current target.
+    proven(entry, tree, base)
+
+
+def proven(entry, tree, base):
+    """Refuse unless the entry's receipt is current, clean and for this target."""
+    profile = Path(entry["profile"])
+    receipt = Path(entry.get("receipt") or "latest")
+    require(profile.is_absolute() and (receipt.is_absolute() or str(receipt) == "latest"),
+            "use absolute evidence paths")
+    require(hashlib.sha256(profile.read_bytes()).hexdigest() == entry["sha256"],
+            "profile changed since review")
+    result = subprocess.run([sys.executable, "-I", RUNNER, "--tree", tree, "--profile", profile,
+                             "--base", "refs/remotes/origin/" + base, "--verify", receipt, "--delivery"],
+                            capture_output=True, timeout=6)
+    if result.returncode:
+        diagnostic = result.stderr.decode(errors="replace").strip()
+        if diagnostic.startswith(("UNVERIFIED | conflicting clean", "UNVERIFIED | a newer attempt")):
+            raise ValueError(diagnostic[:300])
+        raise ValueError("no passing proof of this commit. Run verify_change.py in " + Path(tree).name +
+                         ", then ask again")
+
+
 def is_pr_request(event):
-    """True when the tool call would open a pull request, so the gate must decide."""
+    """True when the tool call would open or merge a pull request, so the gate must decide."""
+    if is_merge_request(event):
+        return True
     tool = event["tool_name"]
     if tool == "Bash":
         cmd = event["tool_input"]["command"].replace("\\\n", "")
@@ -132,6 +240,8 @@ def check(event, policy, seen=None):
     seen = {} if seen is None else seen
     if not is_pr_request(event):
         return
+    if is_merge_request(event):
+        return check_merge(event, policy, seen)
     seen["request"] = True
     shell = event["tool_name"] == "Bash"
     data = event["tool_input"]
@@ -186,26 +296,15 @@ def check(event, policy, seen=None):
     else:
         require(not request.get("environmentId") and not request.get("private"),
                 "cross-environment or private delivery needs separate verification")
-    profile = Path(entry["profile"])
-    receipt = Path(entry["receipt"])
-    require(profile.is_absolute() and (receipt.is_absolute() or entry["receipt"] == "latest"),
-            "use absolute evidence paths")
-    require(hashlib.sha256(profile.read_bytes()).hexdigest() == entry["sha256"],
-            "profile changed since review")
-    result = subprocess.run([sys.executable, "-I", RUNNER, "--tree", tree, "--profile", profile,
-                             "--base", "refs/remotes/origin/" + base, "--verify", receipt, "--delivery"],
-                            capture_output=True, timeout=6)
-    if result.returncode:
-        diagnostic = result.stderr.decode(errors="replace").strip()
-        if diagnostic.startswith(("UNVERIFIED | conflicting clean", "UNVERIFIED | a newer attempt")):
-            raise ValueError(diagnostic[:300])
-        raise ValueError("missing, stale or unsuccessful proof. Check verify_change.py --verify with --delivery")
+    proven(entry, tree, base)
 
 
 def report(seen, allowed, reason=""):
     """Tell the loops bus what the gate decided, when the request belongs to an enrolled workspace."""
     if not seen.get("request") or not seen.get("workspace"):
         return
+    if seen.get("merge") and allowed:
+        return  # the merge itself is what happens next; it is reported when GitHub records it
     try:
         from loops_emit import emit
     except ImportError:

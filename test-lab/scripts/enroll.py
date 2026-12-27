@@ -64,7 +64,7 @@ def codex_hooks(workspace):
     path = workspace / ".codex/hooks.json"
     command = f"{sys.executable} -I {GATE}"
     wanted = {"description": "test-lab proof gate", "hooks": {"PreToolUse": [{
-        "matcher": "^(Bash|mcp__.*__pull_request_create|pull_request_create)$",
+        "matcher": "^(Bash|mcp__.*__pull_request_(create|merge)|pull_request_(create|merge))$",
         "hooks": [{"type": "command", "command": command, "timeout": 10}]}]}}
     if path.exists():
         if command in path.read_text():
