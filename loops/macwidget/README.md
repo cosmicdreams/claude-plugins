@@ -7,7 +7,9 @@ An Extra Large desktop widget that draws the inner and outer loops, and a menu b
 
 Build (Xcode installed; no Apple ID needed, it signs to run locally):
 
-    brew install xcodegen
-    xcodegen generate
-    DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project LoopsWidget.xcodeproj -scheme Loops -configuration Release -derivedDataPath build build
-    cp -R build/Build/Products/Release/Loops.app /Applications/ && open /Applications/Loops.app
+```sh
+brew install xcodegen
+xcodegen generate
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project LoopsWidget.xcodeproj -scheme Loops -configuration Release -derivedDataPath build build
+cp -R build/Build/Products/Release/Loops.app /Applications/ && open /Applications/Loops.app
+```
