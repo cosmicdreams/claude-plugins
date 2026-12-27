@@ -47,7 +47,8 @@ class BusGate(base.Gate):
         cls.service = subprocess.Popen([NATS, "reply", "loops.gate.>", "--command", shlex.join(cls.decider)],
                                        env=cls.nats_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cls.addClassCleanup(cls.service.kill)
-        for _ in range(50):
+        deadline = time.monotonic() + 60  # by the clock: a busy machine starts it slowly
+        while time.monotonic() < deadline:
             probe = subprocess.run([NATS, "request", "--raw", "--timeout", "1s", "loops.gate.probe.pr.requested",
                                     json.dumps({"event": {"tool_name": "Read", "tool_input": {}, "cwd": "/"}})],
                                    env=cls.nats_env, capture_output=True, text=True)
