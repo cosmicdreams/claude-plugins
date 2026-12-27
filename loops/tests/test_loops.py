@@ -858,6 +858,88 @@ class SentBackTests(unittest.TestCase):
         self.assertNotIn("lint", text)
 
 
+class PlantedProblemTests(unittest.TestCase):
+    """Each detector was given a real problem on 2026-12-26; these are the lines it saw."""
+
+    def test_one_php_error_logged_twice_is_one_signal(self):
+        said = "PHP Fatal error:  Uncaught Error: Call to undefined function loops_planted_problem()"
+        log = ("NOTICE: PHP message: " + said + " in /var/www/html/docroot/x.php:1\n"
+               "[Sat Dec 26 20:20:30.071885 2026] [proxy_fcgi:error] [pid 2000:tid 2052] [client 172.18.0.7:52522] AH01071: "
+               "Got error 'PHP message: " + said + " in /var/www/html/docroot/x.php:1\\nStack trace:\\n#0 {main}'\n"
+               "[Sat Dec 26 20:21:30.071885 2026] [core:error] [pid 7] AH00124: too many redirects\n")
+        def runner(argv, cwd=None):
+            return json.dumps({"raw": [{"name": "acme", "approot": "/tmp/acme/w", "status": "running"}]}) if argv[1] == "list" else log
+        events = loops.import_ddev([PROJECT], runner)
+        self.assertEqual([e["data"]["title"] for e in events],
+                         ["DDEV acme: PHP Fatal error: Uncaught Error: Call to undefined function loops_planted_problem()",
+                          "DDEV acme: AH00124: too many redirects"])
+
+    def test_the_drover_messages_already_in_slack_are_found(self):
+        raw = json.dumps({"messages": [{"ts": "1776800000.000100", "content": "[drover] New error: table missing\nProject: ACME"},
+                                       {"ts": "1776800001.000100", "content": "drover:setup finished"}]})
+        found = loops.import_slack({"workspace": "w", "channel": "D1", "match": r"^(loop\b|\[drover\])"}, 0, {"acme"}, lambda argv: raw)
+        self.assertEqual([(e["data"]["project"], e["data"]["title"]) for e in found], [("acme", "[drover] New error: table missing")])
+
+
+def history(folder, rows):
+    import contextlib, sqlite3
+    path = Path(folder) / "t3.sqlite"
+    with contextlib.closing(sqlite3.connect(path)) as db:
+        db.execute("create table orchestration_v2_projection_messages (thread_id, role, created_at, payload_json)")
+        db.execute("create table orchestration_v2_projection_threads (thread_id, title)")
+        for thread, when, text, by in rows:
+            db.execute("insert into orchestration_v2_projection_messages values (?, 'user', ?, ?)",
+                       (thread, at(when), json.dumps({"createdBy": by, "creationSource": "web", "text": text})))
+            db.execute("insert into orchestration_v2_projection_threads values (?, ?)", (thread, "Thread " + thread))
+        db.commit()
+    return path
+
+
+class HabitTests(unittest.TestCase):
+    def test_a_correction_in_five_threads_is_one_signal_without_its_words(self):
+        now = time.time()
+        rows = [(str(n), now - 60 * n - 60, "why did you delete secret-client-thing", "user") for n in range(5)]
+        with tempfile.TemporaryDirectory() as tmp:
+            few = loops.import_habits(now, history(tmp, rows[:4] + [("9", now - 60, "why did you", "agent")]))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = history(tmp, rows + rows[:1])
+            events, again = loops.import_habits(now, path), loops.import_habits(now + 1, path)
+        self.assertEqual((few, len(events), events[0]["id"]), ([], 1, again[0]["id"]))
+        self.assertEqual(events[0]["data"]["title"], "You corrected an agent in 5 threads in a week")
+        self.assertNotIn("secret-client-thing", json.dumps(events))
+        self.assertIn("Thread 3", events[0]["data"]["detail"])
+        project = dict(PROJECT, slug="claude-plugins", prefixes=[])
+        with mock.patch.object(loops, "steps_config", lambda: CONFIG), mock.patch.object(loops, "projects", lambda: [project]):
+            state = loops.reduce(events, CONFIG)
+            draft = loops.outer_step("draft", events[0]["subject"], state=state)
+        self.assertNotIn("Thread 3", json.dumps(draft))  # the tracker is public
+
+    def test_a_missing_history_is_an_error_not_silence(self):
+        with self.assertRaises(OSError):
+            loops.import_habits(path="/nonexistent/t3.sqlite")
+
+
+class WeekTests(unittest.TestCase):
+    def test_the_four_numbers(self):
+        now = time.time()
+        h = lambda hours: now - hours * 3600
+        events = [ev("proof.finished", "A", h(20), branch="a", held=True), ev("proof.finished", "A", h(19), branch="a", held=False),
+                  ev("proof.finished", "B", h(18), branch="b", held=False), ev("proof.finished", "C", h(900), branch="c", held=True),
+                  ev("proof.finished", "C", h(5), branch="c", held=False),
+                  ev("pr.refused", "A", h(18), branch="a", sha="1"), ev("pr.allowed", "A", h(17), branch="a", sha="1"),
+                  ev("pr.refused", "B", h(17), branch="b", sha="2"), ev("pr.allowed", "B", h(16), branch="b", sha="3"),
+                  ev("signal.received", "health:1", h(30)), ev("ticket.created", "health:1", h(29), key="ACME-1", signal="health:1"),
+                  ev("pr.merged", "ACME-1", h(6), branch="a", key="ACME-1")]
+        messages = [("t1", "", h(400), "start"), ("t1", "", h(10), "more"), ("t2", "", h(9), "start"), ("t2", "", h(8), "x"), ("t2", "", h(7), "y")]
+        n = loops.week_numbers(events, messages, now)
+        self.assertEqual(n["proofs"], {"branches": 2, "passed_first_try": 1})
+        self.assertEqual(n["refusals"], {"count": 2, "same_commit_later_allowed": 1})
+        self.assertEqual(n["signal_to_merge_hours"], {"merged": 1, "middle": 24.0})
+        self.assertEqual(n["stepped_in"], {"messages": 3, "threads": 2, "middle": 1.5})
+        self.assertIn("1 of 2 branches passed", loops.week_text(n))
+        self.assertIn("no branch was proven", loops.week_text(loops.week_numbers([], [], now)))
+
+
 @unittest.skipUnless(shutil.which("nats-server") and shutil.which("nats"), "needs nats-server and nats")
 class HistoryTests(unittest.TestCase):
     """A real NATS server on a spare port: the history is long, and source runs do not fill it."""
