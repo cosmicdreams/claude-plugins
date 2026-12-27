@@ -246,13 +246,17 @@ class Gate(unittest.TestCase):
                         "true && gh pr merge 7 --repo example/site", "gh pr merge $N --repo example/site",
                         "gh api -X PUT repos/example/site/pulls/7/merge",
                         "gh pr -R example/site merge 7", "gh pr --repo=example/site merge 7 --squash",
-                        "gh pr 'merge' 7 --repo example/site",
+                        "gh pr 'merge' 7 --repo example/site", "gh pr $'merge' 7 --repo example/site",
+                        "gh pr merge 7 --repo example/site --match-head-commit SHA -b {x,--admin}",
+                        "gh pr merge 7 --repo example/site --repo other/place",
+                        "gh pr merge 7 --repo example/site --squash #--match-head-commit SHA",
                         "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}'",
                         "gh pr merge https://github.com/example/site/pull/7 --repo other/place",
                         "gh pr merge fix --repo example/site", "cd " + str(self.tree) + " && gh pr merge 7"):
             for cwd in (self.tree, self.home):  # another folder is no way around it
                 self.merge(2, command, cwd=cwd)
         self.merge(2, number=7, stack=True, expectedHeadSha="x")
+        self.merge(2, number=7, repository="https://github.com/example/site/pull/7", expectedHeadSha="x", cwd=self.home)
 
     def test_a_merge_is_tied_to_the_proven_commit(self):
         plain = "gh pr merge 7 --repo example/site --squash"
@@ -264,6 +268,12 @@ class Gate(unittest.TestCase):
         for form in ("https://github.com/Example/Site", "github.com/example/site", "git@github.com:example/site.git"):
             self.merge(2, "gh pr merge 7 --squash --repo " + form, cwd=self.home, says="--match-head-commit")
             self.merge(0, "gh pr merge 7 --squash --match-head-commit SHA --repo " + form, cwd=self.home)
+
+    def test_quoted_text_is_not_mistaken_for_shell_syntax(self):
+        self.merge(0, "gh pr merge 7 --repo example/site --match-head-commit SHA -t 'feat!: list [a] {b} (#7)'")
+
+    def test_the_new_alias_is_a_request_too(self):
+        self.merge(2, "gh pr new --repo example/site --title x --body y")
 
     def test_the_gate_refuses_before_the_hook_would_time_out(self):
         gate = load_gate()

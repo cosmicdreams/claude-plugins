@@ -67,7 +67,7 @@ def explicit_repositories(command):
 
 
 OPTIONS = r"(?:\s+-\S+(?:\s+[^\s-]\S*)?)*"  # gh takes options between pr and the subcommand
-PHRASE = re.compile(r"\bgh\b.*?\bpr" + OPTIONS + r"\s+create\b", re.S)
+PHRASE = re.compile(r"\bgh\b.*?\bpr" + OPTIONS + r"\s+(?:create|new)\b", re.S)  # new is gh's own alias
 MERGE = re.compile(r"\bgh\b.*?\bpr" + OPTIONS + r"\s+merge\b", re.S)
 API_MERGE = re.compile(r"\bgh\b.*?\bapi\b.*?(?:/pulls/[^\s/]+/merge\b|"
                        r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b)", re.S)
@@ -81,9 +81,9 @@ def mentions_only(words):
     return words[0] == "git" and words[1:2] == ["commit"]
 
 
-def is_request(cmd, phrase=PHRASE, verb="create"):
+def is_request(cmd, phrase=PHRASE, verb="(?:create|new)"):
     """Fail closed. A mention passes only as quoted data in one echo, printf or git commit."""
-    if not phrase.search(cmd) and not phrase.search(re.sub(r"[\"'\\]", "", cmd)):
+    if not phrase.search(cmd) and not phrase.search(re.sub(r"\$(?=['\"])|[\"'\\]", "", cmd)):
         return False
     if any(c in cmd for c in "$`\n\r#{}"):
         # Substitution or indirection could run or hide the request. A newline starts another
@@ -149,6 +149,12 @@ def merge_target(cmd):
     require(len(words) >= 3 and Path(words[0]).name == "gh" and words[1:3] == ["pr", "merge"]
             and not any(c in cmd for c in "\n`$;&|<>"),
             "run gh pr merge directly, as one command, with the pull request number and --repo")
+    # Outside quotes the shell would expand these into other words than the ones read here.
+    require(not re.search(r"[{}*?\[\]~!\r]|(?:^|\s)#", re.sub(r"'[^']*'|\"[^\"\\]*\"", "q", cmd)),
+            "quote or remove the shell characters in this merge command")
+    named = [w.partition("=")[0] for w in words]
+    require(named.count("--repo") + named.count("-R") == 1 and named.count("--match-head-commit") < 2,
+            "name --repo once, and --match-head-commit once")
     selector, repo, expected, auto, args = "", "", "", False, iter(words[3:])
     for word in args:
         key, sep, value = word.partition("=")
@@ -196,7 +202,10 @@ def check_merge(event, policy, seen):
         selector, repo, expected, auto = merge_target(cmd)
     else:
         repo, expected, auto = data.get("repository") or "", data.get("expectedHeadSha"), data.get("auto")
-        require(not repo or plain_repository(repo) or not workspace, "name the repository as OWNER/REPO")
+        # A name that is not OWNER/REPO can be another host's; refuse it here, or where it mentions an enrolled one.
+        require(not repo or plain_repository(repo) or not workspace and not any(
+            entry["repo"].casefold() in str(repo).casefold() for entry in projects.values()),
+            "name the repository as OWNER/REPO")
         repo = plain_repository(repo) if repo else projects[str(workspace)]["repo"].casefold() if workspace else ""
     if workspace is None or projects[str(workspace)]["repo"].casefold() != repo:
         # The repository named decides, not the folder the command runs in.
