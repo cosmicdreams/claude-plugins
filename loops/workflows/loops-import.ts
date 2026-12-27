@@ -49,7 +49,7 @@ workflow(
     const out = yield* step("import", { returns: Published }, Effect.map(loops(["import", "--days", "2"]), lastJson));
     const after = yield* step("count-after", { returns: Counts }, counts);
     const back = yield* step("sent-back", { returns: Schema.Array(Back) }, Effect.map(loops(["rework"]), lastJson));
-    for (const b of back.filter((b) => b.new && b.t3_project).slice(0, 2)) {
+    for (const b of back.filter((b) => b.new && b.t3_project)) {
       yield* step(`ask about ${b.key}`, { returns: Schema.Boolean }, startRework(b));
     }
     const failed = out.failed.length ? ` · failed: ${out.failed.join(", ")}` : "";
