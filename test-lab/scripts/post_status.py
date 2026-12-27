@@ -24,7 +24,8 @@ CONTEXT = "test-lab/proof"
 
 
 def require_enrolled(root, profile, base):
-    """Refuse unless this is the reviewed profile of the checkout's branch, unchanged, for a target it may be used on."""
+    """The enrolled repository. Refuse unless this is the reviewed profile of the checkout's branch, unchanged, for a
+    target it may be used on."""
     projects = json.loads(POLICY.read_text())
     inside = [Path(p) for p in projects if root.is_relative_to(Path(p))]
     require(inside, "this checkout is in no enrolled workspace")
@@ -37,6 +38,7 @@ def require_enrolled(root, profile, base):
         entry = default_entry(project["default"], workspace, branch, target)
     require(allowed_target(project, entry, target), "no reviewed profile for this branch and target")
     require(hashlib.sha256(profile.read_bytes()).hexdigest() == entry["sha256"], "this is not the profile enrolled for the branch")
+    return project["repo"]
 
 
 def main(argv=None, run=subprocess.run):
@@ -46,7 +48,7 @@ def main(argv=None, run=subprocess.run):
     parser.add_argument("--base", required=True)
     args = parser.parse_args(argv)
     root = Path(git(args.tree, "rev-parse", "--show-toplevel")).resolve()
-    require_enrolled(root, args.profile, args.base)
+    repo = require_enrolled(root, args.profile, args.base)
     config = json.loads(args.profile.read_bytes())
     state = snapshot(root, args.base, args.profile)
     selected, uncovered = select(config, state["files"])
@@ -56,7 +58,7 @@ def main(argv=None, run=subprocess.run):
     check_delivery(folder, state)
     origin = git(root, "remote", "get-url", "origin").removesuffix(".git")
     match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([\w.-]+/[\w.-]+)", origin)
-    require(match, "origin is not a GitHub repository")
+    require(match and match.group(1).casefold() == repo.casefold(), "origin is not the enrolled GitHub repository")
     said = json.loads((folder / "proof.json").read_text())["reason"][:140]
     done = run(["gh", "api", "--silent", "-X", "POST", f"repos/{match.group(1)}/statuses/{state['head']}",
                 "-f", "state=success", "-f", "context=" + CONTEXT, "-f", "description=" + said],

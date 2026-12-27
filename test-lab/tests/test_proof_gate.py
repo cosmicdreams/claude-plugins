@@ -323,6 +323,13 @@ class Gate(unittest.TestCase):
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertIn("state=success", (fake / "log").read_text())
         (fake / "log").unlink()
+        self.project["repo"] = "example/other"  # a repository nested in the workspace is not the enrolled one
+        self.save()
+        nested = subprocess.run([*argv, "--base", "refs/remotes/origin/main"], env=env, capture_output=True, text=True)
+        self.assertEqual((nested.returncode, (fake / "log").exists()), (2, False))
+        self.assertIn("not the enrolled GitHub repository", nested.stderr)
+        self.project["repo"] = "example/site"
+        self.save()
         bad = subprocess.run([*argv, "--base", "HEAD"], env=env, capture_output=True, text=True)
         self.assertEqual((bad.returncode, (fake / "log").exists()), (2, False))
 
