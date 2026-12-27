@@ -644,12 +644,15 @@ def reduce(events, config, now=None):
                 canon[(data.get("project"), "signal:" + data["signal"])] = data["key"]
             if event.get("type") in ("ticket.created", "unit.linked", "unit.prioritized"):
                 canon[(data.get("project"), "signal:" + str(event.get("subject")))] = data["key"]
+                canon[(data.get("project"), "issue:" + data["key"])] = data["key"]
 
     def resolve(event):
         data = event.get("data") or {}
         project, subject = data.get("project"), event.get("subject")
+        number = re.match(r"[a-z]+/(\d+)\b", data.get("branch") or "")  # fix/181-title: the branch names its issue
         return (canon.get((project, data.get("branch"))) if data.get("branch") else None) \
-            or canon.get((project, "signal:" + str(subject))) or subject
+            or canon.get((project, "signal:" + str(subject))) \
+            or (number and canon.get((project, "issue:#" + number.group(1)))) or subject
 
     accepted = []  # what the rings used, so Recent never disagrees with them
     dismissed = []  # the detector of each signal a diagnosis dismissed
@@ -1000,25 +1003,28 @@ OUTER_SOURCE = "mac/outer"
 
 
 def outer_units(state):
-    """Loop health findings still in the outer loop, with what each needs next."""
+    """Loop health findings still in the outer loop, with what each needs next: a diagnosis, or your decision."""
     names = [s["id"] for s in steps_config()["loops"]["outer"]]
     out = []
     for unit in state["units"]:
         if unit.get("loop") != "outer" or unit.get("origin_source") != "mac/sense-health":
             continue
         step = names[unit["step"]] if unit["step"] < len(names) else ""
-        need = {"sense": "diagnose", "diagnose": "ticket", "ticket": "prioritize"}.get(step)
+        need = {"sense": "diagnose", "diagnose": "decide"}.get(step)
         if need:
             ref = next((h.get("ref") for h in unit["history"] if h["type"] == "signal.received"), "")
-            out.append({"subject": unit["unit"], "need": need, "project": unit["project"], "key": unit.get("key") or "",
-                        "title": unit.get("title") or unit["unit"], "ref": ref,
-                        "proposal": propose_priority(health_failures(ref) or [])})
+            out.append({"subject": unit["unit"], "need": need, "project": unit["project"],
+                        "title": unit.get("title") or unit["unit"], "ref": ref})
     return out
 
 
-def health_failures(ref):
+def health_report(ref):
     report = Path(ref or "/nonexistent") / "report.json"
-    data = load_json(report, {}) if report.exists() else None
+    return load_json(report, {}) if report.exists() else None
+
+
+def health_failures(ref):
+    data = health_report(ref)
     if data is None:
         return None
     return [c["name"] for c in data.get("checks") or [] if any(s != "PASS" for s in c.get("statuses") or [])]
@@ -1028,50 +1034,125 @@ def propose_priority(failing):
     return "P1" if len(failing) >= 3 else "P2"
 
 
+def tracker_for(name):
+    """The project's official tracker: `trackers` in loops.json, else Jira when the project has a Jira prefix, else
+    GitHub Issues on its repository."""
+    chosen = (steps_config().get("trackers") or {}).get(name)
+    if chosen:
+        return chosen
+    project = next((p for p in projects() if p["slug"] == name), None)
+    require(project, "no enrolled project is called " + name)
+    if project["prefixes"]:
+        space = project["prefixes"][0]
+        servers = ((load_json(WORKSHOP, {}).get("integrations") or {}).get("jira") or {}).get("servers") or []
+        site = next((s.get("site") for s in servers if space in (s.get("projects") or [])), None)
+        require(site, "no Jira site lists %s in workshop.json" % space)
+        return {"kind": "jira", "site": site, "space": space, "type": "Bug"}
+    require(project["repo"], name + " has no repository to file an issue on")
+    return {"kind": "github", "repo": project["repo"]}
+
+
+def draft_ticket(unit):
+    """The ticket as it would be filed, in words a client can read. Nothing here names a folder on this machine."""
+    data, failing = health_report(unit["ref"]) or {}, []
+    for check in data.get("checks") or []:
+        bad = [s for s in check.get("statuses") or [] if s != "PASS"]
+        if bad:
+            cases = check.get("failing") or []
+            failing.append("- %s: failed %d of %d runs%s" % (clean(check["name"]), len(bad), len(check["statuses"]), (
+                "; %s%s" % (", ".join(clean(c) for c in cases[:5]), " and %d more" % (len(cases) - 5) if len(cases) > 5 else ""))
+                if cases else ""))
+    names, base = health_failures(unit["ref"]) or [], clean(data.get("base") or "the target branch")
+    title = "%s fails on %s" % (names[0], base) if len(names) == 1 else "%d checks fail on %s" % (len(names), base)
+    body = ("The scheduled test run of `%s` at commit `%s` found checks that fail before anyone changes anything.\n\n%s\n\n"
+            "Expected: every check passes on this branch, so a failure on new work points at that work.\n\n"
+            "Done when a new scheduled run passes them." % (base, clean(data.get("head") or "unknown")[:10], "\n".join(failing)))
+    tracker = tracker_for(unit["project"])
+    where = "Jira %s (%s)" % (tracker["space"], tracker.get("type", "Bug")) if tracker["kind"] == "jira" else "GitHub " + tracker["repo"]
+    return {"subject": unit["subject"], "project": unit["project"], "title": clean(title)[:200], "body": body, "where": where,
+            "priority": propose_priority(names), "tracker": tracker}
+
+
+def create_ticket(draft, runner):
+    """File an approved draft. Returns (key, address). A ticket already filed for this finding is returned, not repeated."""
+    book = STATE / "tickets.json"
+    filed = load_json(book, {})
+    if draft["subject"] in filed:
+        return tuple(filed[draft["subject"]])
+    tracker = draft["tracker"]
+    if tracker["kind"] == "jira":
+        out = runner(["twg", "--site", tracker["site"], "jira", "workitem", "create", "--space", tracker["space"],
+                      "--type", tracker.get("type", "Bug"), "--summary", draft["title"], "--description", draft["body"],
+                      "--description-format", "markdown", "--output", "json", "--yes"])
+        found = re.search(r"\b" + re.escape(tracker["space"]) + r"-\d+\b", out)
+        require(found, "Jira did not return a ticket key; look in %s before trying again" % tracker["space"])
+        key, url = found.group(0), "https://%s.atlassian.net/browse/%s" % (tracker["site"], found.group(0))
+    elif tracker["kind"] == "github":
+        out = runner(["gh", "issue", "create", "--repo", tracker["repo"], "--title", draft["title"], "--body", draft["body"]])
+        found = re.search(r"https://\S+/issues/(\d+)", out)
+        require(found, "GitHub did not return an issue address; look in %s before trying again" % tracker["repo"])
+        key, url = "#" + found.group(1), found.group(0)
+    else:
+        raise LoopsError("unknown tracker " + str(tracker["kind"]))
+    filed[draft["subject"]] = [key, url]
+    write_private(book, json.dumps(filed, indent=2) + "\n")
+    return key, url
+
+
 def outer_step(action, subject, priority=None, runner=None, state=None):
     """One outer-loop step for one finding. Returns what happened; publishes the event that records it."""
-    runner = runner or (lambda argv, cwd: run_text(argv, cwd=cwd, timeout=60))
+    runner = runner or (lambda argv: run_text(argv, timeout=60))
     state = state or reduce(replay(), steps_config())
     unit = next((u for u in outer_units(state) if u["subject"] == subject), None)
     if unit is None:
         return {"subject": subject, "skipped": "not waiting in the outer loop"}
+    send = lambda etype, **data: publish(make_event(etype, subject, unit["project"], data, OUTER_SOURCE))
+    if action == "dismiss":
+        send("signal.dismissed", detail="you dismissed it")
+        return {"subject": subject, "disposition": "dismiss", "detail": "you dismissed it"}
     failing = health_failures(unit["ref"])
+    stale = outdated(Path(unit["ref"] or "/nonexistent") / "report.json")
+    if not failing or stale:  # checked again before filing: the answer may have taken hours
+        reason = "report gone" if failing is None else stale or "every check passes now"
+        send("signal.dismissed", detail=reason)
+        return {"subject": subject, "disposition": "dismiss", "detail": reason}
     if action == "diagnose":
-        stale = outdated(Path(unit["ref"] or "/nonexistent") / "report.json")
-        if not failing or stale:
-            reason = "report gone" if failing is None else stale or "every check passes now"
-            publish(make_event("signal.dismissed", subject, unit["project"], {"detail": reason}, OUTER_SOURCE))
-            return {"subject": subject, "disposition": "dismiss", "detail": reason}
         detail = "%d checks not passing: %s" % (len(failing), ", ".join(failing))
-        publish(make_event("signal.diagnosed", subject, unit["project"],
-                           {"disposition": "ticket", "detail": detail[:300]}, OUTER_SOURCE))
-        return {"subject": subject, "disposition": "ticket", "detail": detail, "priority": propose_priority(failing)}
-    if action == "ticket":
-        workspace = next((p["workspace"] for p in projects() if p["slug"] == unit["project"]), None)
-        require(workspace and (Path(workspace) / ".beads").exists(), "no Beads database for " + unit["project"])
-        description = "Loop health finding %s.\n\nChecks not passing: %s" % (subject, ", ".join(failing or []))
-        out = runner(["bd", "create", "--title", unit["title"][:200], "--description", description,
-                      "--labels", "loops-outer", "--json"], workspace)
-        key = json.loads(out).get("id")
-        require(key, "bd create returned no id")
-        publish(make_event("ticket.created", subject, unit["project"],
-                           {"key": key, "tracker": "Beads", "signal": subject, "title": unit["title"],
-                            "detail": "created " + key}, OUTER_SOURCE))
-        return {"subject": subject, "key": key, "priority": propose_priority(failing or [])}
-    if action == "prioritize":
+        send("signal.diagnosed", disposition="ticket", detail=detail[:300])
+        return {"subject": subject, "disposition": "ticket", "detail": detail}
+    if action == "draft":
+        return draft_ticket(unit)
+    if action == "create":
+        require(unit["need"] == "decide", "diagnose it first")
         require(re.fullmatch(r"P[0-4]", priority or ""), "priority must be P0 to P4")
-        workspace = next((p["workspace"] for p in projects() if p["slug"] == unit["project"]), None)
-        if workspace and unit["key"] and (Path(workspace) / ".beads").exists():
-            runner(["bd", "update", unit["key"], "--priority", priority], workspace)
-        publish(make_event("unit.prioritized", subject, unit["project"],
-                           {"key": unit["key"], "detail": priority, "priority": priority}, OUTER_SOURCE))
-        return {"subject": subject, "key": unit["key"], "priority": priority}
+        draft = draft_ticket(unit)
+        key, url = create_ticket(draft, runner)
+        send("ticket.created", key=key, tracker="Jira" if draft["tracker"]["kind"] == "jira" else "GitHub", signal=subject,
+             title=draft["title"], url=url, detail="created " + key)
+        send("unit.prioritized", key=key, detail=priority, priority=priority)
+        return {"subject": subject, "key": key, "url": url, "priority": priority}
     raise LoopsError("unknown outer step " + action)
+
+
+def approval_report(drafts):
+    """Every draft waiting for a decision, as one page to read before answering."""
+    lines = ["# %d ticket%s to decide" % (len(drafts), "" if len(drafts) == 1 else "s"), "",
+             "Nothing is filed until you say so. Each question names one of these.", ""]
+    for n, d in enumerate(drafts, 1):
+        lines += ["## %d. %s" % (n, d["title"]), "", "Would go to %s as %s." % (d["where"], d["priority"]), "", d["body"], ""]
+    path = STATE / "approvals.md"
+    write_private(path, "\n".join(lines))
+    return str(path)
 
 
 def cmd_outer(args):
     if args.action == "list":
         print(json.dumps(outer_units(reduce(replay(), steps_config()))))
+    elif args.action == "drafts":
+        state = reduce(replay(), steps_config())
+        drafts = [outer_step("draft", u["subject"], state=state) for u in outer_units(state) if u["need"] == "decide"]
+        drafts = [d for d in drafts if d.get("title")]
+        print(json.dumps({"report": approval_report(drafts), "drafts": drafts}))
     else:
         print(json.dumps(outer_step(args.action, args.subject, args.priority)))
 
@@ -1645,7 +1726,7 @@ def main(argv=None):
     dash.add_argument("--port", type=int, default=DASH_PORT)
     dash.add_argument("--url", action="store_true", help="print the address to open, with its token")
     outer = sub.add_parser("outer")
-    outer.add_argument("action", choices=["list", "diagnose", "ticket", "prioritize"])
+    outer.add_argument("action", choices=["list", "diagnose", "drafts", "create", "dismiss"])
     outer.add_argument("subject", nargs="?")
     outer.add_argument("--priority")
     sense = sub.add_parser("sense")

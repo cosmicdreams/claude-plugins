@@ -226,7 +226,7 @@ function drawDetails() {
   body.replaceChildren();
   const base = safeUrl(state.settings?.jira_base);
   const head = h("div", {});
-  if (u.key && base) head.append(h("a", { class: "key", href: base + encodeURIComponent(u.key), target: "_blank", rel: "noopener noreferrer", text: u.key }));
+  if (/^[A-Z]/.test(u.key || "") && base) head.append(h("a", { class: "key", href: base + encodeURIComponent(u.key), target: "_blank", rel: "noopener noreferrer", text: u.key }));
   else { const k = keyLabel(u.key, u.project); if (k) head.append(k); }
   body.append(head, h("h3", { class: "title", text: u.title || u.unit }),
     h("p", { class: "ref" }, h("span", { text: "Reference " }), h("code", { text: u.unit, title: "Paste this to name the unit in a conversation" })));

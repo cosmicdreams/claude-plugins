@@ -153,6 +153,9 @@
     "_comment": "T3 project id for each project slug. With one, the rework question can start an agent there.",
     "t3_projects": {}
   },
+  "trackers": {
+    "_comment": "Only for a project whose tracker is not the usual one (Jira where it has a prefix, else GitHub Issues): {\"acme\": {\"kind\": \"jira\", \"site\": \"acme\", \"space\": \"ACME\", \"type\": \"Bug\"}}"
+  },
   "share": {
     "_comment": "Projects whose events may sync to another machine (phase 4). Client projects stay off.",
     "projects": [
