@@ -149,11 +149,12 @@ def merge_target(cmd):
     require(len(words) >= 3 and Path(words[0]).name == "gh" and words[1:3] == ["pr", "merge"]
             and not any(c in cmd for c in "\n`$;&|<>"),
             "run gh pr merge directly, as one command, with the pull request number and --repo")
-    # Outside quotes the shell would expand these into other words than the ones read here.
-    require("\\" not in cmd and not re.search(r"[{}*?\[\]~!\r]|(?:^|\s)#", re.sub(r"'[^']*'|\"[^\"\\]*\"", "q", cmd)),
+    # Outside quotes only plain words, so the shell runs exactly the words read here.
+    plain = re.sub(r"'[^']*'|\"[^\"\\]*\"", "q", cmd)
+    require("\\" not in cmd and re.fullmatch(r"(?:[\w./:=@,+ \t-]|(?<=[\w(])#)+", plain),
             "quote or remove the shell characters in this merge command")
     named = [w.partition("=")[0] for w in words]
-    require(named.count("--repo") + named.count("-R") == 1 and named.count("--match-head-commit") < 2,
+    require(sum(w == "--repo" or w.startswith("-R") for w in named) == 1 and named.count("--match-head-commit") < 2,
             "name --repo once, and --match-head-commit once")
     selector, repo, expected, auto, args = "", "", "", False, iter(words[3:])
     for word in args:
