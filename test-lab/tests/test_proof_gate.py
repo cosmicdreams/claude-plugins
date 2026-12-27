@@ -229,6 +229,14 @@ class Gate(unittest.TestCase):
         if says:
             self.assertIn(says, got.stderr)
 
+    def test_a_retargeted_branch_stays_within_the_allowed_targets(self):
+        self.project["default"] = dict(reference=str(self.tree), profile=str(self.profile), sha256=self.entry["sha256"], bases=["next"])
+        self.save()
+        self.merge(0)  # the target its own entry names
+        self.entry["base"] = "next"
+        self.save()
+        self.merge(2, says="no reviewed profile for this branch and target")
+
     def test_merging_needs_the_same_proof(self):
         """Two client pull requests merged on 2026-12-18 with no passing proof."""
         self.merge(0)
@@ -306,6 +314,11 @@ class Gate(unittest.TestCase):
         env = dict(self.env, PATH=str(fake) + os.pathsep + self.env["PATH"])
         subprocess.run([sys.executable, "-I", PLUGIN / "scripts/verify_change.py", "--tree", self.tree, "--profile",
                         profile, "--base", "refs/remotes/origin/main"], env=env, check=True, capture_output=True)
+        other = subprocess.run([*argv, "--base", "refs/remotes/origin/main"], env=env, capture_output=True, text=True)
+        self.assertEqual((other.returncode, (fake / "log").exists()), (2, False))
+        self.assertIn("not the profile enrolled", other.stderr)
+        self.entry["sha256"] = hashlib.sha256(profile.read_bytes()).hexdigest()
+        self.save()
         good = subprocess.run([*argv, "--base", "refs/remotes/origin/main"], env=env, capture_output=True, text=True)
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertIn("state=success", (fake / "log").read_text())

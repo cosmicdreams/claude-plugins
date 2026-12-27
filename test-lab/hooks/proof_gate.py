@@ -126,6 +126,12 @@ def default_entry(default, workspace, head, base):
                 receipt="latest")
 
 
+def allowed_target(project, entry, base):
+    """A re-targeted branch may go only where the workspace's reviewed profile may be used."""
+    bases = (project.get("default") or {}).get("bases")
+    return not bases or base in bases or base == entry["base"]
+
+
 def is_merge_request(event):
     """True when the tool call would merge a pull request."""
     tool = event["tool_name"]
@@ -228,6 +234,7 @@ def check_merge(event, policy, seen):
     seen.update(request=True, workspace=workspace, head=head, base=base, merge=True)
     if entry is None:
         entry = default_entry(project["default"], workspace, head, base)
+    require(allowed_target(project, entry, base), "no reviewed profile for this branch and target")
     tree = Path(entry["tree"]).resolve(strict=True)
     require(tree.is_relative_to(workspace) and tree != workspace, "unexpected candidate checkout")
     seen.update(sha=git(tree, "rev-parse", "HEAD"), observed_at=now())
