@@ -27,6 +27,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import unicodedata
 
 GIT = "/usr/bin/git"  # never looked up on PATH
@@ -101,7 +102,23 @@ def snapshot(root: str) -> dict:
     head = git(root, "rev-parse", "--verify", "-q", "HEAD", ok=(0, 1)).decode().strip()
     branch = git(root, "symbolic-ref", "-q", "HEAD", ok=(0, 1)).decode().strip()
     origin = git(root, "config", "--get", "remote.origin.url", ok=(0, 1)).decode().strip()
-    return {"entries": entries, "sums": sums, "head": head, "branch": branch, "origin": origin}
+    return {"entries": entries, "sums": sums, "head": head, "branch": branch, "origin": origin, "mark": mark()}
+
+
+def mark() -> tuple[int, int]:
+    """The disk and the newest file number on it. APFS never gives a number twice and always counts up."""
+    with tempfile.TemporaryFile() as handle:
+        info = os.fstat(handle.fileno())
+    return info.st_dev, info.st_ino
+
+
+def older(path: str, since: tuple[int, int]) -> bool:
+    """Whether a file existed before the mark was taken: it was moved here, so it may be the only copy."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return info.st_dev == since[0] and info.st_ino < since[1]
 
 
 def digest(path: str) -> str | None:
@@ -168,7 +185,7 @@ def undo_move(root: str, before: dict, after: dict) -> str:
 
 
 def revert(root: str, before: dict) -> dict:
-    """Put back what a command changed: tracked files from HEAD, new unignored files deleted. Returns what
+    """Put back what a command changed: tracked files from HEAD, new unignored files deleted, unless they were moved in. Returns what
     was reverted, what was left (already changed before, or not safely undoable) and why."""
     after = snapshot(root)
     reverted: list[str] = []
@@ -188,6 +205,9 @@ def revert(root: str, before: dict) -> dict:
             full = os.path.join(root, path)
             if os.path.isdir(full) and not os.path.islink(full):
                 left.append(path)  # a nested repository: not ours to delete
+            elif older(full, before["mark"]):
+                left.append(path)
+                notes.append(f"{path} was moved into main and may be the only copy, so it was not deleted: move it to a sibling worktree")
             else:
                 try:
                     os.unlink(full)
