@@ -282,8 +282,9 @@ class Gate(unittest.TestCase):
         gate = load_gate()
         hooks = json.loads((PLUGIN / "hooks/hooks.json").read_text())["hooks"]["PreToolUse"][0]["hooks"]
         self.assertLess(gate.SECONDS, hooks[0]["timeout"])
-        with self.assertRaises(TimeoutError):
+        with self.assertRaises(gate.OutOfTime) as caught:
             gate.out_of_time()
+        self.assertNotIsInstance(caught.exception, gate.ERRORS)
 
     def test_merges_outside_the_policy_pass(self):
         self.merge(0, head="unlisted")

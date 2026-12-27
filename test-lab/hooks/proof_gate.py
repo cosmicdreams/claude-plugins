@@ -401,8 +401,12 @@ def serve():
     return 0
 
 
+class OutOfTime(Exception):
+    """Not an OSError, so no step that tolerates a failed command can swallow the deadline."""
+
+
 def out_of_time(*_):
-    raise TimeoutError("the proof check ran out of time; try again")
+    raise OutOfTime("the proof check ran out of time; try again")
 
 
 def main():
