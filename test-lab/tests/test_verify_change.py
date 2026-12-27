@@ -1,4 +1,5 @@
 """Offline regressions for the local change verifier."""
+import datetime as dt
 import json
 import os
 from pathlib import Path
@@ -82,6 +83,119 @@ class Reports(unittest.TestCase):
         two = dict(name="test", paths=["src/*"], argv=["test"], kind="assert", expect="ok")
         self.assertEqual(v.select({"checks":[one,two]}, ["src/a","other"]), ([one,two],["other"]))
         self.assertEqual(v.select({"checks":[two]}, ["other"]), ([],["other"]))
+
+
+def playwright(rows):
+    """A report for {title: status or (error message, actual image path)}."""
+    tests = []
+    for title, row in rows.items():
+        ok = row == "passed"
+        result = dict(status=row if isinstance(row, str) else "failed", errors=[], attachments=[])
+        if not isinstance(row, str):
+            result["errors"] = [dict(message=row[0])]
+            if row[1]:
+                result["attachments"] = [dict(name=title + "-actual.png", path=str(row[1]))]
+        tests.append(dict(title=title, tests=[dict(projectName="visual", expectedStatus="passed",
+                                                   status="expected" if ok else "unexpected", results=[result])]))
+    good = sum(r == "passed" for r in rows.values())
+    return json.dumps(dict(errors=[], stats=dict(expected=good, unexpected=len(rows) - good, skipped=0, flaky=0),
+                           suites=[dict(specs=tests)]))
+
+
+class Compare(unittest.TestCase):
+    """A failure is excused only when the base commit fails in the same way (#173)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.base, self.out = self.tmp / "base", self.tmp / "out"
+        self.base.mkdir()
+        for name in ("same", "other"):
+            (self.tmp / (name + ".png")).write_bytes(name.encode())
+        self.check = dict(name="pages", kind="playwright", compare="base",
+                          cases=["visual/home", "visual/about", "visual/login"])
+
+    def ran(self, text, code=1, check=None):
+        (self.base / "0.out").write_text(text)
+        (self.base / "proof.json").write_text(json.dumps(dict(checks=[dict(
+            name=(check or self.check)["name"], code=code, logs={"0.out": v.digest(self.base / "0.out")})])))
+
+    def judge(self, text, code=1, check=None, **extra):
+        self.out.write_text(text)
+        return v.judge(check or self.check, code, self.out, self.base, **extra)
+
+    def test_same_image_is_known_and_another_image_is_new(self):
+        shot = lambda name: ("differs", self.tmp / (name + ".png"))
+        self.ran(playwright({"home": shot("same"), "about": shot("same"), "login": "passed"}))
+        got = self.judge(playwright({"home": shot("same"), "about": shot("other"), "login": "passed"}))
+        self.assertEqual((got["known"], got["new"]), (["visual/home"], ["visual/about"]))
+
+    def test_same_error_on_another_host_is_known(self):
+        error = lambda host, ms: ("expected 200 for https://%s/x after %sms" % (host, ms), None)
+        self.ran(playwright({"home": error("base.test", 10), "about": "passed", "login": "passed"}))
+        rows = {"home": error("branch.test", 25), "about": "passed", "login": "passed"}
+        self.assertEqual(self.judge(playwright(rows))["new"], [])
+        rows["home"] = ("expected 500", None)
+        self.assertEqual(self.judge(playwright(rows))["new"], ["visual/home"])
+
+    def test_nothing_is_excused_when_cases_did_not_run(self):
+        bad = ("no login", None)
+        for rows in ({"home": bad, "about": "skipped", "login": "skipped"},   # setup failed, the rest never ran
+                     {"home": bad, "about": bad, "login": bad},               # nothing passed
+                     {"home": bad, "about": "passed"}):                       # a case is missing
+            self.ran(playwright(rows))
+            self.assertIsNone(self.judge(playwright(rows)), rows)
+
+    def test_a_pass_on_the_base_or_no_base_run_excuses_nothing(self):
+        rows = playwright({"home": ("broken", None), "about": "passed", "login": "passed"})
+        self.ran(playwright({"home": "passed", "about": "passed", "login": "passed"}), code=0)
+        self.assertEqual(self.judge(rows)["new"], ["visual/home"])
+        self.out.write_text(rows)
+        self.assertEqual(v.judge(self.check, 1, self.out, None)["new"], ["visual/home"])
+
+    def test_edited_base_evidence_is_refused(self):
+        rows = playwright({"home": ("broken", None), "about": "passed", "login": "passed"})
+        self.ran(rows)
+        (self.base / "0.out").write_text(rows + " ")
+        with self.assertRaisesRegex(ValueError, "base evidence changed"):
+            self.judge(rows)
+
+    def test_configuration_drift_must_be_the_same_drift(self):
+        check = dict(name="config", kind="assert", expect="{}", compare="base")
+        self.ran('{"a": 1}', 0, check)
+        self.assertEqual(self.judge('{"a": 1}', 0, check)["new"], [])
+        self.assertEqual(self.judge('{"a": 1, "b": 2}', 0, check)["new"], ["config"])
+        self.assertIsNone(self.judge('{"a": 1}', 1, check))
+
+    def test_phpunit_failures_compare_by_case_and_text(self):
+        check = dict(name="unit", kind="junit", cases=["A/one", "A/two"], compare="base")
+        xml = '<testsuite><testcase classname="A" name="one"><failure type="E">%s</failure></testcase>' \
+              '<testcase classname="A" name="two"/></testsuite>'
+        self.ran(xml % "wrong in /var/www/a/x.php", 1, check)
+        self.assertEqual(self.judge(xml % "wrong in /var/www/b/x.php", 1, check)["known"], ["A/one"])
+        self.assertEqual(self.judge(xml % "another", 1, check)["new"], ["A/one"])
+        self.assertIsNone(self.judge(xml % "wrong", 255, check))
+
+    def test_quarantine_ends_and_needs_a_reason(self):
+        day = dt.date(2027, 1, 10)
+        row = dict(case="visual/home", until="2027-01-20", why="height varies between runs")
+        check = dict(self.check, quarantine=[row])
+        rows = playwright({"home": ("flaky", None), "about": "passed", "login": "passed"})
+        self.ran(playwright({"home": "passed", "about": "passed", "login": "passed"}), code=0)
+        self.assertEqual(self.judge(rows, check=check, today=day)["quarantined"], {"visual/home": "2027-01-20"})
+        self.assertEqual(self.judge(rows, check=check, today=dt.date(2027, 1, 21))["new"], ["visual/home"])
+        for bad in (dict(row, until="2027-03-01"), dict(row, why=" "), dict(row, case="visual/none"),
+                    {k: row[k] for k in ("case", "until")}):
+            with self.assertRaises(ValueError):
+                v.quarantined(dict(check, quarantine=[bad]), check["cases"], day)
+
+    def test_verdict_is_a_sentence_with_a_next_step(self):
+        row = dict(status="FAIL", code=1, new=["a", "b", "c", "d"], known=["e"])
+        said = v.verdict(dict(self.check, hint="open the report"), row, dict(baseline="x"))
+        self.assertEqual(said, "pages: 4 new failures (a, b, c and 1 more), plus 1 the base commit also has. "
+                               "Next: open the report")
+        self.assertIn("no run to compare with", v.verdict(self.check, row, {}))
 
 
 class Checkout(unittest.TestCase):
@@ -220,12 +334,36 @@ print('right')"""
             observer["expect"] = expected
             folder, proof = self.execute(1, checks=checks)
             self.assertEqual([r["status"] for r in proof["checks"]], ["FAIL", status])
-            self.assertEqual(proof["reason"], "inspect 0.out and 0.err")
+            self.assertEqual(proof["reason"], "browser: failed with exit code 1.")
             self.execute(2, "--verify", folder, checks=checks)
         for invalid in ([observer], [browser, observer | dict(paths=["x"])],
                         [browser, observer | dict(observe_after="other")]):
             with self.assertRaises(ValueError):
                 v.select(dict(checks=invalid), ["x"])
+
+    def test_drift_on_the_base_is_excused_and_new_drift_is_not(self):
+        """End to end: the base's own full run, then a branch with the same drift, then one with more."""
+        drift = self.home / "drift"
+        drift.write_text("old drift")
+        self.check.update(compare="base", argv=[sys.executable, "-c",
+                          "import pathlib,sys;print(pathlib.Path(sys.argv[1]).read_text())", str(drift)])
+        folder, proof = self.execute(1)
+        self.assertIn("no run to compare with", proof["reason"])
+        head = v.git(self.repo, "rev-parse", "HEAD")
+        try:
+            v.git(self.repo, "checkout", "--quiet", "--detach", "HEAD^")
+            self.execute(1, "--all")
+        finally:
+            v.git(self.repo, "checkout", "--quiet", "--detach", head)
+        folder, proof = self.execute(0)
+        self.assertEqual(proof["reason"], "1 check passed; also failing on the base commit: behavior")
+        self.execute(0, "--verify", folder, "--delivery")
+        drift.write_text("old drift and new")
+        worse, proof = self.execute(1)
+        self.assertIn("1 new failure (behavior)", proof["reason"])
+        self.execute(2, "--verify", folder, "--delivery")
+        (Path(proof["state"]["baseline"]) / "0.out").write_text("old drift and new\n")
+        self.execute(2, "--verify", folder)
 
     def test_timeout_and_stop(self):
         slow = self.check | dict(name="slow", timeout=0.15,

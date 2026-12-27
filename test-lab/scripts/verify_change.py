@@ -63,7 +63,8 @@ def select(config, files, event="ready", everything=False):
     selected, names, uncovered = [], set(), set(files)
     for index, check in enumerate(config["checks"]):
         require(not set(check) - {"name", "paths", "argv", "timeout", "kind", "cases", "on",
-                                  "cwd", "inputs", "hint", "expect", "artifacts", "observe_after"}, "unknown check option")
+                                  "cwd", "inputs", "hint", "expect", "artifacts", "observe_after",
+                                  "compare", "quarantine"}, "unknown check option")
         name, kind = check["name"], check["kind"]
         require(isinstance(name, str) and name and name not in names, "invalid or duplicate check")
         names.add(name)
@@ -93,6 +94,10 @@ def select(config, files, event="ready", everything=False):
             require(strings(cases) and len(cases) == len(set(cases)), "expected unique test names")
         else:
             require("cases" not in check, "cases require a test reporter")
+        if "compare" in check:
+            require(check["compare"] == "base" and kind in ("assert", "junit", "playwright") and "edit" not in on,
+                    "only a ready assert, junit or playwright check compares with the base")
+        quarantined(check, check.get("cases", []))
         if "observe_after" in check:
             previous = config["checks"][index - 1]
             require(index > 0 and kind == "assert" and previous["kind"] == "playwright"
@@ -105,6 +110,113 @@ def select(config, files, event="ready", everything=False):
             if kind not in ("preflight", "command") and "observe_after" not in check:
                 uncovered -= matched
     return selected, sorted(uncovered)
+
+
+QUARANTINE_DAYS = 30
+
+
+def quarantined(check, cases, today=None):
+    """{case: end date} for cases set aside today. A set-aside case needs a reason and ends within 30 days."""
+    today, active = today or dt.date.today(), {}
+    rows = check.get("quarantine", [])
+    require(isinstance(rows, list) and (not rows or check["kind"] in ("junit", "playwright")), "invalid quarantine")
+    for row in rows:
+        require(isinstance(row, dict) and set(row) == {"case", "until", "why"} and row["case"] in cases
+                and isinstance(row["why"], str) and row["why"].strip(), "a quarantine names a case, an end date and why")
+        until = dt.date.fromisoformat(row["until"])
+        require(until <= today + dt.timedelta(days=QUARANTINE_DAYS), "a quarantine ends within 30 days: " + row["case"])
+        if today <= until:
+            active[row["case"]] = row["until"]
+    return active
+
+
+def fingerprint(text):
+    """An error message without what differs between two sites or runs: colours, hosts, folders and timings."""
+    text = re.sub(r"\x1b\[[0-9;]*m", "", str(text))
+    text = re.sub(r"https?://[^/\s\"']+", "SITE", text)
+    text = re.sub(r"(?:/[\w.@+-]+){2,}", "PATH", text)
+    text = re.sub(r"\d+(?:\.\d+)?\s*m?s\b", "TIME", text)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def failing_cases(check, code, output):
+    """{case: fingerprint} of what failed, or None when the failure is not one that can be compared.
+
+    A case that did not run is never comparable: two sites that both skip everything have proven nothing."""
+    kind = check["kind"]
+    if kind == "assert":
+        return {check["name"]: digest(output)} if code == 0 and output.stat().st_size else None
+    failed, ran = {}, []
+    if kind == "playwright":
+        report = json.loads(output.read_bytes())
+        if code != 1 or report["errors"]:
+            return None
+        for name, test in playwright_cases(report):
+            ran.append(name)
+            results = test["results"]
+            if test["expectedStatus"] != "passed" or len(results) != 1 or results[0]["status"] == "skipped":
+                return None
+            if results[0]["status"] == "passed":
+                continue
+            # A page that renders to the very same image as on the base has not changed.
+            shot = next((a["path"] for a in results[0].get("attachments") or []
+                         if a.get("name", "").endswith("-actual.png") and a.get("path")), None)
+            failed[name] = "image:" + digest(Path(shot)) if shot else \
+                "error:" + fingerprint([e.get("message", "") for e in results[0].get("errors") or []])
+    else:
+        if code not in (1, 2):
+            return None
+        for case in ET.parse(output).getroot().iter("testcase"):
+            name = case.attrib["classname"] + "/" + case.attrib["name"]
+            ran.append(name)
+            if case.find("skipped") is not None:
+                return None
+            bad = [e for tag in ("failure", "error") for e in case.findall(tag)]
+            if bad:
+                failed[name] = "error:" + fingerprint([e.get("type", "") + (e.text or "") for e in bad])
+    if sorted(ran) != sorted(check["cases"]) or not failed or len(failed) == len(ran):
+        return None
+    return failed
+
+
+def judge(check, code, output, base=None, today=None):
+    """Sort a failed check's cases into new, also on the base, and set aside. None when they cannot be compared."""
+    if not check.get("compare") and not check.get("quarantine"):
+        return None
+    try:
+        failed = failing_cases(check, code, output)
+    except ERRORS:
+        return None
+    if failed is None:
+        return None
+    before = {}
+    if base and check.get("compare"):
+        proof = json.loads((base / "proof.json").read_text())
+        index = next((i for i, row in enumerate(proof["checks"]) if row["name"] == check["name"]), None)
+        if index is not None and proof["checks"][index]["code"] is not None:
+            out = base / f"{index}.out"
+            require(digest(out) == proof["checks"][index]["logs"][out.name], "base evidence changed")
+            try:
+                before = failing_cases(check, proof["checks"][index]["code"], out) or {}
+            except ERRORS:
+                before = {}
+    aside = quarantined(check, check.get("cases", []), today)
+    known = sorted(n for n, mark in failed.items() if before.get(n) == mark)
+    held = sorted(n for n in failed if n in aside and n not in known)
+    return dict(new=sorted(set(failed) - set(known) - set(held)), known=known,
+                quarantined={n: aside[n] for n in held})
+
+
+def baselines(state):
+    return Path.home() / ".local/state/test-lab/baselines" / state["profile"] / state["runner"]
+
+
+def with_baseline(state, config):
+    """Name the base commit's own full run in the state, so a receipt is tied to what it was compared with."""
+    if not state.get("all") and any(c.get("compare") for c in config["checks"]):
+        pointer = baselines(state) / state["fork"]
+        state["baseline"] = pointer.read_text() if pointer.exists() else None
+    return state
 
 
 def playwright_cases(suite):
@@ -189,7 +301,7 @@ def command(check, folder, index, fork):
     return argv
 
 
-def invoke(root, check, folder, index, fork):
+def invoke(root, check, folder, index, fork, base=None):
     argv = command(check, folder, index, fork)
     cwd = (root / check.get("cwd", ".")).resolve()
     require(cwd.is_relative_to(root), "working directory outside project")
@@ -212,6 +324,11 @@ def invoke(root, check, folder, index, fork):
                 raise
             inputs(root, check)
             row["status"] = assess(check, row["code"], out)
+            sorted_out = judge(check, row["code"], out, base) if row["status"] == "FAIL" else None
+            if sorted_out:
+                row.update(sorted_out)
+                if not sorted_out["new"]:
+                    row["status"] = "PASS"
             if row["code"] in (1, 2, 3):
                 # Only explicit, single-line diagnostics may leave the private log.
                 with out.open(errors="replace") as stream:
@@ -245,9 +362,11 @@ def verify(folder, state, selected, uncovered):
             "stale, dirty or incomplete scope")
     require(proof["status"] == "PASS" and len(proof["checks"]) == len(selected), "incomplete proof")
     require(proof["extra"] == extra_evidence(folder), "shared evidence changed")
+    base = Path(state["baseline"]) if state.get("baseline") else None
     for i, (row, check) in enumerate(zip(proof["checks"], selected)):
         inputs(Path(state["root"]), check)
-        require(row["name"] == check["name"] and row["status"] == "PASS" and row["code"] == 0,
+        excused = bool(row.get("known") or row.get("quarantined"))
+        require(row["name"] == check["name"] and row["status"] == "PASS" and (row["code"] == 0 or excused),
                 "missing successful check")
         require(row["argv"] == command(check, folder, i, state["fork"]), "command changed")
         require(row["artifacts"] == artifacts(folder, i), "artifacts changed")
@@ -255,7 +374,12 @@ def verify(folder, state, selected, uncovered):
         for ext in ("out", "err"):
             path = folder / f"{i}.{ext}"
             require(digest(path) == row["logs"][path.name], "evidence changed")
-        require(assess(check, 0, folder / f"{i}.out") == "PASS", "invalid result")
+        if excused:
+            # Judged again from the logs, so an ended quarantine or a changed base run no longer excuses anything.
+            again = judge(check, row["code"], folder / f"{i}.out", base)
+            require(again and not again["new"], "a failure is no longer excused: " + check["name"])
+        else:
+            require(assess(check, 0, folder / f"{i}.out") == "PASS", "invalid result")
 
 
 def delivery_history(state):
@@ -293,6 +417,7 @@ def main():
     raw = args.profile.read_bytes()
     require(hashlib.sha256(raw).hexdigest() == state["profile"], "profile changed")
     selected, uncovered = select(json.loads(raw), state["files"], everything=args.all)
+    with_baseline(state, json.loads(raw))
     if args.verify == Path("latest"):
         # The most recent attempt for exactly this checkout, commit, target, profile and runner.
         args.verify = Path((delivery_history(state) / "latest").read_text())
@@ -318,6 +443,36 @@ def main():
         return run(root, args, state, selected, uncovered, folder, history)
 
 
+def names(items, most=3):
+    items = list(items)
+    return ", ".join(items[:most]) + (f" and {len(items) - most} more" if len(items) > most else "")
+
+
+def verdict(check, row, state):
+    """One sentence that says what failed, then what to do. Case names come from the profile, never from a log."""
+    if "new" in row:
+        said = f"{len(row['new'])} new failure{'s' * (len(row['new']) != 1)} ({names(row['new'])})"
+        if row["known"]:
+            said += f", plus {len(row['known'])} the base commit also has"
+    elif row["status"] == "UNVERIFIED":
+        said = "could not run: " + (row.get("reason") or "the check is not ready")
+    elif check["kind"] == "assert" and row["code"] == 0:
+        said = "the result is not what the profile expects"
+    else:
+        said = "failed" if row["code"] is None else f"failed with exit code {row['code']}"
+    if check.get("compare") and not state.get("all") and not state.get("baseline"):
+        said += "; the base commit has no run to compare with"
+    return f"{check['name']}: {said}." + (f" Next: {check['hint']}" if check.get("hint") else "")
+
+
+def passed(rows):
+    known = [n for row in rows for n in row.get("known", [])]
+    aside = [n for row in rows for n in row.get("quarantined", {})]
+    return f"{len(rows)} check{'s' * (len(rows) != 1)} passed" + \
+        (f"; also failing on the base commit: {names(known)}" if known else "") + \
+        (f"; {len(aside)} set aside: " + names(aside) if aside else "")
+
+
 def run(root, args, state, selected, uncovered, folder, history=None):
     observed = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")  # when the tree was read
     branch = git(root, "branch", "--show-current")
@@ -327,7 +482,8 @@ def run(root, args, state, selected, uncovered, folder, history=None):
     reason = "no checks selected"
     failed = False
     for index, check in enumerate(selected):
-        row = invoke(root, check, folder, index, state["fork"])
+        row = invoke(root, check, folder, index, state["fork"],
+                     Path(state["baseline"]) if state.get("baseline") else None)
         proof["checks"].append(row)
         print(row["status"], row["name"], row["seconds"], "s", flush=True)
         if row.get("detail"):
@@ -338,7 +494,7 @@ def run(root, args, state, selected, uncovered, folder, history=None):
         if row["status"] != "PASS":
             if not failed:
                 proof["status"] = row["status"]
-                reason = check.get("hint") or row.get("reason") or f"inspect {index}.out and {index}.err"
+                reason = verdict(check, row, state)
             # A health run records every check, unless the environment itself is not ready.
             if args.all and check["kind"] != "preflight":
                 failed = True
@@ -351,16 +507,19 @@ def run(root, args, state, selected, uncovered, folder, history=None):
         if selected and not failed:
             if uncovered or state["dirty"]:
                 proof["status"] = "PARTIAL"
-                reason = f"{len(uncovered)} uncovered paths, dirty={state['dirty']}"
+                reason = "; ".join((["uncommitted changes"] if state["dirty"] else []) + (
+                    [f"no check covers {len(uncovered)} changed files: " + names(uncovered)] if uncovered else []))
             else:
-                proof["status"], reason = "PASS", "selected checks only"
+                proof["status"], reason = "PASS", passed(proof["checks"])
     for check in selected[:len(proof["checks"])]:
         try:
             inputs(root, check)
         except ERRORS as error:
             proof["status"], reason = "UNVERIFIED", str(error)
             break
-    if dict(snapshot(root, args.base, args.profile), **({"all": True} if args.all else {})) != state:
+    fresh = dict(snapshot(root, args.base, args.profile),
+                 **{k: state[k] for k in ("all", "baseline") if k in state})
+    if fresh != state:
         proof["status"], reason = "UNVERIFIED", "checkout or profile changed during run"
     proof.update(seconds=round(time.monotonic()-start, 3), reason=reason, extra=extra_evidence(folder))
     if history is not None:
@@ -372,6 +531,13 @@ def run(root, args, state, selected, uncovered, folder, history=None):
             print("Delivery withheld | conflicting clean result |", proof["prior_failure"])
     (folder / "proof.tmp").write_text(json.dumps(proof, indent=2) + "\n")
     (folder / "proof.tmp").replace(folder / "proof.json")
+    if state.get("all") and not state["dirty"] and len(proof["checks"]) == len(selected) \
+            and proof["status"] in ("PASS", "FAIL"):
+        # The first complete run of a commit is what its branches compare with; a later one does not move the mark.
+        pointer = baselines(state) / state["head"]
+        pointer.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not pointer.exists():
+            pointer.write_text(str(folder))
     publish_live(root, state, proof, folder, observed)
     print(proof["status"], "|", reason, "|", folder)
     return CODES[proof["status"]]

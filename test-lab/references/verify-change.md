@@ -47,6 +47,18 @@ Set the project's local site and role using its own configuration before running
 
 For visual checks, capture references separately on the reviewed base. Pin each reference and other ignored fixture files in the check's `inputs` object, mapping paths relative to the checkout to lowercase SHA-256 hashes. Obtain hashes from the base before running the candidate. The runner does not discover fixture dependencies. It disables snapshot updates, requests structured results and retains failure traces in the run directory. Check the project's own configuration for snapshot suppression. Traces and reports may contain private data.
 
+### Compare with the base commit
+
+A branch should not wait for failures it did not cause. Set `"compare": "base"` on an `assert`, `junit` or `playwright` check, then run the profile once on the commit the branch started from, with `--all`:
+
+    python3 -I scripts/verify_change.py --tree <base checkout> --profile <profile> --base HEAD --all
+
+That first complete run is what the commit's branches compare with. A failing case is excused only when the base failed the same case in the same way: the same rendered image, the same error text once hosts, folders and timings are removed, or for `assert` the same output. Nothing is excused when a case was skipped or missing, when every case failed, or when the tool itself broke. The receipt names the base run and is judged again at delivery, so editing that evidence refuses it.
+
+Build both sites from the same database copy. For pages, keep the references per base commit and record them from the base site, not from the branch.
+
+A case that is unreliable on its own can be set aside: `"quarantine": [{"case": "visual/home @ desktop", "until": "2027-01-20", "why": "height varies between runs"}]`. The end date is at most 30 days away. After it, the case holds work again.
+
 ### Quick checks after each edit
 
 A check may list the events it runs on: `"on": ["ready"]` (the default) for the full proof, `["edit"]` for quick feedback after the agent edits a matching file, or both. Edit checks must be `command` or `preflight` checks without `{base}` or `{evidence}`. A preflight that does not pass on edit stops the remaining edit checks and says so without blocking, so a stopped environment is neither started nor reported as a failure. Note that `ddev exec` starts a stopped DDEV project, so put a running-status preflight before any edit check that uses it. An edit-only check may use `{file}`, which expands to the edited file's repository-relative path, for example to lint just that file. Only ready checks run in `verify_change.py` or count towards coverage.
