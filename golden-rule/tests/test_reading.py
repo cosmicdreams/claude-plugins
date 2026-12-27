@@ -67,6 +67,8 @@ class Decisions(unittest.TestCase):
             (w, "find main -name '*.log' -delete; find main/vendor -name x -exec rm {} +"),
             (m, "cat <<'E' > /private/tmp/x; sh /private/tmp/y\ngit commit -m x\nE"),
             (m, "git pull --ff-only && git fetch origin && git status"),
+            (m, "git branch | sort | tee /tmp/br.$$ | tail -60; echo $(wc -l < /tmp/br.$$); rm /tmp/br.$$; ls ~/.config | head"),
+            (m, "B=main; git log -1; rm -f ${TMPDIR:-/tmp}/list.$$"),
         ]:
             with self.subTest(command=command):
                 self.assertIsNone(self.why(command, cwd))
