@@ -1,5 +1,7 @@
 import json
 import os
+import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -754,3 +756,53 @@ class UnitReferenceTests(unittest.TestCase):
         self.assertNotIn("\x1b", text)
         self.assertNotIn("\x07", text)
         self.assertFalse(any(line.startswith("held by gate") for line in text.splitlines()))
+
+
+@unittest.skipUnless(shutil.which("nats-server") and shutil.which("nats"), "needs nats-server and nats")
+class HistoryTests(unittest.TestCase):
+    """A real NATS server on a spare port: the history is long, and source runs do not fill it."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        with socket.socket() as spare:
+            spare.bind(("127.0.0.1", 0))
+            port = spare.getsockname()[1]
+        conf = Path(folder.name) / "nats.conf"
+        conf.write_text(loops.NATS_CONF.format(host="test", port=port, store=folder.name + "/js", user="t", password="t"))
+        server = subprocess.Popen(["nats-server", "-c", str(conf)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.terminate)
+        patch = mock.patch.object(loops, "creds", lambda: {"url": "nats://127.0.0.1:%d" % port, "user": "t", "password": "t"})
+        patch.start()
+        self.addCleanup(patch.stop)
+        for _ in range(50):
+            if loops.nats("server", "check", "connection", check=False).returncode == 0:
+                return
+            time.sleep(0.1)
+        self.fail("the test server did not start")
+
+    def config(self, name):
+        return json.loads(loops.nats("stream", "info", name, "--json").stdout)["config"]
+
+    def test_an_eight_day_history_is_lengthened_and_keeps_its_events(self):
+        loops.nats("stream", "add", loops.STREAM, "--subjects", "loops.evt.>", "--max-age", "8d", "--defaults")
+        loops.publish(ev("pr.opened", "ACME-1", 1000))
+        self.assertEqual(len(loops.replay()), 1)  # before the second stream exists
+        loops.streams()
+        self.assertEqual(self.config(loops.STREAM)["max_age"], 190 * 86400 * 10**9)
+        self.assertEqual([e["subject"] for e in loops.replay()], ["ACME-1"])
+        loops.nats("stream", "edit", loops.STREAM, "--max-age", "400d", "--force")
+        loops.streams()
+        self.assertEqual(self.config(loops.STREAM)["max_age"], 400 * 86400 * 10**9)  # never shortened
+
+    def test_source_runs_keep_only_the_last_and_stay_out_of_the_history(self):
+        loops.streams()
+        loops.publish(ev("pr.opened", "ACME-1", 1000))
+        for found in (1, 2, 3):
+            loops.publish(loops.ran("mac/sense-slack", found, []))
+        loops.publish(loops.ran("mac/sense-ddev", 0, ["broken"]))
+        events = loops.replay()
+        self.assertEqual([e["type"] for e in events], ["pr.opened", "source.ran", "source.ran"])
+        self.assertEqual({s["source"]: (s["found"], s["failed"]) for s in loops.sources(events, CONFIG)},
+                         {"mac/sense-slack": (3, False), "mac/sense-ddev": (0, True)})

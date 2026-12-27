@@ -3,6 +3,7 @@
 
 Subcommands:
   setup    install the local NATS server, its stream and key-value bucket (macOS)
+  streams  create the event streams, or lengthen an older one, without touching anything else
   emit     publish one event
   import   read what already exists (worktrees, test-lab receipts, GitHub) and publish new events
   status   replay the stream and print where every unit is; --json for machines, --write-kv for the widget
@@ -36,6 +37,8 @@ TESTLAB_HEALTH = HOME / ".local/state/test-lab/health"
 WORKSHOP = HOME / ".claude/workshop.json"
 PLUGIN = Path(__file__).resolve().parent.parent
 STREAM = "LOOPS_EVENTS"
+RUNS = "LOOPS_RUNS"  # source.ran only: the last run of each source, apart from the history it would fill
+KEEP = "190d"  # six months of history, with a week to spare
 BUCKET = "loops-state"
 LABEL = "com.cosmicdreams.loops.nats"
 GATE_LABEL = "com.cosmicdreams.loops.gate"
@@ -122,16 +125,24 @@ def make_event(etype, subject, project, data, source, when=None, ident=None):
 
 
 def publish(event):
-    subject = "loops.evt." + event["data"]["project"] + "." + event["type"]
+    if event["type"] == "source.ran":
+        subject = "loops.run." + slug(event["data"]["source"])
+    else:
+        subject = "loops.evt." + event["data"]["project"] + "." + event["type"]
     nats("pub", "--no-templates", "--jetstream", "-H", "Nats-Msg-Id:" + event["id"], subject, json.dumps(event, separators=(",", ":")))
 
 
 def replay():
-    info = json.loads(nats("stream", "info", STREAM, "--json").stdout)
-    count = info["state"]["messages"]
+    """The kept history, then the last run of each source."""
+    return read_stream(STREAM, "loops.evt.>") + read_stream(RUNS, "loops.run.>", check=False)
+
+
+def read_stream(name, subjects, check=True):
+    info = nats("stream", "info", name, "--json", check=check)
+    count = 0 if info.returncode else json.loads(info.stdout)["state"]["messages"]
     if not count:
         return []
-    out = nats("sub", "loops.evt.>", "--stream", STREAM, "--all", "--count", str(count), "--raw", timeout=120).stdout
+    out = nats("sub", subjects, "--stream", name, "--all", "--count", str(count), "--raw", timeout=120).stdout
     events = []
     for line in out.splitlines():
         line = line.strip()
@@ -810,6 +821,27 @@ def write_private(path, text):
     os.chmod(path, 0o600)
 
 
+def streams():
+    """Create what is missing and lengthen an older, shorter history. Never shortens one."""
+    info = nats("stream", "info", STREAM, "--json", check=False)
+    if info.returncode:
+        nats("stream", "add", STREAM, "--subjects", "loops.evt.>", "--storage", "file", "--retention", "limits",
+             "--max-age", KEEP, "--max-bytes", "1GB", "--discard", "old", "--dupe-window", "24h",
+             "--replicas", "1", "--defaults")
+    else:
+        age = json.loads(info.stdout)["config"].get("max_age", 0)  # nanoseconds; 0 keeps everything
+        if 0 < age < int(KEEP[:-1]) * 86400 * 10**9:
+            nats("stream", "edit", STREAM, "--max-age", KEEP, "--force")
+    if nats("stream", "info", RUNS, check=False).returncode:
+        nats("stream", "add", RUNS, "--subjects", "loops.run.>", "--storage", "file", "--retention", "limits",
+             "--max-msgs-per-subject", "1", "--max-age", "30d", "--discard", "old", "--replicas", "1", "--defaults")
+
+
+def cmd_streams(args):
+    streams()
+    print(json.dumps({"ok": True, "history": STREAM, "keeps": KEEP, "runs": RUNS}))
+
+
 def setup(args):
     require(platform.system() == "Darwin", "setup supports macOS for now; Windows comes in phase 4")
     server = shutil.which("nats-server") or "/opt/homebrew/bin/nats-server"
@@ -834,10 +866,7 @@ def setup(args):
         time.sleep(0.5)
     else:
         raise LoopsError("NATS did not start; see " + str(STATE / "nats.log"))
-    if nats("stream", "info", STREAM, check=False).returncode:
-        nats("stream", "add", STREAM, "--subjects", "loops.evt.>", "--storage", "file", "--retention", "limits",
-             "--max-age", "8d", "--max-bytes", "1GB", "--discard", "old", "--dupe-window", "24h",
-             "--replicas", "1", "--defaults")
+    streams()
     if nats("kv", "info", BUCKET, check=False).returncode:
         nats("kv", "add", BUCKET, "--history", "1")
     # Agents and the widget run a stable copy, not the checkout setup ran from.
@@ -1467,6 +1496,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("setup")
+    sub.add_parser("streams", help="create or lengthen the event streams, and nothing else")
     sub.add_parser("install-workflows")
     emit = sub.add_parser("emit")
     emit.add_argument("--type", required=True)
@@ -1498,7 +1528,7 @@ def main(argv=None):
     sense.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
-        {"setup": setup, "install-workflows": install_workflows, "outer": cmd_outer, "emit": cmd_emit, "import": cmd_import,
+        {"setup": setup, "streams": cmd_streams, "install-workflows": install_workflows, "outer": cmd_outer, "emit": cmd_emit, "import": cmd_import,
          "status": cmd_status, "show": cmd_show, "serve-gate": cmd_serve_gate, "sense": cmd_sense, "watch": cmd_watch,
          "dashboard": cmd_dashboard}[args.cmd](args)
     except LoopsError as exc:
