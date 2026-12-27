@@ -249,6 +249,7 @@ class Gate(unittest.TestCase):
                         "gh pr 'merge' 7 --repo example/site", "gh pr $'merge' 7 --repo example/site",
                         "gh pr merge 7 --repo example/site --match-head-commit SHA -b {x,--admin}",
                         "gh pr merge 7 --repo example/site --repo other/place",
+                        "gh pr merge 7 --repo other/place -t \\' {x,--repo=example/site} \\'",
                         "gh pr merge 7 --repo example/site --squash #--match-head-commit SHA",
                         "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}'",
                         "gh pr merge https://github.com/example/site/pull/7 --repo other/place",

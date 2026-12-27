@@ -251,7 +251,7 @@ Run the offline integration tests with `python3 -B -m unittest discover -s test-
 
 ### Merging, and a required check on GitHub
 
-An agent's merge in an enrolled workspace needs the same proof, for the exact commit GitHub would merge and its current target. This covers `gh pr merge` and the T3 merge tool; the raw API routes, `--admin` and `--auto` are refused. Give the number, `--repo OWNER/REPO` and `--match-head-commit <sha>` in one plain command, so GitHub refuses if the branch moves after the check. A merge command the gate cannot read is refused in any folder, because it may be for an enrolled repository. A workspace that lists branches gates only those. A person merging on GitHub's website is not covered by a local hook.
+An agent's merge in an enrolled workspace needs the same proof, for the exact commit GitHub would merge and its current target. This covers `gh pr merge` and the T3 merge tool; the raw API routes, `--admin` and `--auto` are refused. Give the number, `--repo OWNER/REPO` and `--match-head-commit <sha>` in one plain command, so GitHub refuses if the branch moves after the check. A merge command the gate cannot read is refused in any folder, because it may be for an enrolled repository. The gate stops mistakes, not someone hiding a command on purpose; only a required status on GitHub does that. A workspace that lists branches gates only those. A person merging on GitHub's website is not covered by a local hook.
 
 To cover that too, post the proof to the commit and require it in a branch rule:
 

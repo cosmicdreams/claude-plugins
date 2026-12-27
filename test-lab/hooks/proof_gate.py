@@ -150,7 +150,7 @@ def merge_target(cmd):
             and not any(c in cmd for c in "\n`$;&|<>"),
             "run gh pr merge directly, as one command, with the pull request number and --repo")
     # Outside quotes the shell would expand these into other words than the ones read here.
-    require(not re.search(r"[{}*?\[\]~!\r]|(?:^|\s)#", re.sub(r"'[^']*'|\"[^\"\\]*\"", "q", cmd)),
+    require("\\" not in cmd and not re.search(r"[{}*?\[\]~!\r]|(?:^|\s)#", re.sub(r"'[^']*'|\"[^\"\\]*\"", "q", cmd)),
             "quote or remove the shell characters in this merge command")
     named = [w.partition("=")[0] for w in words]
     require(named.count("--repo") + named.count("-R") == 1 and named.count("--match-head-commit") < 2,
