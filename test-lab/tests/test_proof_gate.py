@@ -1,5 +1,6 @@
 """Exercise the shipped hook as a subprocess, without publishing anything."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,13 @@ PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bus_fake  # noqa: E402
 COMMAND = "gh pr create --repo example/site --base main --head fix --title 'Test change' --draft"
+
+
+def load_gate():
+    spec = importlib.util.spec_from_file_location("proof_gate_for_limits", PLUGIN / "hooks/proof_gate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class Gate(unittest.TestCase):
@@ -201,7 +209,7 @@ class Gate(unittest.TestCase):
         self.use_default(receipt="/tmp/elsewhere")
         self.invoke(2)
 
-    def merge(self, code, command="gh pr merge 7 --repo example/site --squash", cwd=None, head="fix", base="main",
+    def merge(self, code, command="gh pr merge 7 --repo example/site --squash --match-head-commit SHA", cwd=None, head="fix", base="main",
               sha=None, says=None, **tool):
         """Ask to merge pull request 7, with GitHub answered by a stand-in gh."""
         folder = self.home / "bin"
@@ -210,6 +218,8 @@ class Gate(unittest.TestCase):
         (folder / "gh").write_text("#!/bin/sh\ncat <<'E'\n" + json.dumps(
             dict(headRefName=head, baseRefName=base, headRefOid=sha or now)) + "\nE\n")
         (folder / "gh").chmod(0o755)
+        command = command.replace("SHA", now)
+        tool = {k: now if v == "SHA" else v for k, v in tool.items()}
         name = "mcp__t3-code__pull_request_merge" if tool else "Bash"
         self.assertRegex(name, self.matcher)
         event = dict(tool_name=name, tool_input=tool or dict(command=command), cwd=str(cwd or self.tree))
@@ -222,7 +232,7 @@ class Gate(unittest.TestCase):
     def test_merging_needs_the_same_proof(self):
         """Two client pull requests merged on 2026-12-18 with no passing proof."""
         self.merge(0)
-        self.merge(0, number=7, expectedHeadSha="x")
+        self.merge(0, number=7, expectedHeadSha="SHA")
         self.merge(2, sha="0" * 40, says="not the one in fix")
         self.entry["receipt"] = str(self.home / "none")
         self.save()
@@ -234,9 +244,33 @@ class Gate(unittest.TestCase):
     def test_merges_the_gate_cannot_read_are_refused(self):
         for command in ("gh pr merge", "gh pr merge 7", "gh pr merge 7 --repo example/site --admin",
                         "true && gh pr merge 7 --repo example/site", "gh pr merge $N --repo example/site",
-                        "gh api -X PUT repos/example/site/pulls/7/merge"):
-            self.merge(2, command)
+                        "gh api -X PUT repos/example/site/pulls/7/merge",
+                        "gh pr -R example/site merge 7", "gh pr --repo=example/site merge 7 --squash",
+                        "gh pr 'merge' 7 --repo example/site",
+                        "gh api graphql -f query='mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}'",
+                        "gh pr merge https://github.com/example/site/pull/7 --repo other/place",
+                        "gh pr merge fix --repo example/site", "cd " + str(self.tree) + " && gh pr merge 7"):
+            for cwd in (self.tree, self.home):  # another folder is no way around it
+                self.merge(2, command, cwd=cwd)
         self.merge(2, number=7, stack=True, expectedHeadSha="x")
+
+    def test_a_merge_is_tied_to_the_proven_commit(self):
+        plain = "gh pr merge 7 --repo example/site --squash"
+        self.merge(2, plain, says="--match-head-commit")
+        self.merge(2, plain + " --match-head-commit " + "0" * 40, says="--match-head-commit")
+        self.merge(2, plain + " --auto --match-head-commit SHA", says="automatic merge")
+        self.merge(2, number=7, expectedHeadSha="0" * 40, says="expectedHeadSha")
+        self.merge(2, number=7, auto=True, expectedHeadSha="SHA", says="automatic merge")
+        for form in ("https://github.com/Example/Site", "github.com/example/site", "git@github.com:example/site.git"):
+            self.merge(2, "gh pr merge 7 --squash --repo " + form, cwd=self.home, says="--match-head-commit")
+            self.merge(0, "gh pr merge 7 --squash --match-head-commit SHA --repo " + form, cwd=self.home)
+
+    def test_the_gate_refuses_before_the_hook_would_time_out(self):
+        gate = load_gate()
+        hooks = json.loads((PLUGIN / "hooks/hooks.json").read_text())["hooks"]["PreToolUse"][0]["hooks"]
+        self.assertLess(gate.SECONDS, hooks[0]["timeout"])
+        with self.assertRaises(TimeoutError):
+            gate.out_of_time()
 
     def test_merges_outside_the_policy_pass(self):
         self.merge(0, head="unlisted")
@@ -244,6 +278,8 @@ class Gate(unittest.TestCase):
         self.merge(0, "gh pr merge --help")
         self.merge(0, "git commit -m 'explain gh pr merge'")
         self.merge(0, "gh pr view 7 --repo example/site")
+        self.merge(0, "gh pr checkout 7 && git merge main")
+        self.merge(0, "gh pr list --search merge")
 
     def test_a_status_is_posted_only_for_a_deliverable_proof(self):
         fake = self.home / "poster"

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import subprocess
 import sys
 
@@ -65,9 +66,12 @@ def explicit_repositories(command):
         yield value.casefold().removeprefix("github.com/")
 
 
-PHRASE = re.compile(r"\bgh\b.*?\bpr\s+create\b", re.S)
-MERGE = re.compile(r"\bgh\b.*?\bpr\s+merge\b", re.S)
-API_MERGE = re.compile(r"\bgh\b.*?\bapi\b.*?/pulls/[^\s/]+/merge\b", re.S)
+OPTIONS = r"(?:\s+-\S+(?:\s+[^\s-]\S*)?)*"  # gh takes options between pr and the subcommand
+PHRASE = re.compile(r"\bgh\b.*?\bpr" + OPTIONS + r"\s+create\b", re.S)
+MERGE = re.compile(r"\bgh\b.*?\bpr" + OPTIONS + r"\s+merge\b", re.S)
+API_MERGE = re.compile(r"\bgh\b.*?\bapi\b.*?(?:/pulls/[^\s/]+/merge\b|"
+                       r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b)", re.S)
+SECONDS = 25  # for the whole decision, under the hook's 30: a hook that times out lets the request through
 
 
 def mentions_only(words):
@@ -79,7 +83,7 @@ def mentions_only(words):
 
 def is_request(cmd, phrase=PHRASE, verb="create"):
     """Fail closed. A mention passes only as quoted data in one echo, printf or git commit."""
-    if not phrase.search(cmd):
+    if not phrase.search(cmd) and not phrase.search(re.sub(r"[\"'\\]", "", cmd)):
         return False
     if any(c in cmd for c in "$`\n\r#{}"):
         # Substitution or indirection could run or hide the request. A newline starts another
@@ -93,7 +97,8 @@ def is_request(cmd, phrase=PHRASE, verb="create"):
     except ValueError:
         return True  # Unparseable.
     for i, word in enumerate(words):
-        if Path(word).name == "gh" and ["pr", verb] in (words[j:j+2] for j in range(i+1, len(words))):
+        if Path(word).name == "gh" and re.search(r"(?:^|\s)pr" + OPTIONS + r"\s+" + verb + r"(?:\s|$)",
+                                                 " ".join(w for w in words[i+1:] if not re.search(r"\s", w))):
             return True  # A gh word followed by the subcommand is a request wherever it appears.
     # One simple command only: no pipes, lists, subshells or input. Output to a file is data.
     if any(set(w) <= set(";&|()<>") and w not in (">", ">>") for w in words):
@@ -131,29 +136,39 @@ def is_merge_request(event):
     return tool == "pull_request_merge" or tool.endswith("__pull_request_merge")
 
 
+def plain_repository(name):
+    """OWNER/REPO in lower case, from the forms gh accepts for github.com; empty for anything else."""
+    name = re.sub(r"^(?:https?://|ssh://git@|git@)?(?:www\.)?github\.com[/:]", "", str(name).casefold())
+    name = name.removesuffix("/").removesuffix(".git")
+    return name if re.fullmatch(r"[\w.-]+/[\w.-]+", name) else ""
+
+
 def merge_target(cmd):
-    """(selector, repository) of one literal gh pr merge command."""
+    """(number, repository, expected head) of one literal gh pr merge command."""
     words = shlex.split(cmd)
     require(len(words) >= 3 and Path(words[0]).name == "gh" and words[1:3] == ["pr", "merge"]
             and not any(c in cmd for c in "\n`$;&|<>"),
             "run gh pr merge directly, as one command, with the pull request number and --repo")
-    selector, repo, args = "", "", iter(words[3:])
+    selector, repo, expected, auto, args = "", "", "", False, iter(words[3:])
     for word in args:
         key, sep, value = word.partition("=")
         if key in ("--repo", "-R"):
             repo = value if sep else next(args, "")
-        elif key in ("--body", "-b", "--body-file", "-F", "--subject", "-t", "--author-email", "-A",
-                     "--match-head-commit"):
+        elif key in ("--body", "-b", "--body-file", "-F", "--subject", "-t", "--author-email", "-A"):
             if not sep:
                 next(args, "")
+        elif key == "--match-head-commit":
+            expected = value if sep else next(args, "")
         elif not word.startswith("-"):
             require(not selector, "name one pull request")
             selector = word
         else:
             require(key in ("--merge", "-m", "--squash", "-s", "--rebase", "-r", "--delete-branch", "-d", "--auto"),
                     "unsupported gh pr merge option " + key)
-    require(selector and repo, "name the pull request and its --repo")
-    return selector, repo
+            auto = auto or key == "--auto"
+    # A pull request address would override --repo, and a branch name can move, so only a number will do.
+    require(selector.isdecimal() and plain_repository(repo), "name the pull request by number, and --repo OWNER/REPO")
+    return selector, plain_repository(repo), expected, auto
 
 
 def pull_request(selector, repo):
@@ -175,16 +190,22 @@ def check_merge(event, policy, seen):
     require(isinstance(projects, dict), "expected a workspace map")
     inside = [Path(p) for p in projects if cwd.is_relative_to(Path(p))]
     workspace = max(inside, key=lambda p: len(p.parts)) if inside else None
-    named = list(explicit_repositories(cmd)) if shell else \
-        [str(data["repository"]).casefold()] if data.get("repository") else []
-    if named:  # the repository named decides, not the folder the command runs in
-        workspace = next((Path(p) for p, entry in projects.items() if entry["repo"].casefold() in named), None)
+    # Read the request before deciding that it is none of this gate's business: a merge it cannot read is refused
+    # wherever it runs, because it may be for an enrolled repository.
+    if shell:
+        selector, repo, expected, auto = merge_target(cmd)
+    else:
+        repo, expected, auto = data.get("repository") or "", data.get("expectedHeadSha"), data.get("auto")
+        require(not repo or plain_repository(repo) or not workspace, "name the repository as OWNER/REPO")
+        repo = plain_repository(repo) if repo else projects[str(workspace)]["repo"].casefold() if workspace else ""
+    if workspace is None or projects[str(workspace)]["repo"].casefold() != repo:
+        # The repository named decides, not the folder the command runs in.
+        workspace = next((Path(p) for p, entry in projects.items() if entry["repo"].casefold() == repo), None)
     if workspace is None:
         return
     project = projects[str(workspace)]
     if shell:
-        selector, repo = merge_target(cmd)
-        require(repo.casefold().removeprefix("github.com/") == project["repo"].casefold(), "name one repository")
+        require(os.environ.get("GH_HOST", "github.com") == "github.com", "merge on github.com")
     else:
         require(not data.get("environmentId") and not data.get("stack"),
                 "merge one pull request at a time, from this machine")
@@ -201,6 +222,10 @@ def check_merge(event, policy, seen):
     seen.update(sha=git(tree, "rev-parse", "HEAD"), observed_at=now())
     require(seen["sha"] == sha, "the pull request's commit is not the one in " + tree.name +
             ": update that checkout, prove it, then merge")
+    # GitHub must refuse if the branch moves between this check and the merge.
+    require(not auto, "an automatic merge could take a later commit than the proven one: merge when checks pass")
+    require(expected == sha, "say which commit was proven: " +
+            ("--match-head-commit " if shell else "expectedHeadSha ") + sha)
     # A stacked branch is re-targeted as the ones below it merge; its proof must be for the current target.
     proven(entry, tree, base)
 
@@ -365,12 +390,19 @@ def serve():
     return 0
 
 
+def out_of_time(*_):
+    raise TimeoutError("the proof check ran out of time; try again")
+
+
 def main():
     sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script's folder
     if sys.argv[1:] == ["--serve"]:
         return serve()
     seen = {}
     try:
+        if hasattr(signal, "setitimer"):  # not on Windows
+            signal.signal(signal.SIGALRM, out_of_time)
+            signal.setitimer(signal.ITIMER_REAL, SECONDS)
         event = json.load(sys.stdin)
         try:
             from loops_emit import gate_mode
