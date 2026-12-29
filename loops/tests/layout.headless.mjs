@@ -138,6 +138,24 @@ try {
     await page.close();
     crowd.stop();
   }
+  // Each project's pill says how much work it has in the loops, and a hidden project still says what it hides
+  {
+    const projects = await serve("projects");
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(projects.url);
+    await page.waitForSelector("#pills .pill");
+    const pills = () => page.$$eval("#pills .pill", (n) => n.map((x) => [x.textContent, x.title]));
+    let [acme, example] = await pills();
+    check(acme[0] === "Acme261 held", `Acme's pill counts 26 open units and 1 held (${acme[0]})`);
+    check(example[0] === "Example3", `Example's pill counts its 3 units (${example[0]})`);
+    check(example[1].startsWith("Example: 2 in the inner loop · 1 in the outer loop"), `the pill's title splits the loops (${example[1]})`);
+    await page.click("#pills .pill:nth-child(2)");
+    [acme, example] = await pills();
+    check(example[0] === "Example3" && (await page.textContent(".ring-sub")).startsWith("26 units"),
+          "hiding Example keeps its count on the pill and takes it off the rings");
+    await page.close();
+    projects.stop();
+  }
   // 4.1 and 4.3: a failed source turns the badge and its chip red; a quiet one reads "0 found"; unplaced types show
   {
     const failing = await serve("failing");

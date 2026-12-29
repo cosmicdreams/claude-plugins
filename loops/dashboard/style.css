@@ -122,6 +122,8 @@ body.picked .rings { max-height: 38vh; }
 .pill .dot { width: 9px; height: 9px; border-radius: 50%; }
 .pill.out { color: var(--mute); background: transparent; }
 .pill.hidden { opacity: .4; text-decoration: line-through; }
+.pill .count { font-variant-numeric: tabular-nums; color: var(--soft); background: var(--line); border-radius: 999px; padding: 0 7px; text-decoration: none; }
+.pill .count.held { color: var(--held); }
 
 /* side panels */
 .key { font-weight: 600; }

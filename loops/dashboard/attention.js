@@ -28,6 +28,29 @@ export function ringCounts(units, loop, steps, now = Date.now()) {
   return { text: parts.join(" · "), held, idle, perStep };
 }
 
+/** How much work each project has in the loops: open units (merged ones left), split by loop, with held and
+ *  idle counts. Counts every unit, so a hidden project still says what it hides. */
+export function projectCounts(units, slugs, steps, now = Date.now()) {
+  const out = new Map(slugs.map((s) => [s, { total: 0, inner: 0, outer: 0, held: 0, idle: 0 }]));
+  for (const u of units) {
+    const c = out.get(u.project);
+    if (!c) continue;
+    const kind = unitState(u, stepOf(steps, u), now).kind;
+    if (kind === "merged") continue;
+    c.total++;
+    c[u.loop === "outer" ? "outer" : "inner"]++;
+    if (kind === "held") c.held++;
+    else if (kind === "idle") c.idle++;
+  }
+  for (const c of out.values()) {
+    const parts = [`${c.inner} in the inner loop`, `${c.outer} in the outer loop`];
+    if (c.held) parts.push(`${c.held} held`);
+    if (c.idle) parts.push(`${c.idle} idle`);
+    c.text = c.total ? parts.join(" · ") : "nothing in the loops";
+  }
+  return out;
+}
+
 /** The sidebar: held units oldest first, then idle ones, then outer-loop signals waiting for diagnosis.
  *  Everything else is one count, "N active, nothing needed". */
 export function attentionQueue(units, steps, now = Date.now()) {

@@ -1,7 +1,7 @@
 // Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
 // All text from events goes in with textContent, never as HTML.
 import { RINGS, drawFrame, el, fitRings, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
-import { attentionQueue, detectorChip, heldChip, liveState, refFromHash, ringCounts, stepList, unitHash, unplacedLine } from "./attention.js";
+import { attentionQueue, detectorChip, heldChip, liveState, projectCounts, refFromHash, ringCounts, stepList, unitHash, unplacedLine } from "./attention.js";
 import { findStop, historyMissing, laps, replayFrames, stopOutcome, unitState } from "./path.js";
 
 const $ = (id) => document.getElementById(id);
@@ -189,14 +189,18 @@ function drawPills() {
   box.replaceChildren();
   const list = shownProjects();
   box.hidden = list.length < 2; // one project needs no switch
+  const counts = projectCounts(state.units, list.map((p) => p.slug), state.steps);
   for (const p of list) {
     const off = hidden.has(p.slug);
+    const c = counts.get(p.slug);
     const pill = h("button", { type: "button", class: `pill${p.inner ? "" : " out"}${off ? " hidden" : ""}`,
                                "aria-pressed": String(!off),
-                               title: (off ? "Show " : "Hide ") + nameOf(p.slug) + (p.inner ? " (in the inner loop)" : " (not in the inner loop)") });
+                               title: `${nameOf(p.slug)}: ${c.text}. Click to ${off ? "show" : "hide"}.` +
+                                      (p.inner ? "" : " Not enrolled in the inner loop.") });
     const dot = h("span", { class: "dot" });
     dot.style.background = p.inner ? projectColor(p.slug) : "var(--off)";
-    pill.append(dot, document.createTextNode(nameOf(p.slug)));
+    pill.append(dot, document.createTextNode(nameOf(p.slug)), h("span", { class: "count", text: String(c.total) }));
+    if (c.held) pill.append(h("span", { class: "count held", text: `${c.held} held` }));
     pill.addEventListener("click", () => {
       off ? hidden.delete(p.slug) : hidden.add(p.slug);
       localStorage.setItem(HIDDEN_KEY, JSON.stringify([...hidden]));

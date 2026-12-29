@@ -59,6 +59,11 @@ def scenario(name):
         quiet = loops.ran("mac/sense-health", 0, [])
         odd = event(0, 0.1, "weird.thing", "acme:odd", title="Odd")
         return acme_42() + [broken, quiet, odd]
+    if name == "projects":
+        example = [event(0, 2 + i, "quick.checked", "example:fix/ex-%d" % i, project="example", title="Example item %d" % i,
+                         branch="fix/ex-%d" % i, status="pass") for i in range(2)]
+        signal = event(0, 1, "signal.received", "example:sig-1", project="example", title="Example signal", detail="error spike")
+        return scenario("attention") + example + [signal]
     raise SystemExit("unknown scenario " + name)
 
 
@@ -69,6 +74,8 @@ def main():
     def load():
         state, _ = loops.build_state(events)
         state["projects"] = [{"slug": "acme", "name": "Acme", "inner": True, "jira": True}]
+        if name == "projects":
+            state["projects"].append({"slug": "example", "name": "Example", "inner": True, "jira": False})
         return state
 
     server = loops.make_dashboard(loops.Hub(load), "demo", loops.PLUGIN / "dashboard", port)
