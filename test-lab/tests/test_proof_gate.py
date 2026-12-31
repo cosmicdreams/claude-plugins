@@ -105,6 +105,31 @@ class Gate(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("Blocked (test-lab proof)", result.stderr)
 
+    def refusal(self):
+        event = dict(tool_name="Bash", tool_input=dict(command=COMMAND), cwd=str(self.tree))
+        result = subprocess.run(self.command, input=json.dumps(event), env=self.env,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        return result.stderr
+
+    def test_an_unpushed_branch_is_named_plainly(self):
+        # the refusal used to be git's own error text.
+        def ref(*args):
+            subprocess.run(["git", "-C", self.tree, "update-ref", *args], check=True, env=self.env)
+        ref("-d", "refs/remotes/origin/fix")
+        self.addCleanup(ref, "refs/remotes/origin/fix", "HEAD")
+        message = self.refusal()
+        self.assertIn("fix is not on GitHub yet: push it, then ask again", message)
+        self.assertNotIn("rev-parse", message)
+        self.assertNotIn("exit status", message)
+
+    def test_a_branch_pushed_before_its_last_commit_is_named_plainly(self):
+        def ref(*args):
+            subprocess.run(["git", "-C", self.tree, "update-ref", *args], check=True, env=self.env)
+        ref("refs/remotes/origin/fix", "HEAD^")
+        self.addCleanup(ref, "refs/remotes/origin/fix", "HEAD")
+        self.assertIn("GitHub's fix differs from this checkout: push the latest commit", self.refusal())
+
     def test_current(self):
         self.invoke(0)
         self.invoke(0, None, self.workspace)
