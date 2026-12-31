@@ -802,6 +802,8 @@ def reduce(events, config, now=None):
         unit["key"] = data.get("key") or unit["key"]
         if etype == "signal.received" and not unit.get("origin_source"):
             unit["origin_source"] = event.get("source", "")  # the detector that found it, kept for its counts
+        if etype == "signal.received" and good_draft(data.get("draft")):
+            unit["draft"] = data["draft"]  # a review that wrote its own ticket needs only your decision
         if data.get("title") and (etype.startswith("pr.") or not unit["title"]):
             unit["title"] = data["title"]
         for name in ("branch", "pr", "url"):
@@ -837,7 +839,9 @@ def reduce(events, config, now=None):
     for subject in [k for k, u in units.items()
                     if u["last"] == "pr.merged" and iso(u["since"]).timestamp() < cutoff]:
         units.pop(subject)
+    outer = [s["id"] for s in config["loops"]["outer"]]
     for unit in units.values():
+        unit["need"] = outer_need(unit, outer)
         found = heads.get((unit["project"], unit["refs"].get("branch")))
         unit["head"] = {k: found[k] for k in ("sha", "observed_at", "source")} if found and found["sha"] else None
         unit["holds"] = [dict(v, reason=k) for k, v in (unit.get("holds") or {}).items()]
@@ -1057,30 +1061,50 @@ def agent(label, argv, log, interval=None):
 
 def cmd_emit(args):
     data = json.loads(args.data) if args.data else {}
+    if "draft" in data:  # refused here, where someone can fix it, not when the daily question is due
+        require(good_draft(data["draft"]), "a draft needs a title and a body, and a priority from P0 to P4 if it has one")
+        tracker_for(slug(args.project))
     event = make_event(args.type, args.subject, args.project, data, args.source)
     publish(event)
     print(event["id"])
 
 
-# ---------- outer loop: one path for Loop health findings (diagnose, ticket, prioritize) ----------
+# ---------- outer loop: one path from a finding to a ticket (diagnose, ticket, prioritize) ----------
 
 OUTER_SOURCE = "mac/outer"
+HEALTH_SOURCE, HABIT_SOURCE = "mac/sense-health", "mac/sense-habits"
+
+
+def good_draft(draft):
+    """A ticket someone already wrote: title and body, and optionally a Jira type and a proposed priority."""
+    text = lambda name: isinstance(draft.get(name), str) and bool(draft[name].strip())
+    return isinstance(draft, dict) and text("title") and text("body") and ("type" not in draft or text("type")) \
+        and ("priority" not in draft or bool(re.fullmatch(r"P[0-4]", str(draft["priority"]))))
+
+
+def outer_need(unit, names):
+    """What moves an outer-loop finding on: "decide" (your yes or no), "diagnose" (its checks run again) or "draft"
+    (nobody has written its ticket). None once it is a ticket."""
+    step = names[unit["step"]] if unit["loop"] == "outer" and unit["step"] < len(names) else ""
+    if step not in ("sense", "diagnose"):
+        return None
+    source = unit.get("origin_source")
+    if unit.get("draft") or source == HABIT_SOURCE:  # a habit is counted already: there is nothing to diagnose
+        return "decide"
+    if source == HEALTH_SOURCE:
+        return "diagnose" if step == "sense" else "decide"
+    return "draft"
 
 
 def outer_units(state):
-    """Loop health findings still in the outer loop, with what each needs next: a diagnosis, or your decision."""
-    names = [s["id"] for s in steps_config()["loops"]["outer"]]
+    """Findings the outer loop can move on, with what each needs next: a diagnosis, or your decision."""
     out = []
     for unit in state["units"]:
-        if unit.get("loop") != "outer" or unit.get("origin_source") not in ("mac/sense-health", "mac/sense-habits"):
-            continue
-        step = names[unit["step"]] if unit["step"] < len(names) else ""
-        habit = unit["origin_source"] == "mac/sense-habits"  # counted already: there is nothing to diagnose
-        need = {"sense": "decide" if habit else "diagnose", "diagnose": "decide"}.get(step)
-        if need:
+        if unit.get("need") in ("diagnose", "decide"):
             ref = next((h.get("ref") for h in unit["history"] if h["type"] == "signal.received"), "")
-            out.append({"subject": unit["unit"], "need": need, "project": unit["project"],
-                        "title": unit.get("title") or unit["unit"], "ref": ref, "habit": habit, "since": unit["since"]})
+            out.append({"subject": unit["unit"], "need": unit["need"], "project": unit["project"],
+                        "title": unit.get("title") or unit["unit"], "ref": ref, "draft": unit.get("draft"),
+                        "habit": unit.get("origin_source") == HABIT_SOURCE, "since": unit["since"]})
     return out
 
 
@@ -1120,6 +1144,14 @@ def tracker_for(name):
 
 def draft_ticket(unit):
     """The ticket as it would be filed, in words a client can read. Nothing here names a folder on this machine."""
+    if unit.get("draft"):
+        given, tracker = unit["draft"], tracker_for(unit["project"])
+        if tracker["kind"] == "jira":
+            tracker = dict(tracker, type=clean(given.get("type") or tracker.get("type") or "Bug"))
+        return {"subject": unit["subject"], "project": unit["project"], "title": clean(given["title"]).strip()[:200],
+                "body": "\n".join(clean(line) for line in given["body"].strip().splitlines()),
+                "where": "Jira %s (%s)" % (tracker["space"], tracker["type"]) if tracker["kind"] == "jira" else "GitHub " + tracker["repo"],
+                "priority": given.get("priority") or "P2", "tracker": tracker}
     if unit.get("habit"):  # the tracker is public, so no thread names
         tracker = tracker_for(unit["project"])
         body = ("%s.\n\nThat many different threads means the agents' instructions or checks are missing something, not that one "
@@ -1147,6 +1179,22 @@ def draft_ticket(unit):
             "priority": propose_priority(names), "tracker": tracker}
 
 
+def created_key(out, space):
+    """The new ticket's key. `twg` repeats the request in its answer, and a description may name other tickets, so only
+    a `key` in the answer's data counts, the one nearest the top."""
+    try:
+        level = [json.loads(out)["data"]]
+    except (ValueError, KeyError, TypeError):
+        return None
+    while level:
+        keys = {str(o["key"]) for o in level if isinstance(o, dict)
+                and re.fullmatch(re.escape(space) + r"-\d+", str(o.get("key")))}
+        if keys:
+            return keys.pop() if len(keys) == 1 else None
+        level = [v for o in level if isinstance(o, (dict, list)) for v in (o.values() if isinstance(o, dict) else o)]
+    return None
+
+
 def create_ticket(draft, runner):
     """File an approved draft. Returns (key, address). A ticket already filed for this finding is returned, not repeated."""
     book = STATE / "tickets.json"
@@ -1159,9 +1207,9 @@ def create_ticket(draft, runner):
         out = runner(["twg", "--site", tracker["site"], "jira", "workitem", "create", "--space", tracker["space"],
                       "--type", tracker.get("type", "Bug"), "--summary", draft["title"], "--description", draft["body"],
                       "--description-format", "markdown", "--output", "json", "--yes"])
-        found = re.search(r"\b" + re.escape(tracker["space"]) + r"-\d+\b", out)
-        require(found, "Jira did not return a ticket key; look in %s before trying again" % tracker["space"])
-        key, url = found.group(0), "https://%s.atlassian.net/browse/%s" % (tracker["site"], found.group(0))
+        key = created_key(out, tracker["space"])
+        require(key, "Jira did not return a ticket key; look in %s before trying again" % tracker["space"])
+        url = "https://%s.atlassian.net/browse/%s" % (tracker["site"], key)
     elif tracker["kind"] == "github":
         out = runner(["gh", "issue", "create", "--repo", tracker["repo"], "--title", draft["title"], "--body", draft["body"]])
         found = re.search(r"https://\S+/issues/(\d+)", out)
@@ -1185,7 +1233,9 @@ def outer_step(action, subject, priority=None, runner=None, state=None):
     if action == "dismiss":
         send("signal.dismissed", detail="you dismissed it")
         return {"subject": subject, "disposition": "dismiss", "detail": "you dismissed it"}
-    if unit["habit"]:
+    if unit["draft"]:
+        failing, stale = [unit["title"]], ""  # reviewed already, and it stays until you answer
+    elif unit["habit"]:
         failing = [unit["title"]]
         stale = "older than two weeks" if time.time() - (seconds(unit["since"]) or 0) > 14 * 86400 else ""
     else:
