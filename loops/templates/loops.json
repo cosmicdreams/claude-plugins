@@ -163,6 +163,20 @@
       "claude-plugins"
     ]
   },
+  "pickup": {
+    "_comment": "Projects whose prioritized tickets Loops starts by itself, each with t3_project, base, profile, sha256 and proof. See README.md.",
+    "priorities": [
+      "P0",
+      "P1",
+      "P2"
+    ],
+    "allowance": {
+      "command": [],
+      "pool": "codex",
+      "left": 10
+    },
+    "projects": {}
+  },
   "subprojects": [
     {
       "_comment": "A slice of an enrolled workspace shown as its own project. Branches matching `branch` in `parent` belong to it.",

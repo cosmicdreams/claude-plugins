@@ -6,7 +6,8 @@ import { execFile } from "node:child_process";
 const { workflow, step, ask, title, tags, daily, Tick } = T3;
 const PYTHON = "__PYTHON__";
 const LOOPS = "__LOOPS__";
-const PER_DAY = 4; // questions a day, five hours each at most
+const PER_DAY = 4; // questions a day
+const HOURS = 20; // shared by the day's questions, so a run ends before the next one starts
 
 const json = (args: string[]) =>
   Effect.tryPromise({
@@ -26,19 +27,21 @@ const PRIORITIES = ["P0", "P1", "P2", "P3", "P4"];
 
 workflow(
   "loops-outer",
-  { version: 3, payload: Tick, triggers: [daily("08:30")], concurrency: 1 },
+  { version: 4, payload: Tick, triggers: [daily("08:30")], concurrency: 1 },
   Effect.fn(function* () {
     yield* tags(["loops", "outer-loop"]);
     const { report, drafts } = yield* step("drafts", { returns: Drafts }, json(["outer", "drafts"]));
     const done: string[] = [];
+    let unanswered = 0;
     for (const [i, d] of drafts.slice(0, PER_DAY).entries()) {
       const answer = yield* ask(`ticket ${d.subject}`, {
         kind: "ticket",
         title: `Ticket ${i + 1} of ${drafts.length} for ${d.project}: "${d.title}". File it in ${d.where} as ${d.priority}? `
           + `The full text is in ${report}.`,
         choices: [`file as ${d.priority}`, ...PRIORITIES.filter((p) => p !== d.priority).map((p) => `file as ${p}`), "not today", "dismiss"],
-        timeout: "5 hours",
+        timeout: `${Math.floor(HOURS / Math.min(drafts.length, PER_DAY))} hours`,
       });
+      if (Option.isNone(answer)) unanswered++;
       const choice = Option.isNone(answer) ? "not today" : answer.value.choice;
       if (choice.startsWith("file as ")) {
         const made = yield* step(`file ${d.subject}`, { returns: Result },
@@ -49,7 +52,8 @@ workflow(
         done.push(`${d.title}: dismissed`);
       }
     }
-    yield* title(drafts.length ? `Tickets: ${done.join(" · ") || "none filed"}` : "Tickets: nothing to decide");
-    return { waiting: drafts.length, done };
+    const parts = [...done, ...(unanswered ? [`${unanswered} unanswered`] : [])];
+    yield* title(drafts.length ? `Tickets: ${parts.join(" · ") || "none filed"}` : "Tickets: nothing to decide");
+    return { waiting: drafts.length, done, unanswered };
   }),
 );

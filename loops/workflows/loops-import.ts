@@ -37,12 +37,21 @@ const startRework = (b: typeof Back.Type) =>
         (err, _out, stderr) => (err ? reject(new Error(String(stderr || err.message).slice(0, 500))) : resolve(true)))),
     catch: (e) => e as Error,
   });
+// The next prioritized ticket in each project that asked for it: one loops-pickup run each, never waited for.
+const Next = Schema.Struct({ unit: Schema.String, title: Schema.String, key: Schema.String });
+const startPickup = (n: typeof Next.Type) =>
+  Effect.tryPromise({
+    try: () => new Promise<boolean>((resolve, reject) =>
+      execFile(T3_CLI, ["workflow", "start", "loops-pickup", "--key", n.key, "--input", JSON.stringify(n)], { timeout: 60_000 },
+        (err, _out, stderr) => (err ? reject(new Error(String(stderr || err.message).slice(0, 500))) : resolve(true)))),
+    catch: (e) => e as Error,
+  });
 const lastJson = (out: string) => JSON.parse(out.trim().split("\n").pop() ?? "{}");
 const Published = Schema.Struct({ published: Schema.Number, failed: Schema.Array(Schema.String) });
 
 workflow(
   "loops-import",
-  { version: 5, payload: Tick, triggers: [every("5 minutes")], concurrency: 1 },
+  { version: 6, payload: Tick, triggers: [every("5 minutes")], concurrency: 1 },
   Effect.fn(function* () {
     yield* tags(["loops"]);
     const before = yield* step("count-before", { returns: Counts }, counts);
@@ -51,6 +60,12 @@ workflow(
     const back = yield* step("sent-back", { returns: Schema.Array(Back) }, Effect.map(loops(["rework"]), lastJson));
     for (const b of back.filter((b) => b.new && b.t3_project)) {
       yield* step(`ask about ${b.key}`, { returns: Schema.Boolean }, startRework(b));
+    }
+    // T3 shows a workflow's question only on its Workflows page, so say each one until it is answered.
+    yield* step("remind", { returns: Schema.Unknown }, Effect.map(loops(["remind"]), lastJson));
+    const next = yield* step("pick up", { returns: Schema.Array(Next) }, Effect.map(loops(["pickup"]), lastJson));
+    for (const n of next) {
+      yield* step(`start ${n.key}`, { returns: Schema.Boolean }, startPickup(n));
     }
     const failed = out.failed.length ? ` · failed: ${out.failed.join(", ")}` : "";
     yield* title(`Loops import: ${out.published} new event${out.published === 1 ? "" : "s"} · ${after.units} units (${after.held} held)${failed}`);
