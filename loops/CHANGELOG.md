@@ -2,7 +2,7 @@
 
 ## 0.7.0
 
-- In projects listed under `act` in `loops.json`, Loops takes its own next steps: it drafts or dismisses an unwritten finding, removes a quiet branch whose work is merged or says what is left, clears a refused gate a newer commit passed, and gives an agent to a failed proof or a sent-back pull request without asking. One agent per project; after two failed tries (one for a proof) it asks you. One line a day says what it did.
+- In projects listed under `act` in `loops.json`, Loops takes its own next steps: it drafts or dismisses an unwritten finding, closes the entry of a quiet branch whose work is merged or says what is left, clears a refused gate a newer commit passed, and gives an agent to a failed proof or a sent-back pull request without asking. It pushes only to your own pull request, from the commit GitHub has. One agent per project; after two failed tries (one for a proof) it asks you. One line a day says what it did.
 
 ## 0.6.0
 

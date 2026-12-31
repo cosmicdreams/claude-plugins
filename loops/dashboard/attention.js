@@ -65,10 +65,10 @@ export function attentionQueue(units, picked = []) {
            chips: [...counts].map(([slug, count]) => ({ slug, count })).sort((a, b) => a.slug.localeCompare(b.slug)), on };
 }
 
-/** One line for what Loops did in the last day. Its own list holds each thing, with why a finding was dismissed. */
+/** One line for what Loops did in the last two days. Its own list holds each thing, with why a finding was dismissed. */
 export function didTitle(did) {
   const dismissed = did.filter((e) => e.text.startsWith("dismissed ")).length;
-  return `Loops did ${did.length} thing${did.length === 1 ? "" : "s"} today, ${dismissed} dismissed`;
+  return `Loops did ${did.length} thing${did.length === 1 ? "" : "s"} in two days, ${dismissed} dismissed`;
 }
 
 /** Units behind a "+N" marker or at one step, held first, so a hidden held unit is one keypress away. */

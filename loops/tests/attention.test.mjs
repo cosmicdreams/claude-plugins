@@ -94,5 +94,5 @@ test("work per project: open units by loop, held and idle, merged left out, hidd
 });
 
 test("the daily line counts what Loops did and dismissed", () => {
-  assert.equal(didTitle([{ text: "dismissed x: fixed" }, { text: "fixed y" }]), "Loops did 2 things today, 1 dismissed");
+  assert.equal(didTitle([{ text: "dismissed x: fixed" }, { text: "fixed y" }]), "Loops did 2 things in two days, 1 dismissed");
 });

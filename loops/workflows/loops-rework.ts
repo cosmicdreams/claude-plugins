@@ -1,5 +1,6 @@
 // Work that a failed check or a reviewer sent back to Edit. loops-import starts one run per reason; this run asks
 // Chris whether an agent should take it, and starts one only on a yes. Nothing here merges or answers a reviewer.
+// One agent per project: "packet" fails while another is at work there, and resuming the run tries again.
 import { execFile } from "node:child_process";
 
 const { workflow, step, agent, ask, title, tags } = T3;
@@ -13,17 +14,17 @@ const Back = Schema.Struct({ unit: Schema.String, title: Schema.String, why: Sch
 const Fixed = Schema.Struct({ pushed: Schema.Boolean, commit: Schema.String, summary: Schema.String,
                               replies: Schema.Array(Schema.String) });
 
-const packet = (unit: string) =>
+const packet = (unit: string, how: string) =>
   Effect.tryPromise({
     try: () => new Promise<string>((resolve, reject) =>
-      execFile(PYTHON, ["-I", LOOPS, "rework", unit], { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) =>
+      execFile(PYTHON, ["-I", LOOPS, "rework", unit, how], { timeout: 120_000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) =>
         err ? reject(new Error(String(stderr || err.message).slice(0, 800))) : resolve(stdout))),
     catch: (e) => e as Error,
   });
 
 workflow(
   "loops-rework",
-  { version: 1, payload: Back, triggers: [] },
+  { version: 2, payload: Back, triggers: [] },
   Effect.fn(function* (back: typeof Back.Type) {
     yield* tags(["loops", "rework"]);
     yield* title(`Sent back: ${back.title}`);
@@ -34,7 +35,7 @@ workflow(
       timeout: "1 day",
     });
     if (Option.isNone(answer) || answer.value.choice !== "start an agent") return { started: false };
-    const brief = yield* step("packet", { returns: Schema.String }, packet(back.unit));
+    const brief = yield* step("packet", { returns: Schema.String }, packet(back.unit, "--claim"));
     const fixed = yield* agent("fix", {
       project: back.t3_project,
       model: MODEL,
@@ -46,6 +47,7 @@ workflow(
       returns: Fixed,
       timeout: "3 hours",
     });
+    yield* step("release", { returns: Schema.String }, packet(back.unit, "--release"));
     yield* title(`${fixed.value.pushed ? "Fixed and pushed" : "Not fixed"}: ${back.title}`);
     return { started: true, ...fixed.value };
   }),

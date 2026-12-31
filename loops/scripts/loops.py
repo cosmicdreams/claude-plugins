@@ -704,7 +704,7 @@ def observed_head(event):
     return data["sha"], seconds(data.get("observed_at")) or moment(event)
 
 
-def reduce(events, config, now=None, claimed=None, unapproved=(), gave_up=(), outsiders=()):
+def reduce(events, config, now=None, claimed=None, unapproved=(), gave_up=(), yours=None):
     where = placement(config)
     events = one_proof_per_receipt(carve(events, config))
     seen, units, unplaced = set(), {}, {}
@@ -890,8 +890,8 @@ def reduce(events, config, now=None, claimed=None, unapproved=(), gave_up=(), ou
         stale_after = steps[min(unit["step"], len(steps) - 1)].get("stale_after", 3600)
         unit["next"] = next_step(unit, stale_after, now, stuck=unit.get("key") in stuck,
                                  unapproved=unit["unit"] in unapproved, starts=unit["project"] in picked_up,
-                                 acts=act_rule(config, unit["project"])[1] is not None,
-                                 gave_up=unit["unit"] in gave_up, outsider=unit["unit"] in outsiders)
+                                 acts=may_start_agents(config, unit["project"]),
+                                 gave_up=unit["unit"] in gave_up, yours=(yours or {}).get(unit["unit"], ""))
     latest, shown = [], set()
     for row in recent[::-1]:  # one line per unit: its newest event
         if row["unit"] not in shown:
@@ -918,6 +918,11 @@ def act_rule(config, project):
     home = next((s["parent"] for s in config.get("subprojects") or [] if slug(s["slug"]) == project), project)
     rules = (config.get("act") or {}).get("projects") or {}
     return home, rules.get(project, rules.get(home))
+
+
+def may_start_agents(config, project):
+    """Whether this project opted in and says which T3 project its agents run in."""
+    return bool((act_rule(config, project)[1] or {}).get("t3_project"))
 
 
 SETTLE = 3600  # someone may still be at work on anything touched more recently
@@ -948,7 +953,7 @@ JOB_STEPS = {"draft": "Loops reads the evidence, then drafts a ticket or dismiss
              "quiet": "Loops checks whether this is merged, or says what is left."}
 
 
-def next_step(unit, stale_after, now, stuck=False, unapproved=False, starts=False, acts=False, gave_up=False, outsider=False):
+def next_step(unit, stale_after, now, stuck=False, unapproved=False, starts=False, acts=False, gave_up=False, yours=""):
     """The one next step for a unit: who takes it ("me", "loops" or "nobody"), one sentence, and the link or command
     that does it. The dashboard's list and details follow this, and it names as yours what the notifications ask about."""
     url = (unit.get("refs") or {}).get("url") or ""
@@ -962,10 +967,12 @@ def next_step(unit, stale_after, now, stuck=False, unapproved=False, starts=Fals
     if unit.get("last") == "pr.merged":
         return step("nobody", "done", "It is merged, so nothing is left to do.")
     key = shlex.quote(str(unit.get("key")))
-    if acts and outsider and unit.get("sent_back") and not stuck:
-        return step("me", "stopped", "Someone outside the project commented: decide whether an agent takes it.",
-                    "%s rework %s" % (LOOPS_CMD, named))
     failing = unit.get("sent_back") or any(h["reason"] in ("proof", "gate") for h in unit.get("holds") or [])
+    if acts and yours and failing and not stuck:
+        if yours == OTHERS:
+            return step("nobody", "waiting", "This is someone else's pull request, so Loops leaves it to them.", show)
+        return step("me", "stopped", "Loops left this to you: %s." % yours,
+                    "%s rework %s" % (LOOPS_CMD, named) if unit.get("sent_back") else show)
     if acts and gave_up and not stuck and (failing or job_for(unit, now)):
         return step("me", "stopped", "Loops tried and could not clear this: take it from here.", show)
     if acts and not stuck and (job_for(unit, now) or unit.get("sent_back")):
@@ -1396,7 +1403,8 @@ def outer_step(action, subject, priority=None, runner=None, state=None, digest=N
         reason = "report gone" if failing is None else stale or "every check passes now"
         send("signal.dismissed", detail=reason, title=unit["title"])
         if act_rule(steps_config(), unit["project"])[1] is not None:
-            did("dismissed %s: %s" % (unit["title"], reason))
+            with one_at_a_time():  # `act` writes the same file
+                did("dismissed %s: %s" % (unit["title"], reason))
         return {"subject": subject, "disposition": "dismiss", "detail": reason}
     if action == "diagnose":
         detail = "%d checks not passing: %s" % (len(failing), ", ".join(failing))
@@ -1583,8 +1591,8 @@ def build_state(events=None):
     waiting = [k for k in load_json(STATE / "unapproved.json", []) if not approved_priority(k)]
     book = act_book()
     state = reduce(events, config, claimed=claims(), unapproved=waiting, gave_up=gave_up(book),
-                   outsiders=book["outsiders"])
-    state["did"] = [e for e in book["log"] if time.time() - e["at"] < 86400]
+                   yours=book["yours"])
+    state["did"] = [e for e in book["log"] if time.time() - e["at"] < 2 * 86400]
     state["sources"] = sources(events, config)
     state["detectors"] = detectors(events, config, state, state["sources"])
     state["steps"] = {loop: [{"id": s["id"], "name": s["name"], "hover": s.get("hover", []),
@@ -1690,8 +1698,8 @@ def rework_units(units, listed=None, now=None):
                     "why": clean("; ".join(h["detail"] or h["reason"] for h in back))[:300],
                     "key": "rework-" + hashlib.sha256(mark.encode()).hexdigest()[:16], "checkout": trees[home][branch][0],
                     "t3_project": t3.get(home, ""), "new": asked_recently(unit, now or time.time()),
-                    "auto": act_rule(steps_config(), unit["project"])[1] is not None
-                    and unit["unit"] not in act_book()["outsiders"]})
+                    "auto": may_start_agents(steps_config(), unit["project"])
+                    and act_book()["yours"].get(unit["unit"], OTHERS) == OTHERS})
     return out
 
 
@@ -1731,6 +1739,20 @@ def cmd_rework(args):
     repo = "/".join(urllib.parse.urlsplit(refs["url"]).path.strip("/").split("/")[:2])
     home = next((p for p in listed if (p["repo"] or "").lower() == repo.lower()), None)
     require(home, repo + " is not enrolled")
+    if args.release:
+        with one_at_a_time():
+            book = act_book()
+            if (book["running"].get(home["slug"]) or {}).get("id") == "asked|" + unit["unit"]:
+                del book["running"][home["slug"]]
+                save_act(book)
+        return
+    if args.claim:  # an agent starts on this packet
+        with one_at_a_time():
+            book, mine = act_book(), "asked|" + unit["unit"]
+            require((book["running"].get(home["slug"]) or {}).get("id") == mine or not at_work(home["slug"], state["units"], book),
+                    "another agent is at work in %s. Resume this run when it is done." % home["slug"])
+            book["running"][home["slug"]] = {"id": mine, "unit": unit["unit"], "since": time.time()}
+            save_act(book)
     checkout = (worktree_branches(home).get(refs.get("branch")) or ["no local checkout"])[0]
     pr = json.loads(run_text(["gh", "pr", "view", str(refs["pr"]), "--repo", repo, "--json",
                               "url,headRefName,baseRefName,headRefOid,statusCheckRollup,mergeable,reviews"]))
@@ -2005,16 +2027,16 @@ def unapproved(units, runner=None):
 TROUBLE_AFTER = 3600  # a laptop that just woke has no network yet; an hour of the same trouble is real
 
 
-def remember_trouble(wrong, now=None):
-    """Keep what stops pick-up, with when it was first seen, for `remind` to say."""
-    book, now = STATE / "pickup.json", now or time.time()
+def remember_trouble(wrong, now=None, name="pickup.json"):
+    """Keep what stops pick-up, or acting, with when it was first seen, for `remind` to say."""
+    book, now = STATE / name, now or time.time()
     seen = load_json(book, {})
     write_private(book, json.dumps({w: seen.get(w, now) for w in wrong}) + "\n")
 
 
 def trouble(now=None):
     return [{"runId": "trouble", "name": text, "kind": "trouble", "request": {"title": text}}
-            for text, first in load_json(STATE / "pickup.json", {}).items() if (now or time.time()) - first >= TROUBLE_AFTER]
+            for name in ("pickup.json", "act-trouble.json") for text, first in load_json(STATE / name, {}).items() if (now or time.time()) - first >= TROUBLE_AFTER]
 
 
 @contextlib.contextmanager
@@ -2070,16 +2092,22 @@ ACT_SOURCE = "mac/act"
 TRIES = {"proof": 1}  # every other job gets two
 
 
+OTHERS = "it is someone else's pull request"
+
+
 def act_book():
-    """{running: {project: the agent there}, tries: {job: count}, stopped: {job: unit}, log: what was done}."""
+    """{running: {project: the agent there}, tries: {job: count}, stopped: {job: unit}, yours: {unit: why no agent may
+    take it}, log: what was done}. Written only under `one_at_a_time`."""
     book = load_json(STATE / "act.json", {})
-    book = {"running": {}, "tries": {}, "stopped": {}, "outsiders": [], "log": [], "told": 0, **book}
+    book = {"running": {}, "tries": {}, "stopped": {}, "yours": {}, "log": [], "told": 0, **book}
     book["running"] = {k: v for k, v in book["running"].items() if time.time() - v["since"] < STUCK_AFTER}
     return book
 
 
 def save_act(book):
-    write_private(STATE / "act.json", json.dumps(dict(book, log=book["log"][-100:]), indent=2) + "\n")
+    new = STATE / "act.json.new"  # moved into place, so a reader never sees half of it
+    write_private(new, json.dumps(dict(book, log=book["log"][-300:]), indent=2) + "\n")
+    new.replace(STATE / "act.json")
 
 
 def did(text, book=None):
@@ -2102,6 +2130,18 @@ def gave_up(book):
     return {unit for job, unit in book["stopped"].items() if job not in busy}
 
 
+def at_work(home, units, book, now=None):
+    """Whether an agent Loops started, for any reason, may still be at work in this project."""
+    now, ticket = now or time.time(), claims().get(home)
+    if home in book["running"]:
+        return True
+    if not ticket or now - ticket["since"] >= STUCK_AFTER:
+        return False
+    unit = next((u for u in units if u.get("key") == ticket["key"]), None)
+    # Its pull request is the last thing a pick-up agent makes, but the agent may still be finishing.
+    return not (unit and unit["refs"].get("pr") and now - (seconds(unit.get("active") or unit.get("since")) or 0) > SETTLE)
+
+
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 
 
@@ -2109,7 +2149,7 @@ def reviewed_pr(unit, repo, rule, runner):
     """(the pull request, its review threads, whether every word an agent would be given comes from someone trusted). On a
     public repository anyone can comment, so an outsider's words start no agent unless a person says so."""
     pr = json.loads(runner(["gh", "pr", "view", str(unit["refs"]["pr"]), "--repo", repo, "--json",
-                            "url,headRefName,baseRefName,headRefOid,statusCheckRollup,mergeable,reviews"]))
+                            "url,headRefName,baseRefName,headRefOid,statusCheckRollup,mergeable,reviews,author,isCrossRepository"]))
     threads = review_threads(repo, runner).get(unit["refs"]["pr"], [])
     known = set(rule.get("trusted") or [])  # logins, for a review bot
     words = [(r.get("authorAssociation"), (r.get("author") or {}).get("login")) for r in pr.get("reviews") or []
@@ -2118,26 +2158,58 @@ def reviewed_pr(unit, repo, rule, runner):
     return pr, threads, all(kind in TRUSTED or login in known for kind, login in words)
 
 
+def checkout_rule(checkout, pr, runner):
+    """(why no agent may work in this checkout, or "", and whether it may push). It pushes only to your own pull request,
+    and only from the commit GitHub has: otherwise it would push someone's unpushed work with its own."""
+    if runner(["git", "-C", checkout, "status", "--porcelain"]).strip():
+        return "its checkout has uncommitted work", False
+    if not pr:
+        return "", False
+    if pr.get("isCrossRepository") or (pr.get("author") or {}).get("login") != runner(["gh", "api", "user", "--jq", ".login"]).strip():
+        return OTHERS, False
+    return "", runner(["git", "-C", checkout, "rev-parse", "HEAD"]).strip() == pr["headRefOid"]
+
+
+def why_not(unit, kind, checkout, home, rule, runner):
+    """Why no agent may take this failing unit, or ""."""
+    if not checkout:
+        return "it has no checkout on this machine"
+    pr, trusted = None, True
+    if unit["refs"].get("pr"):
+        pr, _, trusted = reviewed_pr(unit, home["repo"], rule, runner)
+    why, push = checkout_rule(checkout, pr, runner)
+    if why or kind != "rework":
+        return why
+    return "someone outside the project commented" if not trusted else "" if push \
+        else "its checkout and GitHub have different commits"
+
+
 def branch_merged(home, branch, base, runner):
     """Whether merging the branch into its base would change nothing, which also covers a squash merge. A checkout with
-    uncommitted work, or anything git cannot answer, is not merged. Nothing is deleted either way."""
+    uncommitted work, a branch nobody committed to, one GitHub has other commits on, or anything git cannot answer, is
+    not merged. Nothing is deleted either way."""
     git_main = lambda *argv: runner(["git", "-C", home["reference"], *argv]).strip()
     try:
         held = worktree_branches(home).get(branch)
         if held and runner(["git", "-C", held[0], "status", "--porcelain"]).strip():
             return False
         git_main("fetch", "--quiet", "origin", base)
+        tip, there = git_main("rev-parse", branch), git_main("ls-remote", "--heads", "origin", "refs/heads/" + branch).split()
+        if there and there[0] != tip or tip in git_main("rev-list", "--first-parent", "origin/" + base).split():
+            return False
         return git_main("merge-tree", "--write-tree", "origin/" + base, branch).splitlines()[0] \
             == git_main("rev-parse", "origin/%s^{tree}" % base)
     except (OSError, IndexError, LoopsError, subprocess.SubprocessError):
         return False
 
 
-def act_on(state, config, runner, known):
-    """One pass: do what needs no agent, and return the agent jobs that may start, at most one per project."""
+def act_on(state, config, runner, known, first=None):
+    """One pass: do what needs no agent, and return the agent jobs that may start, at most one per project. `first` is
+    the unit to consider before the others."""
     now, book, listed = time.time(), act_book(), {p["slug"]: p for p in projects()}
     opted = [(u, *act_rule(config, u["project"])) for u in state["units"]]
-    opted = [(u, home, rule) for u, home, rule in opted if rule is not None and home in listed]
+    opted = sorted(((u, home, rule) for u, home, rule in opted if rule is not None and home in listed),
+                   key=lambda row: row[0]["unit"] != first)
     send = lambda etype, unit, **data: publish(make_event(etype, unit["unit"], unit["project"], data, ACT_SOURCE))
 
     # A pull request gone quiet is past what `import` reads again, so read it here and send back what is wrong with it.
@@ -2154,52 +2226,65 @@ def act_on(state, config, runner, known):
                     and event["type"] in ("checks.updated", "review.updated"):
                 publish(event)
 
-    jobs, taken = [], set(book["running"]) | {n for n, c in claims().items() if now - c["since"] < STUCK_AFTER
-                                              and not any(u.get("key") == c["key"] and u["refs"].get("pr") for u in state["units"])}
-    model = model_with_room(config.get("pickup") or {}, runner)
-    for unit, home, rule in opted:
+    jobs, wrong, model = [], [], model_with_room(config.get("pickup") or {}, runner)
+    busy = {home for home in listed if at_work(home, state["units"], book, now)}
+    taken = set(busy)
+    book["yours"] = {k: v for k, v in book["yours"].items() if any(u["unit"] == k for u, _, _ in opted)}
+
+    def consider(unit, home, rule):
         name, holds = unit.get("title") or unit["unit"], {h["reason"]: h for h in unit.get("holds") or []}
         if not holds:  # cleared: a later failure starts with a fresh count
             for job in (job_id("rework", unit), job_id("proof", unit)):
                 book["tries"].pop(job, None)
                 book["stopped"].pop(job, None)
-        proof, gate = unit.get("proof"), holds.get("gate")
-        if gate and proof and not proof["held"] and proof["sha"] not in ("", gate["sha"]) and proof.get("current") \
+            book["yours"].pop(unit["unit"], None)
+        proof, gate, head = unit.get("proof"), holds.get("gate"), (unit.get("head") or {}).get("sha")
+        if gate and proof and not proof["held"] and proof["sha"] not in ("", gate["sha"]) and proof["sha"] == head \
                 and moment(proof) > moment(gate):
             send("hold.cleared", unit, reason="gate", detail="a newer commit passed", branch=unit["refs"].get("branch"))
             did("cleared a refused gate on %s: a newer commit passed" % name, book)
-            continue
+            return
         kind = job_for(unit, now)
         branch = unit["refs"].get("branch")
         if kind == "quiet" and branch_merged(listed[home], branch, rule.get("base", "main"), runner):
             send("unit.closed", unit, branch=branch, detail="its work is already merged", title=name)
-            did("removed %s: its work is already merged" % name, book)
-            continue
+            did("closed %s: its work is already merged" % name, book)
+            return
         if not kind or (kind == "draft" and not unit["history"]):
-            continue
-        if unit["unit"] in book["outsiders"]:
-            book["outsiders"].remove(unit["unit"])
-        if kind == "rework":
-            try:
-                trusted = reviewed_pr(unit, listed[home]["repo"], rule, runner)[2]
-            except (LoopsError, OSError, ValueError, KeyError, subprocess.SubprocessError):
-                continue  # unread words are not trusted words
-            if not trusted:
-                book["outsiders"].append(unit["unit"])
-                continue
+            return
+        if not rule.get("t3_project"):
+            wrong.append("Loops cannot act in %s: act.projects.%s in loops.json has no t3_project" % (home, home))
+            return
+        if home in busy:  # judged when that agent is done: its checkout is half-finished now
+            return
+        if kind in ("rework", "proof"):
+            checkout = (worktree_branches(listed[home]).get(branch) or [""])[0]
+            why = why_not(unit, kind, checkout, listed[home], rule, runner)
+            book["yours"].pop(unit["unit"], None)
+            if why:
+                book["yours"][unit["unit"]] = why
+                return
         job = job_id(kind, unit)
         if book["tries"].get(job, 0) >= TRIES.get(kind, 2):
             if unit["unit"] not in gave_up(book):
                 book["stopped"][job] = unit["unit"]
-            continue
-        if home in taken or not model or not rule.get("t3_project"):
-            continue
-        if kind in ("rework", "proof") and branch not in worktree_branches(listed[home]):
-            continue  # no checkout to work in
+            return
+        if home in taken:
+            return
+        if not model:
+            wrong.append("Loops cannot act in %s: no listed model is known to have allowance left" % home)
+            return
         taken.add(home)
         jobs.append({"unit": unit["unit"], "title": clean(name)[:120], "key": "act-%s-%d-%s" % (
             hashlib.sha256(job.encode()).hexdigest()[:16], book["tries"].get(job, 0), dt.datetime.now().strftime("%Y%m%d%H")),
             "kind": kind, "job": job, "home": home, "model": model, "t3_project": rule["t3_project"]})
+
+    for unit, home, rule in opted:
+        try:
+            consider(unit, home, rule)
+        except (LoopsError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            wrong.append("Loops could not act on %s: %s" % (unit["unit"], clean(error)[:120]))  # and the others go on
+    remember_trouble(wrong, name="act-trouble.json")
     save_act(book)
     return jobs
 
@@ -2221,25 +2306,29 @@ def act_brief(unit, kind, home, rule, runner):
     if kind == "quiet":
         return "\n".join(["Say in one line what is left to do on branch %s, quiet for a week. Change no files." % branch,
                           "Checkout: " + checkout, "Answer outcome \"report\" with that line in summary."] + rules)
-    pr, packet = unit["refs"].get("pr"), []
-    if kind == "rework":
+    found, threads = None, []
+    if unit["refs"].get("pr"):
         found, threads, trusted = reviewed_pr(unit, home["repo"], rule, runner)
-        require(trusted, "someone outside the project commented")  # they can, between listing and starting
+        require(trusted or kind != "rework", "someone outside the project commented")  # they can, since it was listed
+    why, may_push = checkout_rule(checkout, found, runner)
+    require(not why and (may_push or kind != "rework"), why or "its checkout and GitHub have different commits")
+    if kind == "rework":
         packet = [rework_packet(unit, checkout, found, threads)]
     else:
         holds = [h for h in unit.get("holds") or [] if h["reason"] in ("proof", "gate")]
         packet = ["The proof of %s failed or was refused. Find the cause and fix it; you have this one try." % unit["unit"],
                   "Branch: %s" % branch, "Checkout: %s (work only here)" % checkout,
                   *[quote("%s: %s" % (h["reason"], h["detail"])) for h in holds]]
-    push = "then push to the same branch" if pr else "and do not push"
+    push = "then push to the same branch" if may_push else "and do not push"
     return "\n".join(packet + rules + ["Commit, run the project's proof, %s. Never change the checks to pass. If the checkout "
-                                       "has uncommitted work, change nothing. Answer outcome \"fixed\", or \"failed\" with "
+                                       "has uncommitted work, or GitHub has a commit on this branch that it does not, "
+                                       "change nothing. Answer outcome \"fixed\", or \"failed\" with "
                                        "why in summary." % push])
 
 
 def begin_job(ref, state, config, runner, known):
     """Claim the project for this unit's agent and return its brief. Checked again: things moved since it was listed."""
-    job = next((j for j in act_on(state, config, runner, known) if j["unit"] == ref), None)
+    job = next((j for j in act_on(state, config, runner, known, first=ref) if j["unit"] == ref), None)
     require(job, "nothing to start for " + ref)
     unit = next(u for u in state["units"] if u["unit"] == ref)
     home = next(p for p in projects() if p["slug"] == job["home"])
@@ -2293,8 +2382,15 @@ def daily_line(book, now=None, runner=None):
     if not fresh or now - book["told"] < 20 * 3600 or not REMIND_HOURS[0] <= dt.datetime.fromtimestamp(now).hour < REMIND_HOURS[1]:
         return ""
     dropped = [t for t in fresh if t.startswith("dismissed ")]
-    line = "Loops did %d thing%s, %d dismissed: %s" % (len(fresh), "" if len(fresh) == 1 else "s", len(dropped),
-                                                     "; ".join(dropped + [t for t in fresh if t not in dropped]))
+    line = "Loops did %d thing%s, %d dismissed: " % (len(fresh), "" if len(fresh) == 1 else "s", len(dropped))
+    told = 0
+    for text in dropped + [t for t in fresh if not t.startswith("dismissed ")]:  # whole things only, within what fits
+        text = text if len(text) <= 120 else text[:119] + "…"
+        if len(line) + len(text) > 165:
+            break
+        line, told = line + ("; " if told else "") + text, told + 1
+    if told < len(fresh):
+        line += "%s%d more on the dashboard" % ("; " if told else "", len(fresh) - told)
     notify("Loops today", line, runner=runner)
     book["told"] = now
     save_act(book)
@@ -2359,7 +2455,7 @@ def question_words(q):
 
 def question_unit(q):
     """The unit a question is about, for the dashboard, or "" when it names none."""
-    return q["name"].removeprefix("ticket ") if q["kind"] in ("ticket", "stuck", "approve") else ""
+    return q.get("unit") or q["name"].removeprefix("ticket ") if q.get("unit") or q["kind"] in ("ticket", "stuck", "approve") else ""
 
 
 def cmd_remind(args):
@@ -2368,9 +2464,14 @@ def cmd_remind(args):
     units = build_state()[0]["units"]
     waiting = unapproved(units)
     write_private(STATE / "unapproved.json", json.dumps([q["name"] for q in waiting]) + "\n")  # for the dashboard
+    acted, asked = act_book(), " ".join(question_words(q) for q in json.loads(out))
+    mine = [u for u in units if u["next"]["kind"] == "stopped"]
     stopped = [{"runId": "act", "name": u["unit"], "kind": "stuck", "request": {
-        "title": "Loops could not clear %s. Take it from here." % u["unit"]}}
-        for u in units if u["next"]["kind"] == "stopped" and u["unit"] in gave_up(act_book())]
+        "title": "Loops could not clear %s. Take it from here." % u["unit"]}} for u in mine if u["unit"] in gave_up(acted)]
+    # Said once a day: some of these can wait, and `loops-rework` may be asking about it already.
+    stopped += [{"runId": "trouble", "name": "yours " + u["unit"], "kind": "trouble", "unit": u["unit"], "request": {
+        "title": "Loops left %s to you: %s." % (u["unit"], acted["yours"][u["unit"]])}}
+        for u in mine if u["unit"] in acted["yours"] and u["unit"] not in gave_up(acted) and u["unit"] + ":" not in asked]
     say, told = remind(json.loads(out) + stuck_pickups(units) + stopped + waiting + trouble(), load_json(book, {}))
     if say:
         more = " (and %d more)" % (len(say) - 1) if len(say) > 1 else ""
@@ -2717,6 +2818,8 @@ def main(argv=None):
     st.add_argument("--write-kv", action="store_true")
     back = sub.add_parser("rework", help="what sent a unit back to Edit, as a packet to work from; with no name, every such unit")
     back.add_argument("ref", nargs="?")
+    back.add_argument("--claim", action="store_true", help="an agent starts on it: take the project's one place, or fail")
+    back.add_argument("--release", action="store_true", help="that agent is done")
     pick = sub.add_parser("pickup", help="the ticket to start next in each listed project; with a ticket key, start it")
     pick.add_argument("ref", nargs="?")
     pick.add_argument("--approve", action="store_true", help="show the ticket's text; with the digest it prints, say yes to that text")
