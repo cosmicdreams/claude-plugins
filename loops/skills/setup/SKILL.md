@@ -2,7 +2,7 @@
 name: setup
 description: >
   Install or repair the local loops event bus on this Mac: the NATS server as a login service, its
-  8-day event stream, the state bucket and the private steps config. Safe to rerun. Not for seeing
+  six-month event history, the state bucket and the private steps config. Safe to rerun. Not for seeing
   where work is (loops:status).
 ---
 
@@ -19,6 +19,6 @@ It writes, all private to the user:
 - `~/.config/loops/creds.json` and `nats.conf`: a generated password; the server listens on 127.0.0.1 only.
 - `~/.config/loops/loops.json`: the steps of each loop, copied from the plugin's template once. Edit it to add a step.
 - `~/Library/LaunchAgents/com.cosmicdreams.loops.nats.plist`: starts NATS at login.
-- Stream `LOOPS_EVENTS` (8 days or 1 GB, oldest dropped) and bucket `loops-state`.
+- Stream `LOOPS_EVENTS` (190 days or 1 GB, oldest dropped; an older, shorter one is lengthened), stream `LOOPS_RUNS` (the last run of each source) and bucket `loops-state`.
 
 Report the one JSON line it prints. On `{"error": ...}`, say what failed and stop.
