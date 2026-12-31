@@ -28,6 +28,7 @@ claude plugin install ideas-funnel@local --scope user
 claude plugin install design-lab@local   --scope user
 claude plugin install test-lab@local     --scope user
 claude plugin install golden-rule@local  --scope user
+claude plugin install loops@local        --scope user
 ```
 
 ## Plugins

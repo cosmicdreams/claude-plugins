@@ -1,0 +1,1020 @@
+#!/usr/bin/env python3
+"""Event bus for the inner and outer loops. See loops/references/design.md.
+
+Subcommands:
+  setup    install the local NATS server, its stream and key-value bucket (macOS)
+  emit     publish one event
+  import   read what already exists (worktrees, test-lab receipts, GitHub) and publish new events
+  status   replay the stream and print where every unit is; --json for machines, --write-kv for the widget
+  serve-gate  answer loops.gate.*.pr.requested by running the configured decider once per request
+  dashboard   serve the read-only dashboard on 127.0.0.1:4280; --url prints the address with its token
+
+Events use CloudEvents field names in plain JSON. Nothing here knows about any agent tool.
+"""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import platform
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HOME = Path.home()
+CONFIG = Path(os.environ.get("LOOPS_CONFIG", HOME / ".config/loops"))
+STATE = Path(os.environ.get("LOOPS_STATE", HOME / ".local/state/loops"))
+TESTLAB_PROJECTS = HOME / ".config/test-lab/projects.json"
+TESTLAB_RUNS = HOME / ".local/state/test-lab/runs"
+TESTLAB_HEALTH = HOME / ".local/state/test-lab/health"
+WORKSHOP = HOME / ".claude/workshop.json"
+PLUGIN = Path(__file__).resolve().parent.parent
+STREAM = "LOOPS_EVENTS"
+BUCKET = "loops-state"
+LABEL = "com.cosmicdreams.loops.nats"
+GATE_LABEL = "com.cosmicdreams.loops.gate"
+INSTALL = HOME / ".local/share/loops"
+SENSE_LABEL = "com.cosmicdreams.loops.sense"
+PORT = 4222
+SLUG = re.compile(r"[^a-z0-9-]+")
+
+
+class LoopsError(Exception):
+    pass
+
+
+def require(ok, message):
+    if not ok:
+        raise LoopsError(message)
+
+
+# ---------- configuration ----------
+
+def load_json(path, default=None):
+    try:
+        return json.loads(Path(path).read_text())
+    except FileNotFoundError:
+        if default is not None:
+            return default
+        raise
+
+
+def steps_config():
+    path = CONFIG / "loops.json"
+    if not path.exists():
+        path = PLUGIN / "templates/loops.json"
+    return load_json(path)
+
+
+def creds():
+    path = CONFIG / "creds.json"
+    require(path.exists(), "no credentials; run: loops.py setup")
+    return load_json(path)
+
+
+def nats_env():
+    c = creds()
+    env = dict(os.environ)
+    env.pop("NATS_CONTEXT", None)
+    env.update(NATS_URL=c["url"], NATS_USER=c["user"], NATS_PASSWORD=c["password"])
+    return env
+
+
+def nats(*args, check=True, timeout=60):
+    exe = shutil.which("nats") or "/opt/homebrew/bin/nats"
+    proc = subprocess.run([exe, *args], env=nats_env(), capture_output=True, text=True, timeout=timeout)
+    if check and proc.returncode:
+        raise LoopsError("nats " + " ".join(args[:2]) + " failed: " + (proc.stderr or proc.stdout).strip()[:300])
+    return proc
+
+
+# ---------- events ----------
+
+def slug(text):
+    return SLUG.sub("-", str(text).lower()).strip("-") or "unknown"
+
+
+def make_event(etype, subject, project, data, source, when=None):
+    when = when or dt.datetime.now(dt.timezone.utc)
+    if isinstance(when, (int, float)):
+        when = dt.datetime.fromtimestamp(when, dt.timezone.utc)
+    stamp = when.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    ident = hashlib.sha256("|".join([source, etype, subject, stamp]).encode()).hexdigest()[:24]
+    return {
+        "specversion": "1.0",
+        "id": ident,
+        "source": source,
+        "type": etype,
+        "subject": subject,
+        "time": stamp,
+        "datacontenttype": "application/json",
+        "data": dict(data, project=slug(project)),
+    }
+
+
+def publish(event):
+    subject = "loops.evt." + event["data"]["project"] + "." + event["type"]
+    nats("pub", "--no-templates", "--jetstream", "-H", "Nats-Msg-Id:" + event["id"], subject, json.dumps(event, separators=(",", ":")))
+
+
+def replay():
+    info = json.loads(nats("stream", "info", STREAM, "--json").stdout)
+    count = info["state"]["messages"]
+    if not count:
+        return []
+    out = nats("sub", "loops.evt.>", "--stream", STREAM, "--all", "--count", str(count), "--raw", timeout=120).stdout
+    events = []
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                events.append(json.loads(line))
+            except ValueError:
+                continue
+    return events
+
+
+# ---------- projects and units ----------
+
+def projects():
+    """Enrolled workspaces, with their Jira prefixes from the workshop project map."""
+    enrolled = load_json(TESTLAB_PROJECTS, {})
+    pmap = load_json(WORKSHOP, {}).get("project_map", {})
+    out = []
+    for workspace, entry in enrolled.items():
+        name = Path(workspace).name
+        prefixes = []
+        for key, value in pmap.items():
+            if key.upper() == name.upper() or name in value.get("git_repos", []):
+                prefixes = value.get("jira_prefixes", [])
+        reference = (entry.get("default") or {}).get("reference") or str(Path(workspace) / "worktrees/main")
+        out.append({"name": name, "slug": slug(name), "workspace": workspace, "repo": entry.get("repo"),
+                    "reference": reference, "prefixes": prefixes})
+    return out
+
+
+def jira_key(text, prefixes):
+    for prefix in prefixes:
+        found = re.search(r"\b(" + re.escape(prefix) + r")-(\d+)\b", text or "", re.IGNORECASE)
+        if found:
+            return found.group(1).upper() + "-" + found.group(2)
+    return None
+
+
+def unit_for(project, branch, *texts):
+    key = None
+    for text in (branch, *texts):
+        key = key or jira_key(text, project["prefixes"])
+    return (key or project["slug"] + ":" + branch), key
+
+
+SKIP_BRANCH = re.compile(r"^(main|master|develop|release/.*|hotfix/.*|verify/.*)$")
+
+
+# ---------- importers (read only) ----------
+
+def git(*args, cwd):
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=60)
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def import_worktrees(project, since):
+    events = []
+    out = git("worktree", "list", "--porcelain", cwd=project["reference"])
+    for block in out.strip().split("\n\n"):
+        fields = dict(line.split(" ", 1) for line in block.splitlines() if " " in line)
+        path, ref = fields.get("worktree"), fields.get("branch", "")
+        branch = ref.replace("refs/heads/", "")
+        if not path or not branch or SKIP_BRANCH.match(branch):
+            continue
+        stamp = git("log", "-1", "--format=%ct", cwd=path).strip()
+        when = int(stamp) if stamp.isdigit() else 0
+        if when < since:
+            continue
+        subject, key = unit_for(project, branch)
+        events.append(make_event("unit.picked", subject, project["slug"],
+                                 {"key": key, "branch": branch, "title": branch, "ref": path},
+                                 "mac/importer-worktrees", when))
+    return events
+
+
+def import_receipts(project, since, runs=TESTLAB_RUNS):
+    events = []
+    if not runs.exists():
+        return events
+    for proof in runs.glob("*/proof.json"):
+        when = proof.stat().st_mtime
+        if when < since:
+            continue
+        try:
+            record = json.loads(proof.read_text())
+        except ValueError:
+            continue
+        state = record.get("state") or {}
+        root = state.get("root") or ""
+        if state.get("all") or not root.startswith(project["workspace"].rstrip("/") + "/"):
+            continue
+        branch = git("branch", "--show-current", cwd=root).strip() if Path(root).exists() else ""
+        if not branch or SKIP_BRANCH.match(branch):
+            continue
+        status = record.get("status", "")
+        subject, key = unit_for(project, branch)
+        events.append(make_event("proof.finished", subject, project["slug"],
+                                 {"key": key, "branch": branch, "status": status, "held": status != "PASS",
+                                  "detail": (record.get("reason") or "")[:200], "ref": proof.parent.name},
+                                 "mac/importer-testlab", when))
+    return events
+
+
+def iso(text):
+    return dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def import_github(project, since, runner=None):
+    if not project.get("repo"):
+        return []
+    runner = runner or (lambda args: subprocess.run(args, capture_output=True, text=True, timeout=120).stdout)
+    fields = ("number,title,body,headRefName,state,createdAt,updatedAt,mergedAt,closedAt,reviewDecision,author,url,"
+              "isCrossRepository")
+    raw = runner(["gh", "pr", "list", "--repo", project["repo"], "--state", "all", "--limit", "60", "--json", fields])
+    prs = [pr for pr in json.loads(raw or "[]") if not pr.get("isCrossRepository")]
+    # Keys a branch or title claims outright; a description may not take one of these from another PR.
+    claimed = {}
+    for pr in prs:
+        _, own = unit_for(project, pr["headRefName"], pr["title"])
+        if own:
+            claimed.setdefault(own, set()).add(pr["headRefName"])
+    events = []
+    for pr in prs:
+        if iso(pr["updatedAt"]).timestamp() < since:
+            continue
+        if pr.get("isCrossRepository"):
+            continue  # fork PRs are not our work; their titles must not name or close our units
+        branch = pr["headRefName"]
+        # The key comes from the branch or title; failing that, from the description, but only for a PR by a
+        # person (bots quote other issues in release notes) and only a key no other PR's branch or title claims.
+        subject, key = unit_for(project, branch, pr["title"])
+        login = ((pr.get("author") or {}).get("login") or "")
+        bot = (pr.get("author") or {}).get("is_bot") or login.endswith("[bot]") or login.startswith("app/")
+        if not key and not bot:
+            found = jira_key(pr.get("body") or "", project["prefixes"])
+            if found and claimed.get(found, {branch}) <= {branch}:
+                subject, key = found, found
+        base = {"key": key, "branch": branch, "title": pr["title"], "pr": pr["number"], "url": pr["url"],
+                "author": (pr.get("author") or {}).get("login", "")}
+        src = "mac/importer-github"
+        events.append(make_event("pr.opened", subject, project["slug"], base, src, iso(pr["createdAt"])))
+        if pr.get("reviewDecision") == "CHANGES_REQUESTED" and pr["state"] == "OPEN":
+            events.append(make_event("review.updated", subject, project["slug"],
+                                     dict(base, held=True, detail="changes requested"), src, iso(pr["updatedAt"])))
+        if pr.get("mergedAt"):
+            events.append(make_event("pr.merged", subject, project["slug"], base, src, iso(pr["mergedAt"])))
+        elif pr["state"] == "CLOSED" and pr.get("closedAt"):
+            events.append(make_event("unit.closed", subject, project["slug"], base, src, iso(pr["closedAt"])))
+    return events
+
+
+# ---------- outer loop: signals (read only) ----------
+
+def run_text(argv, cwd=None, timeout=60):
+    proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def first_line(text, size=120):
+    return (str(text).strip().splitlines() or [""])[0][:size]
+
+
+def signal_project(text, known):
+    """The project a signal names ("Project: acme", or "loop acme: ..."), else the inbox."""
+    for pattern in (r"\bProject:\s*([\w-]+)", r"^\s*loop\s+([\w-]+)\s*:"):
+        found = re.search(pattern, text or "", re.IGNORECASE | re.MULTILINE)
+        if found and slug(found.group(1)) in known:
+            return slug(found.group(1))
+    return "inbox"
+
+
+def import_slack(source, since, known, runner=None):
+    """Messages in one Slack conversation that match the source's pattern become signals."""
+    runner = runner or (lambda argv: run_text(argv, timeout=90))
+    raw = runner(["agent-slack", "message", "list", source["channel"], "--workspace", source["workspace"],
+                  "--oldest", "%.6f" % since, "--limit", "200", "--max-body-chars", "2000"])
+    match = re.compile(source.get("match", r"^loop\b"), re.IGNORECASE)
+    events = []
+    for msg in (json.loads(raw or "{}").get("messages") or []):
+        text, ts = msg.get("content") or "", msg.get("ts") or ""
+        if not ts or not match.search(text):
+            continue
+        project = signal_project(text, known)
+        url = "https://%s.slack.com/archives/%s/p%s" % (source["workspace"], source["channel"], ts.replace(".", ""))
+        events.append(make_event("signal.received", "slack:%s:%s" % (source["channel"], ts), project,
+                                 {"title": first_line(text), "detail": text[:300], "url": url, "via": "slack"},
+                                 "mac/sense-slack", float(ts)))
+    return events
+
+
+ERROR_LINE = re.compile(r"PHP (?:Fatal|Parse) error|Uncaught |\bFATAL\b|\[(?:error|crit|alert|emerg)\]", re.IGNORECASE)
+
+
+def fingerprint(line):
+    line = re.sub(r"^\S+\s+\S+\s+", "", line)  # drop the timestamp
+    return hashlib.sha256(re.sub(r"\d+", "N", re.sub(r"/[\w./-]+", "/P", line)).encode()).hexdigest()[:12]
+
+
+def import_ddev(workspaces, runner=None):
+    """Error lines in the web logs of running DDEV sites inside enrolled workspaces, one signal per error a day."""
+    runner = runner or (lambda argv, cwd=None: run_text(argv, cwd=cwd))
+    try:
+        sites = json.loads(runner(["ddev", "list", "-j"]) or "{}").get("raw") or []
+    except ValueError:
+        return []
+    day = dt.datetime.now(dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    events = []
+    for site in sites:
+        root = site.get("approot") or ""
+        owner = next((w for w in workspaces if root.startswith(w["workspace"].rstrip("/") + "/")), None)
+        if site.get("status") != "running" or not owner:
+            continue
+        seen = set()
+        for line in runner(["ddev", "logs", "-s", "web", "--tail", "500"], cwd=root).splitlines():
+            if not ERROR_LINE.search(line):
+                continue
+            mark = fingerprint(line)
+            if mark in seen:
+                continue
+            seen.add(mark)
+            events.append(make_event("signal.received", "ddev:%s:%s" % (site["name"], mark), owner["slug"],
+                                     {"title": "DDEV " + site["name"] + ": " + first_line(re.sub(r"^\S+\s+\S+\s+", "", line)),
+                                      "detail": line[:300], "via": "ddev"}, "mac/sense-ddev", day))
+    return events
+
+
+def import_health(project, since, folder=TESTLAB_HEALTH):
+    """Scheduled loop health runs that found failing, flaky or drifted checks."""
+    events = []
+    for report in sorted(Path(folder).glob("*/report.json")) if Path(folder).exists() else []:
+        when = report.stat().st_mtime
+        try:
+            data = json.loads(report.read_text())
+        except ValueError:
+            continue
+        if when < since or data.get("healthy") is not False or data.get("workspace") != project["workspace"]:
+            continue
+        bad = [c["name"] for c in data.get("checks") or [] if any(s != "PASS" for s in c.get("statuses") or [])]
+        events.append(make_event("signal.received", "health:" + report.parent.name, project["slug"],
+                                 {"title": "Loop health on %s: %d checks not passing" % (data.get("base"), len(bad)),
+                                  "detail": ", ".join(bad)[:300], "ref": str(report.parent), "via": "health"},
+                                 "mac/sense-health", when))
+    return events
+
+
+# ---------- state ----------
+
+def placement(config):
+    where = {}
+    for loop, steps in config["loops"].items():
+        for index, step in enumerate(steps):
+            for etype in step.get("enters_on", []):
+                where[etype] = (loop, index)
+    return where
+
+
+MERGED_DAYS = 3
+
+
+def carve(events, config):
+    """A sub-project is a slice of an enrolled workspace, chosen by branch, shown as its own project."""
+    rules = [(s["parent"], re.compile(s["branch"]), slug(s["slug"])) for s in config.get("subprojects") or []]
+    out = []
+    for event in events:
+        data = event.get("data") or {}
+        for parent, pattern, child in rules:
+            if data.get("project") == parent and pattern.search(data.get("branch") or ""):
+                subject = event.get("subject") or ""
+                if subject.startswith(parent + ":"):
+                    subject = child + subject[len(parent):]
+                event = dict(event, subject=subject, data=dict(data, project=child))
+                break
+        out.append(event)
+    return out
+
+
+def reduce(events, config, now=None):
+    where = placement(config)
+    events = carve(events, config)
+    seen, units, unplaced = set(), {}, {}
+    # Hooks know the branch, not the Jira key: send their events to the unit the key names.
+    canon = {(d.get("project"), d.get("branch")): d["key"]
+             for d in ((e.get("data") or {}) for e in events) if d.get("key") and d.get("branch")}
+    for event in sorted(events, key=lambda e: (e.get("time", ""), e.get("id", ""))):
+        etype, subject, data = event.get("type"), event.get("subject"), event.get("data") or {}
+        # The same happening can arrive twice under two names (a re-import that found the Jira key).
+        same = (event.get("source"), etype, event.get("time"), data.get("project"), data.get("branch") or subject)
+        if event.get("id") in seen or same in seen:
+            continue
+        seen.update((event.get("id"), same))
+        subject = canon.get((data.get("project"), data.get("branch")), subject)
+        if etype == "unit.closed":
+            held_branch = units.get(subject, {}).get("refs", {}).get("branch")
+            if not held_branch or held_branch == data.get("branch"):
+                units.pop(subject, None)  # only a close of the same branch ends the unit
+            continue
+        if etype not in where:
+            unplaced[etype] = unplaced.get(etype, 0) + 1
+            continue
+        loop, step = where[etype]
+        if units.get(subject, {}).get("last") == "pr.merged" and etype != "pr.merged":
+            continue  # merged work is finished; a later proof of the same branch does not reopen it
+        unit = units.setdefault(subject, {"unit": subject, "project": data.get("project"), "key": None,
+                                          "title": None, "refs": {}, "history": [], "proof": None, "gate": None})
+        unit.update(loop=loop, step=step, held=bool(data.get("held")), detail=data.get("detail", ""),
+                    since=event.get("time"), last=etype)
+        unit["key"] = data.get("key") or unit["key"]
+        if data.get("title") and (etype.startswith("pr.") or not unit["title"]):
+            unit["title"] = data["title"]
+        for name in ("branch", "pr", "url"):
+            if data.get(name):
+                unit["refs"][name] = data[name]
+        unit["source"] = event.get("source", "")
+        unit["history"] = (unit["history"] + [{"time": event.get("time"), "type": etype, "step": step, "loop": loop,
+                                               "detail": data.get("detail") or data.get("status") or "",
+                                               "source": event.get("source", ""), "held": bool(data.get("held")),
+                                               "ref": clean(data.get("ref") or "")[:300],
+                                               "url": data.get("url") or ""}])[-60:]
+        if etype == "proof.finished":
+            unit["proof"] = {"time": event.get("time"), "status": data.get("status") or data.get("detail") or "",
+                             "held": bool(data.get("held"))}
+        if etype in ("pr.allowed", "pr.refused"):
+            unit["gate"] = {"time": event.get("time"), "allowed": etype == "pr.allowed", "detail": data.get("detail", "")}
+    recent, once = [], set()
+    for event in sorted(events, key=lambda e: (e.get("time", ""), e.get("id", "")))[-200:]:
+        data = event.get("data") or {}
+        subject = canon.get((data.get("project"), data.get("branch")), event.get("subject"))
+        same = (event.get("source"), event.get("type"), event.get("time"), data.get("project"),
+                data.get("branch") or subject)
+        if same in once:
+            continue
+        once.add(same)
+        unit = units.get(subject, {})
+        recent.append({"time": event.get("time"), "type": event.get("type"), "project": data.get("project"),
+                       "unit": subject, "key": data.get("key") or unit.get("key"),
+                       "title": data.get("title") or unit.get("title") or "",
+                       "detail": data.get("detail") or data.get("status") or "", "url": data.get("url") or "",
+                       "source": event.get("source", "")})
+    # Finished work leaves the rings a few days after it merges.
+    cutoff = (now or time.time()) - MERGED_DAYS * 86400
+    for subject in [k for k, u in units.items()
+                    if u["last"] == "pr.merged" and iso(u["since"]).timestamp() < cutoff]:
+        units.pop(subject)
+    latest, shown = [], set()
+    for row in recent[::-1]:  # one line per unit: its newest event
+        if row["unit"] not in shown:
+            shown.add(row["unit"])
+            latest.append(row)
+    return {"units": sorted(units.values(), key=lambda u: (u["loop"], u["step"], u["since"])), "unplaced": unplaced,
+            "recent": recent[::-1][:40], "latest": latest[:40]}
+
+
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def clean(text):
+    return CONTROL.sub(" ", str(text))
+
+
+def render(state, config):
+    lines = []
+    for loop, steps in config["loops"].items():
+        lines.append(loop.capitalize() + " loop")
+        for index, step in enumerate(steps):
+            here = [u for u in state["units"] if u["loop"] == loop and u["step"] == index]
+            lines.append("  " + step["name"] + " (" + str(len(here)) + ")")
+            for u in here:
+                label = u["key"] or "no Jira issue"
+                pr = " #" + str(u["refs"]["pr"]) if u["refs"].get("pr") else ""
+                flag = "  HELD " + u["detail"] if u["held"] else ""
+                line = u["project"] + "  " + label + pr + "  " + str(u["title"] or u["unit"])[:70] + flag
+                lines.append("    " + clean(line))
+    if state["unplaced"]:
+        lines.append("Unplaced event types: " + ", ".join(sorted(state["unplaced"])))
+    return "\n".join(lines)
+
+
+# ---------- setup (macOS) ----------
+
+NATS_CONF = """# Written by loops setup. Loopback only; the Windows link comes in phase 4.
+server_name: loops-{host}
+listen: 127.0.0.1:{port}
+jetstream {{
+  store_dir: "{store}"
+  max_file_store: 2GB
+  max_memory_store: 64MB
+}}
+authorization {{
+  users = [ {{ user: "{user}", password: "{password}" }} ]
+}}
+"""
+
+PLIST = """<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>{label}</string>
+<key>ProgramArguments</key><array>{args}</array>
+<key>RunAtLoad</key><true/>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>{path}</string></dict>
+{keep}
+<key>StandardOutPath</key><string>{log}</string>
+<key>StandardErrorPath</key><string>{log}</string>
+</dict></plist>
+"""
+
+
+def write_private(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(text)
+    os.chmod(path, 0o600)
+
+
+def setup(args):
+    require(platform.system() == "Darwin", "setup supports macOS for now; Windows comes in phase 4")
+    server = shutil.which("nats-server") or "/opt/homebrew/bin/nats-server"
+    require(Path(server).exists() and (shutil.which("nats") or Path("/opt/homebrew/bin/nats").exists()),
+            "install the NATS server and tool first: brew install nats-server nats")
+    CONFIG.mkdir(parents=True, exist_ok=True)
+    os.chmod(CONFIG, 0o700)
+    (STATE / "nats").mkdir(parents=True, exist_ok=True)
+    cred_path = CONFIG / "creds.json"
+    if not cred_path.exists():
+        write_private(cred_path, json.dumps({"url": "nats://127.0.0.1:%d" % PORT, "user": "loops",
+                                             "password": secrets.token_urlsafe(24)}, indent=2) + "\n")
+    c = load_json(cred_path)
+    write_private(CONFIG / "nats.conf", NATS_CONF.format(host=slug(platform.node().split(".")[0]), port=PORT,
+                                                         store=STATE / "nats", user=c["user"], password=c["password"]))
+    if not (CONFIG / "loops.json").exists():
+        write_private(CONFIG / "loops.json", (PLUGIN / "templates/loops.json").read_text())
+    agent(LABEL, [server, "-c", str(CONFIG / "nats.conf")], STATE / "nats.log")
+    for _ in range(30):
+        if nats("server", "check", "connection", check=False).returncode == 0:
+            break
+        time.sleep(0.5)
+    else:
+        raise LoopsError("NATS did not start; see " + str(STATE / "nats.log"))
+    if nats("stream", "info", STREAM, check=False).returncode:
+        nats("stream", "add", STREAM, "--subjects", "loops.evt.>", "--storage", "file", "--retention", "limits",
+             "--max-age", "8d", "--max-bytes", "1GB", "--discard", "old", "--dupe-window", "24h",
+             "--replicas", "1", "--defaults")
+    if nats("kv", "info", BUCKET, check=False).returncode:
+        nats("kv", "add", BUCKET, "--history", "1")
+    # Agents and the widget run a stable copy, not the checkout setup ran from.
+    for rel in ("scripts/loops.py", "templates/loops.json", *("dashboard/" + n for n, _ in DASH_FILES.values())):
+        (INSTALL / rel).parent.mkdir(parents=True, exist_ok=True)
+        if (PLUGIN / rel).resolve() != (INSTALL / rel).resolve():
+            shutil.copyfile(PLUGIN / rel, INSTALL / rel)
+    stable = str(INSTALL / "scripts/loops.py")
+    gate = steps_config().get("gate") or {}
+    if gate.get("decider"):
+        agent(GATE_LABEL, [sys.executable, "-I", stable, "serve-gate"], STATE / "gate.log")
+    dashboard_token()
+    agent(DASH_LABEL, [sys.executable, "-I", stable, "dashboard"], STATE / "dashboard.log")
+    sense = steps_config().get("sense")
+    if sense:
+        agent(SENSE_LABEL, [sys.executable, "-I", stable, "sense"], STATE / "sense.log",
+              interval=int(sense.get("every_seconds", 300)))
+    print(json.dumps({"ok": True, "server": "nats://127.0.0.1:%d" % PORT, "stream": STREAM, "bucket": BUCKET,
+                      "config": str(CONFIG / "loops.json"), "gate_service": bool(gate.get("decider")),
+                      "gate_mode": gate.get("mode", "local")}))
+
+
+def xml(text):
+    return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def agent(label, argv, log, interval=None):
+    """Install or restart one launchd agent: kept alive, or run every `interval` seconds."""
+    plist = HOME / "Library/LaunchAgents" / (label + ".plist")
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    keep = "<key>StartInterval</key><integer>%d</integer>" % interval if interval else "<key>KeepAlive</key><true/>"
+    tools = [shutil.which(t) for t in ("nats", "agent-slack", "node", "ddev", "docker", "gh", "git")]
+    dirs = list(dict.fromkeys([str(Path(t).parent) for t in tools if t] + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
+    plist.write_text(PLIST.format(label=label, log=xml(log), keep=keep, path=xml(":".join(dirs)),
+                                  args="".join("<string>" + xml(a) + "</string>" for a in argv)))
+    domain = "gui/%d" % os.getuid()
+    if subprocess.run(["launchctl", "print", domain + "/" + label], capture_output=True).returncode == 0:
+        subprocess.run(["launchctl", "bootout", domain + "/" + label], capture_output=True)
+        time.sleep(0.5)
+    subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
+
+
+# ---------- commands ----------
+
+def cmd_emit(args):
+    data = json.loads(args.data) if args.data else {}
+    event = make_event(args.type, args.subject, args.project, data, args.source)
+    publish(event)
+    print(event["id"])
+
+
+def cmd_import(args):
+    since = time.time() - args.days * 86400
+    known = {e.get("id") for e in replay()}
+    fresh = []
+    for project in projects():
+        if args.project and project["slug"] != slug(args.project):
+            continue
+        for importer in (import_worktrees, import_receipts, import_github):
+            fresh.extend(e for e in importer(project, since) if e["id"] not in known)
+    for event in fresh:
+        publish(event)
+    print(json.dumps({"published": len(fresh)}))
+
+
+def cmd_sense(args):
+    """Outer loop: read the configured signal sources and publish what is new."""
+    sense = steps_config().get("sense") or {}
+    since = time.time() - args.days * 86400
+    known_ids = {e.get("id") for e in replay()}
+    mine = projects()
+    names = {p["slug"] for p in mine} | {slug(k) for k in load_json(WORKSHOP, {}).get("project_map", {})}
+    jobs = [(lambda s=s: import_slack(s, since, names)) for s in sense.get("slack") or []]
+    if sense.get("ddev", True):
+        jobs.append(lambda: import_ddev(mine))
+    if sense.get("health", True):
+        jobs += [(lambda p=p: import_health(p, since)) for p in mine]
+    fresh, failed = [], []
+    for job in jobs:
+        try:  # one broken source must not hide the others
+            fresh += job()
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            failed.append(str(exc)[:200])
+    fresh = [e for e in fresh if e["id"] not in known_ids]
+    if args.dry_run:
+        for event in fresh:
+            print(clean(event["data"]["project"] + "  " + event["subject"] + "  " + event["data"]["title"])[:150])
+        return
+    for event in fresh:
+        publish(event)
+    print(json.dumps({"published": len(fresh), "failed": failed}))
+
+
+def build_state(events=None):
+    """Everything a view needs: units, steps, projects, recent and latest events."""
+    config = steps_config()
+    events = replay() if events is None else events
+    state = reduce(events, config)
+    state["detectors"] = detectors(events, config, state)
+    state["steps"] = {loop: [{"id": s["id"], "name": s["name"], "hover": s.get("hover", [])} for s in steps]
+                      for loop, steps in config["loops"].items()}
+    enrolled = {p["slug"] for p in projects()}
+    names = dict({slug(k): k for k in load_json(WORKSHOP, {}).get("project_map", {})},
+                 **{p["slug"]: p["name"] for p in projects()})
+    jira = {slug(k) for k, v in load_json(WORKSHOP, {}).get("project_map", {}).items() if v.get("jira_prefixes")}
+    jira |= {p["slug"] for p in projects() if p["prefixes"]}
+    for sub in config.get("subprojects") or []:
+        names[slug(sub["slug"])] = sub.get("name") or sub["slug"]
+        enrolled.add(slug(sub["slug"]))
+    state["projects"] = [{"slug": k, "name": v, "inner": k in enrolled, "jira": k in jira}
+                         for k, v in sorted(names.items())]
+    return state, config
+
+
+def cmd_status(args):
+    state, config = build_state()
+    if args.project:
+        state["units"] = [u for u in state["units"] if u["project"] == slug(args.project)]
+    if args.write_kv:
+        current = {slug(u["project"]) + "." + slug(u["unit"]): u for u in state["units"]}
+        stored = set(nats("kv", "ls", BUCKET, check=False).stdout.split())
+        for key in stored - set(current):
+            nats("kv", "del", BUCKET, key, "--force")
+        for key, unit in current.items():
+            nats("kv", "put", BUCKET, key, json.dumps(unit))
+    print(json.dumps(state, indent=2) if args.json else render(state, config))
+
+
+def cmd_watch(args):
+    """Print one line per new event, for the widget to redraw on. Runs until stopped."""
+    exe = shutil.which("nats") or "/opt/homebrew/bin/nats"
+    os.execvpe(exe, [exe, "sub", "loops.evt.>", "--raw"], nats_env())
+
+
+def cmd_serve_gate(args):
+    """Run `nats reply` for the gate. The decider reads the request from NATS_REQUEST_BODY, never a shell."""
+    import shlex
+    decider = (steps_config().get("gate") or {}).get("decider")
+    require(isinstance(decider, list) and decider, "set gate.decider in " + str(CONFIG / "loops.json"))
+    exe = shutil.which("nats") or "/opt/homebrew/bin/nats"
+    os.execvpe(exe, [exe, "reply", "loops.gate.>", "--command", shlex.join(decider)], nats_env())
+
+
+# ---------- detectors (outer loop sources) ----------
+
+DETECTORS = {"mac/sense-slack": "Slack", "mac/sense-ddev": "DDEV logs", "mac/sense-health": "Loop health"}
+
+
+def detectors(events, config, state):
+    """Each outer-loop source: what it found in the stream's window, and what is still waiting."""
+    sense = config.get("sense") or {}
+    found = {}
+    for event in events:
+        if event.get("type") == "signal.received":
+            row = found.setdefault(event.get("source", ""), {"signals": 0, "last": ""})
+            row["signals"] += 1
+            row["last"] = max(row["last"], event.get("time", ""))
+    on = {"mac/sense-slack": bool(sense.get("slack")), "mac/sense-ddev": sense.get("ddev", True) and bool(sense),
+          "mac/sense-health": sense.get("health", True) and bool(sense)}
+    out = []
+    for source in list(DETECTORS) + sorted(set(found) - set(DETECTORS)):
+        row = found.get(source, {"signals": 0, "last": ""})
+        waiting = sum(1 for u in state["units"] if u.get("loop") == "outer" and u.get("source") == source)
+        out.append({"source": source, "name": DETECTORS.get(source, source), "enabled": on.get(source, True),
+                    "signals": row["signals"], "last": row["last"] or None, "waiting": waiting})
+    return out
+
+
+# ---------- dashboard (a read-only view, 127.0.0.1 only) ----------
+
+DASH_PORT = 4280
+DASH_TOKEN = CONFIG / "dashboard-token"
+WIDGET_SETTINGS = CONFIG / "widget.json"
+DASH_LABEL = "com.cosmicdreams.loops.dashboard"
+DASH_FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+              "/rings.js": ("rings.js", "text/javascript; charset=utf-8"),
+              "/style.css": ("style.css", "text/css; charset=utf-8")}
+JIRA_URL = re.compile(r"^https://([A-Za-z0-9.-]+)(?:[/?#].*)?$")
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+       "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+
+
+def dashboard_token():
+    if not DASH_TOKEN.exists():
+        write_private(DASH_TOKEN, secrets.token_urlsafe(32) + "\n")
+    return DASH_TOKEN.read_text().strip()
+
+
+def dashboard_url(port=DASH_PORT):
+    return "http://127.0.0.1:%d/?t=%s" % (port, dashboard_token())
+
+
+def clean_settings(raw):
+    """The display settings the dashboard, the Loops app and the widget share. Anything unexpected is dropped."""
+    raw = raw if isinstance(raw, dict) else {}
+    names = raw.get("names") if isinstance(raw.get("names"), dict) else {}
+    names = {slug(k): clean(v).strip()[:40] for k, v in names.items() if isinstance(v, str) and v.strip()}
+    watch = raw.get("watch") if isinstance(raw.get("watch"), list) else []
+    found = JIRA_URL.match(str(raw.get("jira_base") or "").strip())
+    return {"names": names, "watch": sorted({slug(w) for w in watch if isinstance(w, str)}),
+            "jira_base": "https://" + found.group(1) + "/browse/" if found else ""}
+
+
+def read_settings():
+    try:
+        return clean_settings(load_json(WIDGET_SETTINGS, {}))
+    except ValueError:
+        return clean_settings({})
+
+
+class Hub:
+    """Holds the current view state and fans events out to every open page."""
+
+    def __init__(self, load):
+        import threading
+        self.load, self.lock, self.clients, self.dirty = load, threading.Lock(), [], 0.0
+        self.state = {}
+        self.refresh()
+
+    def refresh(self):
+        try:
+            state = self.load()
+        except (LoopsError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            state = {"error": clean(exc)[:300], "units": [], "steps": {}, "projects": [], "latest": [],
+                     "recent": [], "detectors": []}
+        state["settings"] = read_settings()
+        state["generated"] = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+        with self.lock:
+            self.state = state
+        self.send("state", state)
+
+    def subscribe(self):
+        import queue
+        q = queue.Queue(maxsize=200)
+        with self.lock:
+            self.clients.append(q)
+        return q
+
+    def unsubscribe(self, q):
+        with self.lock:
+            if q in self.clients:
+                self.clients.remove(q)
+
+    def send(self, kind, payload):
+        import queue
+        data = json.dumps(payload, separators=(",", ":"))
+        with self.lock:
+            clients = list(self.clients)
+        for q in clients:
+            try:
+                q.put_nowait((kind, data))
+            except queue.Full:
+                pass  # a page that stopped reading misses events; it gets the next full state
+
+    def follow(self):
+        """Read the bus forever: pass each event on, and redraw the state shortly after."""
+        exe = shutil.which("nats") or "/opt/homebrew/bin/nats"
+        while True:
+            try:
+                proc = subprocess.Popen([exe, "sub", "loops.evt.>", "--raw"], stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, text=True, env=nats_env())
+                for line in proc.stdout:
+                    line = line.strip()
+                    if line.startswith("{"):
+                        try:
+                            self.send("evt", json.loads(line))
+                        except ValueError:
+                            continue
+                        self.dirty = time.time()
+            except OSError:
+                pass
+            time.sleep(5)
+
+    def settle(self):
+        """Recompute at most twice a second after events, and every minute regardless."""
+        last = time.time()
+        while True:
+            time.sleep(0.3)
+            if (self.dirty and time.time() - self.dirty > 0.3) or time.time() - last > 60:
+                self.dirty = 0.0
+                last = time.time()
+                self.refresh()
+
+
+def make_dashboard(hub, token, root, port=DASH_PORT):
+    import hmac
+    from http.cookies import SimpleCookie
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlsplit
+
+    hosts = {"127.0.0.1:%d" % port, "localhost:%d" % port}
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "loops"
+        sys_version = ""
+
+        def log_message(self, *args):
+            pass
+
+        def headers_out(self, status, ctype, extra=None):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+
+        def reply(self, status, body, ctype="application/json", extra=None):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.headers_out(status, ctype, dict(extra or {}, **{"Content-Length": str(len(data))}))
+            self.wfile.write(data)
+
+        def refuse(self, status, why):
+            self.reply(status, {"error": why})
+
+        def host_ok(self):
+            return self.headers.get("Host", "") in hosts  # refuses DNS-rebinding pages
+
+        def signed_in(self):
+            cookie = SimpleCookie(self.headers.get("Cookie", ""))
+            got = cookie["loops_dash"].value if "loops_dash" in cookie else ""
+            return hmac.compare_digest(got.encode(), token.encode())
+
+        def do_GET(self):
+            if not self.host_ok():
+                return self.refuse(403, "wrong host")
+            url = urlsplit(self.path)
+            given = parse_qs(url.query).get("t", [""])[0]
+            if url.path == "/" and given:
+                if not hmac.compare_digest(given.encode(), token.encode()):
+                    return self.refuse(403, "wrong token")
+                cookie = "loops_dash=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=31536000" % token
+                return self.reply(303, b"", "text/plain", {"Location": "/", "Set-Cookie": cookie})
+            if not self.signed_in():
+                return self.reply(401, b"Open the dashboard from the Loops app menu, or run: loops.py dashboard --url\n",
+                                  "text/plain; charset=utf-8")
+            if url.path == "/api/status":
+                with hub.lock:
+                    state = hub.state
+                return self.reply(200, state)
+            if url.path == "/api/events":
+                return self.stream()
+            if url.path in DASH_FILES:
+                name, ctype = DASH_FILES[url.path]
+                return self.reply(200, (Path(root) / name).read_bytes(), ctype)
+            return self.refuse(404, "not found")
+
+        def stream(self):
+            q = hub.subscribe()
+            try:
+                self.headers_out(200, "text/event-stream")
+                with hub.lock:
+                    first = json.dumps(hub.state, separators=(",", ":"))
+                self.wfile.write(("event: state\ndata: " + first + "\n\n").encode())
+                self.wfile.flush()
+                import queue
+                while True:
+                    try:
+                        kind, data = q.get(timeout=15)
+                        self.wfile.write(("event: " + kind + "\ndata: " + data + "\n\n").encode())
+                    except queue.Empty:
+                        self.wfile.write(b": still here\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                hub.unsubscribe(q)
+
+        def do_POST(self):
+            if not self.host_ok():
+                return self.refuse(403, "wrong host")
+            if self.headers.get("Origin", "") != "http://" + self.headers.get("Host", ""):
+                return self.refuse(403, "wrong origin")
+            if not self.signed_in():
+                return self.refuse(401, "not signed in")
+            if urlsplit(self.path).path != "/api/settings":
+                return self.refuse(404, "not found")
+            if not self.headers.get("Content-Type", "").startswith("application/json"):
+                return self.refuse(415, "send JSON")
+            size = int(self.headers.get("Content-Length") or 0)
+            if size > 16384:
+                return self.refuse(413, "too large")
+            try:
+                settings = clean_settings(json.loads(self.rfile.read(size) or b"{}"))
+            except ValueError:
+                return self.refuse(400, "not JSON")
+            write_private(WIDGET_SETTINGS, json.dumps(settings, indent=2) + "\n")
+            hub.refresh()
+            return self.reply(200, settings)
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    return server
+
+
+def cmd_dashboard(args):
+    if args.url:
+        print(dashboard_url(args.port))
+        return
+    import threading
+    hub = Hub(lambda: build_state()[0])
+    server = make_dashboard(hub, dashboard_token(), PLUGIN / "dashboard", args.port)
+    threading.Thread(target=hub.follow, daemon=True).start()
+    threading.Thread(target=hub.settle, daemon=True).start()
+    print(json.dumps({"listening": "http://127.0.0.1:%d/" % args.port}), flush=True)
+    server.serve_forever()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("setup")
+    emit = sub.add_parser("emit")
+    emit.add_argument("--type", required=True)
+    emit.add_argument("--subject", required=True)
+    emit.add_argument("--project", required=True)
+    emit.add_argument("--source", default="mac/cli")
+    emit.add_argument("--data")
+    imp = sub.add_parser("import")
+    imp.add_argument("--days", type=int, default=14)
+    imp.add_argument("--project")
+    st = sub.add_parser("status")
+    st.add_argument("--json", action="store_true")
+    st.add_argument("--project")
+    st.add_argument("--write-kv", action="store_true")
+    sub.add_parser("serve-gate")
+    sub.add_parser("watch")
+    dash = sub.add_parser("dashboard")
+    dash.add_argument("--port", type=int, default=DASH_PORT)
+    dash.add_argument("--url", action="store_true", help="print the address to open, with its token")
+    sense = sub.add_parser("sense")
+    sense.add_argument("--days", type=int, default=2)
+    sense.add_argument("--dry-run", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        {"setup": setup, "emit": cmd_emit, "import": cmd_import, "status": cmd_status,
+         "serve-gate": cmd_serve_gate, "sense": cmd_sense, "watch": cmd_watch,
+         "dashboard": cmd_dashboard}[args.cmd](args)
+    except LoopsError as exc:
+        print(json.dumps({"error": str(exc)}))
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,156 @@
+{
+  "loops": {
+    "inner": [
+      {
+        "id": "pickup",
+        "name": "Pick up",
+        "hover": [
+          "work-on-issue",
+          "from a Jira issue"
+        ],
+        "enters_on": [
+          "unit.picked"
+        ]
+      },
+      {
+        "id": "edit",
+        "name": "Edit",
+        "hover": [
+          "quick checks",
+          "after each edit"
+        ],
+        "enters_on": [
+          "file.edited",
+          "quick.checked"
+        ]
+      },
+      {
+        "id": "proof",
+        "name": "Ready proof",
+        "hover": [
+          "verify_change.py",
+          "writes a receipt"
+        ],
+        "enters_on": [
+          "proof.finished"
+        ]
+      },
+      {
+        "id": "lint",
+        "name": "Process lint",
+        "hover": [
+          "process-lab:lint",
+          "Jira issue, duties"
+        ],
+        "enters_on": [
+          "process.linted"
+        ]
+      },
+      {
+        "id": "gate",
+        "name": "PR gate",
+        "hover": [
+          "proof_gate.py",
+          "fresh receipt only"
+        ],
+        "enters_on": [
+          "pr.requested",
+          "pr.allowed",
+          "pr.refused"
+        ]
+      },
+      {
+        "id": "review",
+        "name": "Review & CI",
+        "hover": [
+          "review-loop",
+          "GitHub checks"
+        ],
+        "enters_on": [
+          "pr.opened",
+          "review.updated",
+          "checks.updated"
+        ]
+      },
+      {
+        "id": "merge",
+        "name": "Merge",
+        "hover": [
+          "full-send",
+          "on your word"
+        ],
+        "enters_on": [
+          "pr.merged"
+        ]
+      }
+    ],
+    "outer": [
+      {
+        "id": "sense",
+        "name": "Sense",
+        "hover": [
+          "Slack, email, DMs",
+          "logs, scheduled tests"
+        ],
+        "enters_on": [
+          "signal.received"
+        ]
+      },
+      {
+        "id": "diagnose",
+        "name": "Diagnose",
+        "hover": [
+          "drover report",
+          "log-analyzer"
+        ],
+        "enters_on": [
+          "signal.diagnosed"
+        ]
+      },
+      {
+        "id": "ticket",
+        "name": "Ticket",
+        "hover": [
+          "recommend-tickets",
+          "you approve each"
+        ],
+        "enters_on": [
+          "ticket.created",
+          "unit.linked"
+        ]
+      },
+      {
+        "id": "prioritize",
+        "name": "Prioritize",
+        "hover": [
+          "workshop:prioritize",
+          "you pull the work"
+        ],
+        "enters_on": [
+          "unit.prioritized"
+        ]
+      }
+    ]
+  },
+  "sense": {
+    "_comment": "Outer-loop sources for loops.py sense. slack: [{workspace, channel, match}] read with agent-slack.",
+    "slack": [],
+    "ddev": true,
+    "health": true
+  },
+  "share": {
+    "_comment": "Projects whose events may sync to another machine (phase 4). Client projects stay off.",
+    "projects": [
+      "claude-plugins"
+    ]
+  },
+  "subprojects": [
+    {
+      "_comment": "A slice of an enrolled workspace shown as its own project. Branches matching `branch` in `parent` belong to it.",
+      "slug": "loops",
+      "name": "Loops",
+      "parent": "claude-plugins",
+      "branch": "^(feat|fix)/loops(?:$|[-/])"
+    }
+  ]
+}

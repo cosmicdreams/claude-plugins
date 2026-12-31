@@ -1,0 +1,259 @@
+import json
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import loops  # noqa: E402
+
+CONFIG = json.loads((Path(loops.PLUGIN) / "templates/loops.json").read_text())
+PROJECT = {"name": "ACME", "slug": "acme", "workspace": "/tmp/acme", "repo": "example/acme",
+           "reference": "/tmp/acme/worktrees/main", "prefixes": ["ACME"]}
+
+
+def ev(etype, subject, when, **data):
+    return loops.make_event(etype, subject, "acme", data, "test", when)
+
+
+class EventTests(unittest.TestCase):
+    def test_event_has_cloudevents_fields_and_stable_id(self):
+        a = ev("pr.opened", "ACME-1", 1000, title="x")
+        b = ev("pr.opened", "ACME-1", 1000, title="y")
+        self.assertEqual(a["specversion"], "1.0")
+        self.assertEqual(set(a) >= {"id", "source", "type", "subject", "time", "datacontenttype", "data"}, True)
+        self.assertEqual(a["id"], b["id"])
+        self.assertNotEqual(a["id"], ev("pr.merged", "ACME-1", 1000)["id"])
+        self.assertEqual(a["data"]["project"], "acme")
+
+    def test_jira_key_uses_only_the_project_prefixes(self):
+        self.assertEqual(loops.jira_key("feature/acme-42-thing", ["ACME"]), "ACME-42")
+        self.assertIsNone(loops.jira_key("fix(security): SA-CORE-2026-020", ["ACME"]))
+        self.assertEqual(loops.unit_for(PROJECT, "feature/plain"), ("acme:feature/plain", None))
+        self.assertEqual(loops.unit_for(PROJECT, "feature/x", "ACME-7: title"), ("ACME-7", "ACME-7"))
+
+
+class ReduceTests(unittest.TestCase):
+    def test_latest_event_places_the_unit_and_repeats_are_ignored(self):
+        events = [ev("unit.picked", "ACME-1", 100), ev("pr.opened", "ACME-1", 300, title="Add thing"),
+                  ev("proof.finished", "ACME-1", 200, held=False)]
+        state = loops.reduce(events + events, CONFIG)
+        unit = state["units"][0]
+        self.assertEqual(len(state["units"]), 1)
+        self.assertEqual((unit["loop"], CONFIG["loops"]["inner"][unit["step"]]["name"]), ("inner", "Review & CI"))
+        self.assertEqual(unit["title"], "Add thing")
+
+    def test_merged_unit_is_not_reopened_by_a_later_proof(self):
+        events = [ev("pr.opened", "ACME-4", 100), ev("pr.merged", "ACME-4", 200),
+                  ev("proof.finished", "ACME-4", 300, held=True)]
+        unit = loops.reduce(events, CONFIG, now=1000)["units"][0]
+        self.assertEqual(CONFIG["loops"]["inner"][unit["step"]]["name"], "Merge")
+        self.assertFalse(unit["held"])
+
+    def test_hook_events_join_the_unit_named_by_its_jira_key(self):
+        events = [loops.make_event("unit.picked", "ACME-5", "acme", {"key": "ACME-5", "branch": "feature/ACME-5-x"},
+                                   "test", 1),
+                  loops.make_event("quick.checked", "acme:feature/ACME-5-x", "acme",
+                                   {"branch": "feature/ACME-5-x", "status": "fail", "held": True}, "test", 2)]
+        units = loops.reduce(events, CONFIG)["units"]
+        self.assertEqual([(u["unit"], CONFIG["loops"]["inner"][u["step"]]["name"], u["held"]) for u in units],
+                         [("ACME-5", "Edit", True)])
+
+    def test_a_sub_project_takes_only_its_own_branches(self):
+        config = dict(CONFIG, subprojects=[{"slug": "loops", "parent": "acme", "branch": "^fix/loops(?:$|[-/])"}])
+        events = [ev("quick.checked", "acme:fix/loops-a", 100, branch="fix/loops-a"),
+                  ev("quick.checked", "acme:fix/other", 100, branch="fix/other"),
+                  ev("quick.checked", "acme:fix/loopsy", 100, branch="fix/loopsy")]
+        units = {u["unit"]: u["project"] for u in loops.reduce(events, config)["units"]}
+        self.assertEqual(units, {"loops:fix/loops-a": "loops", "acme:fix/other": "acme", "acme:fix/loopsy": "acme"})
+
+    def test_held_closed_and_unplaced(self):
+        events = [ev("proof.finished", "ACME-2", 100, held=True, detail="visual failed"),
+                  ev("pr.opened", "acme:feature/gone", 100), ev("unit.closed", "acme:feature/gone", 200),
+                  ev("weird.thing", "ACME-3", 100)]
+        state = loops.reduce(events, CONFIG)
+        self.assertEqual([u["unit"] for u in state["units"]], ["ACME-2"])
+        self.assertTrue(state["units"][0]["held"])
+        self.assertEqual(state["unplaced"], {"weird.thing": 1})
+        text = loops.render(state, CONFIG)
+        self.assertIn("HELD visual failed", text)
+        self.assertIn("Unplaced event types: weird.thing", text)
+
+
+class ImporterTests(unittest.TestCase):
+    def test_github_open_merged_closed_and_window(self):
+        now = time.time()
+        def stamp(offset):
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - offset))
+        prs = [
+            {"number": 1, "title": "ACME-5: open one", "headRefName": "feature/a", "state": "OPEN",
+             "createdAt": stamp(500), "updatedAt": stamp(100), "mergedAt": None, "closedAt": None,
+             "reviewDecision": "CHANGES_REQUESTED", "author": {"login": "dev"}, "url": "u1"},
+            {"number": 2, "title": "merged", "headRefName": "feature/b", "state": "MERGED",
+             "createdAt": stamp(500), "updatedAt": stamp(100), "mergedAt": stamp(100), "closedAt": stamp(100),
+             "reviewDecision": "", "author": None, "url": "u2"},
+            {"number": 3, "title": "dropped", "headRefName": "feature/c", "state": "CLOSED",
+             "createdAt": stamp(500), "updatedAt": stamp(100), "mergedAt": None, "closedAt": stamp(100),
+             "reviewDecision": "", "author": None, "url": "u3"},
+            {"number": 4, "title": "old", "headRefName": "feature/d", "state": "OPEN",
+             "createdAt": stamp(90000), "updatedAt": stamp(90000), "mergedAt": None, "closedAt": None,
+             "reviewDecision": "", "author": None, "url": "u4"},
+        ]
+        events = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(prs))
+        state = loops.reduce(events, CONFIG)
+        by = {u["unit"]: u for u in state["units"]}
+        self.assertEqual(set(by), {"ACME-5", "acme:feature/b"})
+        self.assertTrue(by["ACME-5"]["held"])
+        self.assertEqual(CONFIG["loops"]["inner"][by["acme:feature/b"]["step"]]["name"], "Merge")
+
+    def test_fork_prs_are_ignored_and_a_close_needs_the_same_branch(self):
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 100))
+        def pr(number, title, branch, state, fork):
+            return {"number": number, "title": title, "headRefName": branch, "state": state,
+                    "createdAt": stamp, "updatedAt": stamp, "mergedAt": None,
+                    "closedAt": stamp if state == "CLOSED" else None, "reviewDecision": "",
+                    "author": None, "url": "u", "isCrossRepository": fork}
+        prs = [pr(1, "ACME-7: real work", "feature/real", "OPEN", False),
+               pr(2, "ACME-7: fork claims the key", "patch-1", "CLOSED", True),
+               pr(3, "ACME-7: same key, other branch", "feature/other", "CLOSED", False)]
+        events = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(prs))
+        self.assertNotIn(2, {e["data"]["pr"] for e in events})
+        by = {u["unit"]: u for u in loops.reduce(events, CONFIG)["units"]}
+        self.assertEqual(by["ACME-7"]["refs"]["pr"], 1)
+
+    def test_merged_work_leaves_the_rings_after_three_days(self):
+        now = time.time()
+        events = [ev("pr.merged", "ACME-1", now - 4 * 86400, branch="a"), ev("pr.merged", "ACME-2", now - 3600, branch="b"),
+                  ev("pr.opened", "ACME-3", now - 9 * 86400, branch="c")]
+        units = {u["unit"] for u in loops.reduce(events, CONFIG, now=now)["units"]}
+        self.assertEqual(units, {"ACME-2", "ACME-3"})  # open work stays however old
+
+    def test_the_same_happening_under_two_names_counts_once(self):
+        events = [ev("pr.opened", "acme:fix/a", 100, branch="fix/a"), ev("pr.opened", "ACME-9", 100, branch="fix/a", key="ACME-9")]
+        units = loops.reduce(events, CONFIG, now=1000)["units"]
+        self.assertEqual([u["unit"] for u in units], ["ACME-9"])
+        self.assertEqual(len(units[0]["history"]), 1)
+
+    def test_jira_key_found_in_the_pull_request_description(self):
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 100))
+        prs = [{"number": 9, "title": "fix(config): plain title", "body": "Fixes ACME-42.\n\nSee ACME-1 too.",
+                "headRefName": "fix/plain", "state": "OPEN", "createdAt": stamp, "updatedAt": stamp,
+                "mergedAt": None, "closedAt": None, "reviewDecision": "", "author": None, "url": "u"}]
+        events = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(prs))
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual(unit["key"], "ACME-42")  # the first key in the description
+
+    def test_description_keys_never_come_from_bots_or_take_another_prs_key(self):
+        now = time.time()
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 100))
+        def pr(number, title, branch, body, login):
+            return {"number": number, "title": title, "body": body, "headRefName": branch, "state": "OPEN",
+                    "createdAt": stamp, "updatedAt": stamp, "mergedAt": None, "closedAt": None,
+                    "reviewDecision": "", "author": {"login": login}, "url": "u"}
+        prs = [pr(1, "ACME-7: real work", "feature/ACME-7", "", "dev"),
+               pr(2, "chore(deps): bump", "renovate/x", "Release notes mention ACME-8.", "renovate[bot]"),
+               pr(3, "fix: other", "fix/other", "Related to ACME-7.", "dev")]
+        events = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(prs))
+        by = {u["unit"]: u for u in loops.reduce(events, CONFIG)["units"]}
+        self.assertEqual(by["ACME-7"]["refs"]["pr"], 1)
+        self.assertIn("acme:renovate/x", by)
+        self.assertIn("acme:fix/other", by)
+
+    def test_latest_has_one_line_per_unit_and_units_keep_proof_gate_history(self):
+        events = [ev("unit.picked", "ACME-1", 100, branch="a"), ev("quick.checked", "ACME-1", 200, branch="a"),
+                  ev("proof.finished", "ACME-1", 300, branch="a", status="FAIL", held=True),
+                  ev("pr.refused", "ACME-1", 400, branch="a", detail="failed proof", held=True),
+                  ev("unit.picked", "ACME-2", 250, branch="b")]
+        state = loops.reduce(events, CONFIG)
+        self.assertEqual([r["unit"] for r in state["latest"]], ["ACME-1", "ACME-2"])
+        self.assertEqual(state["latest"][0]["type"], "pr.refused")
+        unit = {u["unit"]: u for u in state["units"]}["ACME-1"]
+        self.assertEqual(unit["proof"]["status"], "FAIL")
+        self.assertFalse(unit["gate"]["allowed"])
+        self.assertEqual([h["type"] for h in unit["history"]],
+                         ["unit.picked", "quick.checked", "proof.finished", "pr.refused"])
+
+    def test_render_strips_control_characters(self):
+        events = [loops.make_event("pr.opened", "acme:x", "acme",
+                                   {"title": "ok\x1b]0;pwned\x07\x1b[2J", "pr": 9}, "test", 1)]
+        text = loops.render(loops.reduce(events, CONFIG), CONFIG)
+        self.assertNotRegex(text, "[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+        self.assertIn("ok", text)
+
+    def test_receipts_skip_health_runs_and_other_workspaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            tree = tmp / "acme/worktrees/feature-a"
+            tree.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", "-b", "feature/acme-9-a", str(tree)], check=True)
+            runs = tmp / "runs"
+            for name, state, status in [("r1", {"root": str(tree)}, "FAIL"),
+                                        ("r2", {"root": str(tree), "all": True}, "FAIL"),
+                                        ("r3", {"root": "/elsewhere/x"}, "PASS")]:
+                (runs / name).mkdir(parents=True)
+                (runs / name / "proof.json").write_text(json.dumps({"state": state, "status": status,
+                                                                    "reason": "visual failed"}))
+            project = dict(PROJECT, workspace=str(tmp / "acme"))
+            events = loops.import_receipts(project, 0, runs=runs)
+            self.assertEqual([(e["subject"], e["data"]["held"]) for e in events], [("ACME-9", True)])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class SenseTests(unittest.TestCase):
+    def test_slack_matching_messages_become_signals_in_sense(self):
+        msgs = {"messages": [
+            {"ts": "1700000000.000100", "content": "[drover] New error: Boom\nProject: acme | Env: production"},
+            {"ts": "1700000001.000200", "content": "loop acme: the search page is slow"},
+            {"ts": "1700000002.000300", "content": "lunch?"},
+            {"ts": "1700000003.000400", "content": "loop nobody: unknown project goes to the inbox"}]}
+        source = {"workspace": "acme", "channel": "D1", "match": r"^(loop\b|\[drover\])"}
+        seen = []
+        def runner(argv):
+            seen.append(argv)
+            return json.dumps(msgs)
+        events = loops.import_slack(source, 1699999999, {"acme"}, runner=runner)
+        self.assertEqual([e["data"]["project"] for e in events], ["acme", "acme", "inbox"])
+        self.assertIn("--oldest", seen[0])
+        self.assertEqual(events[1]["data"]["url"], "https://acme.slack.com/archives/D1/p1700000001000200")
+        state = loops.reduce(events + events, CONFIG)
+        self.assertEqual({(u["loop"], CONFIG["loops"]["outer"][u["step"]]["name"]) for u in state["units"]},
+                         {("outer", "Sense")})
+        self.assertEqual(len(state["units"]), 3)
+
+    def test_ddev_errors_only_from_running_enrolled_sites_once_per_error(self):
+        sites = {"raw": [{"name": "acme-fix", "status": "running", "approot": "/w/acme/worktrees/fix"},
+                         {"name": "acme-old", "status": "stopped", "approot": "/w/acme/worktrees/old"},
+                         {"name": "other", "status": "running", "approot": "/w/other"}]}
+        log = "\n".join([
+            "2026-12-19T10:00:00Z web: PHP Fatal error: Uncaught Error in /var/www/a.php:12",
+            "2026-12-19T10:05:00Z web: PHP Fatal error: Uncaught Error in /var/www/a.php:13",
+            "2026-12-19T10:06:00Z web: GET /index.php 200"])
+        calls = []
+        def runner(argv, cwd=None):
+            calls.append((argv[:2], cwd))
+            return json.dumps(sites) if argv[1] == "list" else log
+        events = loops.import_ddev([{"workspace": "/w/acme", "slug": "acme"}], runner=runner)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["data"]["project"], "acme")
+        self.assertEqual([c for c in calls if c[0] == ["ddev", "logs"]], [(["ddev", "logs"], "/w/acme/worktrees/fix")])
+        again = loops.import_ddev([{"workspace": "/w/acme", "slug": "acme"}], runner=runner)
+        self.assertEqual(events[0]["id"], again[0]["id"])
+
+    def test_unhealthy_health_reports_for_the_project_become_signals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, ws, healthy in [("a", "/w/acme", False), ("b", "/w/acme", True), ("c", "/w/other", False)]:
+                (Path(tmp) / name).mkdir()
+                (Path(tmp) / name / "report.json").write_text(json.dumps({
+                    "workspace": ws, "base": "main", "healthy": healthy,
+                    "checks": [{"name": "lint", "statuses": ["PASS", "PASS"]},
+                               {"name": "visual", "statuses": ["FAIL", "PASS"]}]}))
+            events = loops.import_health({"workspace": "/w/acme", "slug": "acme"}, 0, folder=tmp)
+        self.assertEqual([e["subject"] for e in events], ["health:a"])
+        self.assertEqual(events[0]["data"]["detail"], "visual")

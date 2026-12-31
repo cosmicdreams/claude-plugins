@@ -12,6 +12,8 @@ jobs:
         python: ['3.10', '3.12']
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the tests compare HEAD with the commit before it
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}

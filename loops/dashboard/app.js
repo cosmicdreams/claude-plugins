@@ -1,0 +1,612 @@
+// Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
+// All text from events goes in with textContent, never as HTML.
+import { RINGS, drawFrame, el, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
+
+const $ = (id) => document.getElementById(id);
+const svg = $("rings");
+const atoms = new Map();
+const HIDDEN_KEY = "loops.hidden";
+let state = null;
+let picked = null;
+let pickedStop = null;
+let replay = null;  // the running replay, if any
+let playing = null; // the stop the replay is at: { lap, stop }
+let hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) || "[]"));
+
+// ---------- small helpers ----------
+
+function h(tag, props = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else node.setAttribute(k, v);
+  }
+  for (const kid of kids) if (kid != null) node.append(kid);
+  return node;
+}
+
+function ago(time) {
+  if (!time) return "";
+  const s = (Date.now() - Date.parse(time)) / 1000;
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86400)} d ago`;
+}
+
+const safeUrl = (u) => (typeof u === "string" && u.startsWith("https://") ? u : null);
+
+function describe(e) {
+  const d = e.detail || "";
+  switch (e.type) {
+    case "unit.picked": return "picked up";
+    case "quick.checked": return "quick checks " + (d || "ran");
+    case "proof.finished": return "ready proof " + (d || "finished");
+    case "pr.requested": return "asked to open a pull request";
+    case "pr.allowed": return "PR gate allowed it";
+    case "pr.refused": return "PR gate refused" + (d ? ": " + d : "");
+    case "pr.opened": return "pull request opened";
+    case "review.updated": return "review: " + (d || "updated");
+    case "checks.updated": return "checks: " + (d || "updated");
+    case "pr.merged": return "merged";
+    case "unit.closed": return "closed without merging";
+    case "signal.received": return "signal" + (d ? ": " + d : "");
+    case "signal.diagnosed": return "diagnosed" + (d ? ": " + d : "");
+    case "unit.linked": return "linked to a Jira issue";
+    case "unit.prioritized": return "prioritized" + (d ? ": " + d : "");
+    case "process.linted": return "process lint " + (d || "ran");
+    case "file.edited": return "edited" + (d ? ": " + d : "");
+    case "ticket.created": return "Jira issue created";
+    default: return e.type;
+  }
+}
+
+function tone(e) {
+  if (e.type === "pr.refused" || /fail/i.test(e.detail || "")) return "var(--held)";
+  if (e.type === "signal.received") return "var(--outer)";
+  return "var(--inner)";
+}
+
+const projectOf = (slug) => state.projects.find((p) => p.slug === slug);
+const nameOf = (slug) => state.settings?.names?.[slug] || projectOf(slug)?.name || slug || "";
+const usesJira = (slug) => Boolean(projectOf(slug)?.jira);
+
+/** The key, a warning when a Jira project has none, or nothing for projects without Jira. */
+function keyLabel(key, project) {
+  if (key) return h("span", { class: "key", text: key });
+  if (usesJira(project)) return h("span", { class: "nokey", text: "No Jira issue" });
+  return null;
+}
+
+// ---------- what is shown ----------
+
+function shownProjects() {
+  const watch = state.settings?.watch || [];
+  if (watch.length) return state.projects.filter((p) => watch.includes(p.slug));
+  return state.projects.filter((p) => p.inner || state.units.some((u) => u.project === p.slug));
+}
+
+function visibleUnits() {
+  const shown = new Set(shownProjects().map((p) => p.slug));
+  return state.units.filter((u) => shown.has(u.project) && !hidden.has(u.project));
+}
+
+// ---------- drawing ----------
+
+function render() {
+  if (!state) return;
+  const units = visibleUnits();
+  const counts = {};
+  for (const g of RINGS) counts[g.loop] = (state.steps[g.loop] || []).map(() => 0);
+  for (const u of units) if (counts[u.loop]) counts[u.loop][u.step] = (counts[u.loop][u.step] || 0) + 1;
+  drawFrame(svg, state.steps, counts);
+  drawAtoms(units);
+  drawPills();
+  drawRecent(units);
+  drawDetails();
+  drawJourney();
+  drawDetectors();
+  drawTicker(units);
+}
+
+function drawAtoms(units) {
+  let layer = svg.querySelector("g.atoms");
+  if (!layer) layer = el("g", { class: "atoms" }, svg);
+  svg.appendChild(layer); // keep dots above the frame
+  if (replay) svg.appendChild(replay.ghost); // and the replay dot above them
+  const spots = placements(units, state.steps);
+  const keep = new Set();
+  for (const u of units) {
+    const spot = spots.get(u.unit);
+    if (!spot) continue;
+    keep.add(u.unit);
+    let g = atoms.get(u.unit);
+    if (!g) {
+      g = el("g", { class: "atom fresh", tabindex: 0, role: "button" });
+      g.style.transform = `translate(${spot.x}px, ${spot.y}px)`; // placed before it is shown, so it fades in where it rests
+      el("circle", { class: "halo" }, g);
+      el("circle", { class: "core" }, g);
+      el("circle", { class: "picked" }, g);
+      el("circle", { class: "nokey" }, g);
+      g.addEventListener("click", (ev) => { ev.stopPropagation(); pick(g.dataset.unit); });
+      g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(g.dataset.unit); } });
+      g.addEventListener("pointerenter", (ev) => showTip(g.dataset.unit, ev));
+      g.addEventListener("pointermove", (ev) => moveTip(ev));
+      g.addEventListener("pointerleave", hideTip);
+      g.addEventListener("focus", () => showTip(g.dataset.unit, null, g));
+      g.addEventListener("blur", hideTip);
+      atoms.set(u.unit, g);
+      layer.appendChild(g);
+    }
+    g.dataset.unit = u.unit;
+    g.classList.remove("gone");
+    g.classList.toggle("held", Boolean(u.held));
+    g.setAttribute("aria-label", `${u.key || nameOf(u.project)}: ${u.title || u.unit}`);
+    const color = projectColor(u.project);
+    const [halo, core, ring, mark] = g.children;
+    halo.setAttribute("r", spot.dot * 1.9);
+    halo.setAttribute("fill", color);
+    core.setAttribute("r", spot.dot);
+    core.setAttribute("fill", color);
+    ring.setAttribute("r", spot.dot + 5);
+    ring.setAttribute("visibility", picked === u.unit ? "visible" : "hidden");
+    const noKey = !u.key && usesJira(u.project);
+    mark.setAttribute("r", noKey ? 3.2 : 0);
+    mark.setAttribute("cx", spot.dot * 0.8);
+    mark.setAttribute("cy", -spot.dot * 0.8);
+    g.style.transform = `translate(${spot.x}px, ${spot.y}px)`; // moves glide (CSS transition)
+  }
+  for (const [id, g] of atoms) {
+    if (!keep.has(id) && !g.classList.contains("gone")) {
+      g.classList.add("gone");
+      setTimeout(() => { if (g.classList.contains("gone")) { g.remove(); atoms.delete(id); } }, 500);
+    }
+  }
+}
+
+function drawPills() {
+  const box = $("pills");
+  box.replaceChildren();
+  for (const p of shownProjects()) {
+    const off = hidden.has(p.slug);
+    const pill = h("button", { type: "button", class: `pill${p.inner ? "" : " out"}${off ? " hidden" : ""}`,
+                               "aria-pressed": String(!off),
+                               title: (off ? "Show " : "Hide ") + nameOf(p.slug) + (p.inner ? " (in the inner loop)" : " (not in the inner loop)") });
+    const dot = h("span", { class: "dot" });
+    dot.style.background = p.inner ? projectColor(p.slug) : "var(--off)";
+    pill.append(dot, document.createTextNode(nameOf(p.slug)));
+    pill.addEventListener("click", () => {
+      off ? hidden.delete(p.slug) : hidden.add(p.slug);
+      localStorage.setItem(HIDDEN_KEY, JSON.stringify([...hidden]));
+      render();
+    });
+    box.append(pill);
+  }
+}
+
+function eventLine(e) {
+  const title = e.title || e.unit || "";
+  const line = h("span", {});
+  const key = keyLabel(e.key, e.project);
+  if (key) line.append(key, document.createTextNode(" "));
+  else line.append(h("span", { class: "key", text: nameOf(e.project) }), document.createTextNode(" "));
+  line.append(h("span", { class: "title", text: title }), document.createTextNode(" · "),
+              h("span", { class: "what", text: describe(e) }));
+  return line;
+}
+
+function drawRecent(units) {
+  const list = $("recent");
+  list.replaceChildren();
+  const shown = new Set(units.map((u) => u.unit));
+  const visible = new Set(shownProjects().map((p) => p.slug));
+  const rows = (state.latest || []).filter((e) => visible.has(e.project) && !hidden.has(e.project)).slice(0, 25);
+  for (const e of rows) {
+    const dot = h("span", { class: "dot" });
+    dot.style.background = tone(e);
+    const body = h("div", {}, eventLine(e), h("div", { class: "when", text: ago(e.time) }));
+    const li = h("li", { tabindex: 0 }, dot, body);
+    if (shown.has(e.unit)) {
+      li.addEventListener("click", () => pick(e.unit));
+      li.addEventListener("keydown", (ev) => { if (ev.key === "Enter") pick(e.unit); });
+    }
+    list.append(li);
+  }
+  if (!rows.length) list.append(h("li", { class: "hint", text: "Nothing yet." }));
+}
+
+function stepName(loop, step) {
+  return state.steps[loop]?.[step]?.name || "";
+}
+
+function statusClass(text) {
+  if (/pass|allowed/i.test(text)) return "status-pass";
+  if (/fail|refused/i.test(text)) return "status-fail";
+  return "status-other";
+}
+
+function drawDetails() {
+  const panel = $("details");
+  const u = picked && state.units.find((x) => x.unit === picked);
+  if (!u) { panel.hidden = true; picked = null; return; }
+  panel.hidden = false;
+  const body = $("details-body");
+  body.replaceChildren();
+  const base = safeUrl(state.settings?.jira_base);
+  const head = h("div", {});
+  if (u.key && base) head.append(h("a", { class: "key", href: base + encodeURIComponent(u.key), target: "_blank", rel: "noopener noreferrer", text: u.key }));
+  else { const k = keyLabel(u.key, u.project); if (k) head.append(k); }
+  body.append(head, h("h3", { class: "title", text: u.title || u.unit }));
+
+  const facts = h("dl", { class: "facts" });
+  const fact = (label, value) => { if (value) facts.append(h("dt", { text: label }), h("dd", {}, value)); };
+  fact("Project", nameOf(u.project) + (projectOf(u.project)?.inner ? " · inner loop" : ""));
+  fact("Step", `${u.loop === "inner" ? "Inner" : "Outer"} · ${stepName(u.loop, u.step)}`);
+  fact("Since", ago(u.since));
+  const pr = u.refs?.pr;
+  const prUrl = safeUrl(u.refs?.url);
+  if (pr) fact("Pull request", prUrl ? h("a", { href: prUrl, target: "_blank", rel: "noopener noreferrer", text: "#" + pr }) : "#" + pr);
+  fact("Branch", u.refs?.branch);
+  if (u.proof) fact("Ready proof", h("span", { class: statusClass(u.proof.status), text: `${u.proof.status || "finished"} · ${ago(u.proof.time)}` }));
+  if (u.gate) fact("PR gate", h("span", { class: u.gate.allowed ? "status-pass" : "status-fail",
+                                          text: (u.gate.allowed ? "allowed" : "refused" + (u.gate.detail ? ": " + u.gate.detail : "")) + " · " + ago(u.gate.time) }));
+  fact("State", u.held ? h("span", { class: "status-fail", text: "Held" + (u.detail ? ": " + u.detail : "") }) : "Moving");
+  body.append(facts);
+
+}
+
+// ---------- path: the picked unit's loops laid flat ----------
+
+/** Split history into laps (a new lap each time the work changes loop) and stops (runs of one step). */
+function laps(history) {
+  const out = [];
+  for (const e of history || []) {
+    let lap = out[out.length - 1];
+    if (!lap || lap.loop !== e.loop) out.push(lap = { loop: e.loop, stops: [] });
+    let stop = lap.stops[lap.stops.length - 1];
+    if (!stop || stop.step !== e.step) lap.stops.push(stop = { step: e.step, events: [] });
+    stop.events.push(e);
+  }
+  return out;
+}
+
+const clock = (t) => t ? new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+
+function span(from, to) {
+  const s = (Date.parse(to) - Date.parse(from)) / 1000;
+  if (!(s >= 0)) return "";
+  if (s < 90) return "under 2 min";
+  if (s < 5400) return `${Math.round(s / 60)} min`;
+  if (s < 129600) return `${Math.round(s / 3600)} h`;
+  return `${Math.round(s / 86400)} d`;
+}
+
+function station(kind, loop, step, extra = {}) {
+  const name = stepName(loop, step);
+  const box = h("div", { class: `station ${kind}` });
+  const head = extra.onclick ? h("button", { class: "station-head", type: "button" }) : h("div", { class: "station-head" });
+  head.append(h("span", { class: "node" }), h("span", { class: "station-label" }, h("span", { class: "station-name", text: name })));
+  if (extra.onclick) {
+    head.addEventListener("click", extra.onclick);
+    head.setAttribute("aria-pressed", String(Boolean(extra.on)));
+    head.title = "Details for " + name;
+  } else {
+    head.title = kind === "ahead" ? "Not reached yet" : "Not visited on this pass";
+  }
+  box.append(head);
+  return box;
+}
+
+function drawJourney() {
+  const section = $("journey");
+  const u = picked && state.units.find((x) => x.unit === picked);
+  if (!u || !u.history?.length) { section.hidden = true; stopReplay(); return; }
+  section.hidden = false;
+  $("journey-title").textContent = "Path · " + (u.key ? u.key + " · " : "") + (u.title || u.unit);
+  const box = $("laps");
+  box.replaceChildren();
+  const all = laps(u.history);
+  const seen = {};
+  if (pickedStop && !all[pickedStop.lap]?.stops[pickedStop.stop]) pickedStop = null;
+  all.forEach((lap, li) => {
+    seen[lap.loop] = (seen[lap.loop] || 0) + 1;
+    const count = (state.steps[lap.loop] || []).length;
+    const last = li === all.length - 1;
+    const row = h("div", { class: `lap lap-${lap.loop}` });
+    row.append(h("div", { class: "lap-name" },
+      h("span", { text: lap.loop === "inner" ? "Inner loop" : "Outer loop" }),
+      h("span", { class: "hint", text: (seen[lap.loop] > 1 ? `pass ${seen[lap.loop]} · ` : "") + clock(lap.stops[0].events[0].time) })));
+    const track = h("div", { class: "track" });
+    let prev = -1;
+    lap.stops.forEach((stop, si) => {
+      if (stop.step > prev + 1 && !(si === 0 && li > 0)) {
+        for (let s = prev + 1; s < stop.step; s++) track.append(station("dim", lap.loop, s));
+      }
+      const here = last && si === lap.stops.length - 1;
+      const on = pickedStop?.lap === li && pickedStop?.stop === si;
+      const held = stop.events.some((e) => e.held || e.type === "pr.refused") && (here ? u.held || stop.events.at(-1).type === "pr.refused" : true);
+      const kind = ["done", here ? "here" : "", held ? "held" : "", si > 0 && stop.step <= prev ? "back" : "", on ? "on" : ""].filter(Boolean).join(" ");
+      const st = station(kind + (playing?.lap === li && playing?.stop === si ? " playing" : ""), lap.loop, stop.step, { on, onclick: () => {
+        pickedStop = on ? null : { lap: li, stop: si };
+        drawJourney();
+      } });
+      if (si > 0 && stop.step <= prev) st.querySelector(".station-label").append(h("span", { class: "tag", text: "back" }));
+      if (here) st.querySelector(".station-label").append(h("span", { class: "tag now", text: "here now" }));
+      const list = h("ol", { class: "notes" });
+      const shown = stop.events.slice(-4);
+      if (stop.events.length > shown.length) list.append(h("li", { class: "hint", text: `+${stop.events.length - shown.length} earlier` }));
+      for (const e of shown) {
+        const li2 = h("li", { class: e.held || e.type === "pr.refused" || /fail/i.test(e.detail || "") ? "bad" : "" },
+          h("span", { text: describe(e) }), h("span", { class: "when", text: clock(e.time) }));
+        list.append(li2);
+      }
+      st.append(list);
+      st.dataset.lap = li;
+      st.dataset.stop = si;
+      track.append(st);
+      prev = stop.step;
+    });
+    if (last) for (let s = prev + 1; s < count; s++) track.append(station("ahead", lap.loop, s));
+    row.append(track);
+    box.append(row);
+  });
+  drawStopMeta(u, all);
+}
+
+function drawStopMeta(u, all) {
+  const meta = $("stop-meta");
+  const lap = pickedStop && all[pickedStop.lap];
+  const stop = lap?.stops[pickedStop.stop];
+  if (!stop) { meta.hidden = true; return; }
+  meta.hidden = false;
+  meta.replaceChildren();
+  const info = state.steps[lap.loop]?.[stop.step] || {};
+  const next = lap.stops[pickedStop.stop + 1] || all[pickedStop.lap + 1]?.stops[0];
+  const entered = stop.events[0].time;
+  const left = next ? next.events[0].time : null;
+  meta.append(h("div", { class: "panel-head" },
+    h("h3", { text: `${info.name || "Step"} · ${lap.loop === "inner" ? "Inner" : "Outer"} loop` }),
+    h("button", { class: "icon small", type: "button", "aria-label": "Close step details", text: "×",
+                  onclick: () => { pickedStop = null; drawJourney(); } })));
+  const facts = h("dl", { class: "facts" });
+  const fact = (label, value) => { if (value) facts.append(h("dt", { text: label }), h("dd", {}, value)); };
+  fact("What runs here", (info.hover || []).join(" · "));
+  fact("Entered", clock(entered));
+  fact(left ? "Left" : "Still here", left ? `${clock(left)} · after ${span(entered, left)}` : `for ${span(entered, new Date().toISOString())}`);
+  fact("Events", String(stop.events.length));
+  meta.append(facts);
+  const table = h("table", { class: "events" });
+  table.append(h("thead", {}, h("tr", {}, ...["When", "What happened", "Detail", "From"].map((t) => h("th", { text: t })))));
+  const tbody = h("tbody");
+  for (const e of [...stop.events].reverse()) {
+    const detail = h("td", {});
+    if (e.detail) detail.append(h("span", { class: statusClass(e.detail), text: e.detail }));
+    const link = safeUrl(e.url);
+    if (link) detail.append(document.createTextNode(" "), h("a", { href: link, target: "_blank", rel: "noopener noreferrer", text: "open" }));
+    if (e.ref) detail.append(h("div", { class: "ref", text: e.ref }));
+    tbody.append(h("tr", { class: e.held || e.type === "pr.refused" ? "bad" : "" },
+      h("td", { class: "when", text: clock(e.time) }), h("td", { text: describe(e) + (e.held ? " · held" : "") }),
+      detail, h("td", { class: "hint", text: e.source || "" })));
+  }
+  table.append(tbody);
+  meta.append(table);
+}
+
+function drawDetectors() {
+  const row = $("detectors");
+  row.replaceChildren();
+  for (const d of state.detectors || []) {
+    const card = h("div", { class: `detector${d.enabled ? "" : " off"}` },
+      h("div", { class: "name" }, h("span", { class: "dot" }), document.createTextNode(d.name)),
+      h("div", { class: "nums", text: d.enabled
+        ? `${d.signals} found · ${d.waiting} waiting in the outer loop`
+        : "not switched on" }),
+      h("div", { class: "nums", text: d.last ? "last: " + ago(d.last) : "nothing found yet" }));
+    row.append(card);
+  }
+}
+
+function drawTicker(units) {
+  const top = (state.recent || []).find((e) => units.some((u) => u.unit === e.unit) || e.type === "signal.received");
+  const box = $("ticker");
+  box.replaceChildren();
+  if (top) box.append(eventLine(top));
+}
+
+// ---------- hover and selection ----------
+
+const tip = $("tip");
+
+function showTip(id, ev, anchor) {
+  const u = state.units.find((x) => x.unit === id);
+  if (!u) return;
+  tip.replaceChildren(h("strong", { text: (u.key ? u.key + " · " : "") + (u.title || u.unit) }),
+                      h("span", { class: "hint", text: `${nameOf(u.project)} · ${stepName(u.loop, u.step)}${u.held ? " · held" : ""}` }));
+  tip.hidden = false;
+  if (ev) moveTip(ev);
+  else if (anchor) {
+    const r = anchor.getBoundingClientRect(), s = tip.parentElement.getBoundingClientRect();
+    tip.style.left = `${r.right - s.left + 8}px`;
+    tip.style.top = `${r.top - s.top}px`;
+  }
+}
+
+function moveTip(ev) {
+  const s = tip.parentElement.getBoundingClientRect();
+  tip.style.left = `${ev.clientX - s.left + 14}px`;
+  tip.style.top = `${ev.clientY - s.top + 10}px`;
+}
+
+function hideTip() { tip.hidden = true; }
+
+function pick(id) {
+  stopReplay();
+  picked = picked === id ? null : id;
+  pickedStop = null;
+  render();
+  if (picked) $("journey").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+svg.addEventListener("click", () => { if (picked) { picked = null; render(); } });
+$("close-details").addEventListener("click", () => { picked = null; render(); });
+
+// ---------- replay: the picked unit's dot travels its history again ----------
+
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+
+function tween(ms, frame) {
+  if (still.matches || ms <= 0) { frame(1); return Promise.resolve(); }
+  return new Promise((done) => {
+    const start = performance.now();
+    const tick = (now) => {
+      if (!replay) return done();
+      const t = Math.min(1, (now - start) / ms);
+      frame(ease(t));
+      t < 1 ? requestAnimationFrame(tick) : done();
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+function showPlaying(stop) {
+  playing = stop;
+  for (const node of document.querySelectorAll("#laps .station.playing")) node.classList.remove("playing");
+  if (!stop) return;
+  const node = document.querySelector(`#laps .station[data-lap="${stop.lap}"][data-stop="${stop.stop}"]`);
+  if (!node) return;
+  node.classList.add("playing");
+  const track = node.parentElement;
+  track.scrollTo({ left: node.offsetLeft - track.clientWidth / 2 + node.offsetWidth / 2, behavior: still.matches ? "auto" : "smooth" });
+}
+
+/** Move the dot from one stop to the next: along the ring, or a hop across to the other ring. */
+function travel(ghost, from, to) {
+  const place = ([x, y]) => ghost.setAttribute("transform", `translate(${x} ${y})`);
+  const count = (loop) => (state.steps[loop] || []).length;
+  const a = stepAngle(to.loop, to.step, count(to.loop));
+  if (!from) { place(ringPoint(to.loop, a)); return tween(500, (t) => ghost.setAttribute("opacity", t)); }
+  if (from.loop === to.loop) {
+    const b = stepAngle(from.loop, from.step, count(from.loop));
+    const turn = a - b; // forward goes clockwise, back goes the other way
+    return tween(Math.min(1600, 260 * Math.abs(to.step - from.step) + 200), (t) => place(ringPoint(to.loop, b + turn * t)));
+  }
+  const [x1, y1] = ringPoint(from.loop, stepAngle(from.loop, from.step, count(from.loop)));
+  const [x2, y2] = ringPoint(to.loop, a);
+  return tween(1300, (t) => place([x1 + (x2 - x1) * t, y1 + (y2 - y1) * t - 45 * Math.sin(Math.PI * t)]));
+}
+
+async function playPath() {
+  const u = picked && state.units.find((x) => x.unit === picked);
+  if (!u) return;
+  stopReplay();
+  const seq = [];
+  laps(u.history).forEach((lap, li) => lap.stops.forEach((stop, si) => seq.push({ lap: li, stop: si, loop: lap.loop, step: stop.step })));
+  const color = projectColor(u.project);
+  const ghost = el("g", { class: "ghost", opacity: 0 });
+  el("circle", { r: 16, fill: color, opacity: 0.3 }, ghost);
+  el("circle", { r: 9, fill: color, stroke: "#fff", "stroke-width": 2 }, ghost);
+  svg.appendChild(ghost);
+  const run = replay = { ghost };
+  svg.classList.add("replaying");
+  setReplayButton(true);
+  let from = null;
+  for (const stop of seq) {
+    if (replay !== run) return;
+    await travel(ghost, from, stop);
+    if (replay !== run) return;
+    showPlaying(stop);
+    from = stop;
+    await sleep(still.matches ? 900 : 650);
+  }
+  await sleep(1200);
+  if (replay === run) stopReplay();
+}
+
+function stopReplay() {
+  if (!replay) return;
+  replay.ghost.remove();
+  replay = null;
+  svg.classList.remove("replaying");
+  showPlaying(null);
+  setReplayButton(false);
+}
+
+function setReplayButton(on) {
+  const button = $("replay");
+  button.textContent = on ? "■ Stop" : "▶ Replay";
+  button.setAttribute("aria-pressed", String(on));
+}
+
+$("replay").addEventListener("click", () => (replay ? stopReplay() : playPath()));
+
+// ---------- settings (display only) ----------
+
+const dialog = $("settings");
+
+$("open-settings").addEventListener("click", () => {
+  if (!state) return;
+  const box = $("settings-projects");
+  box.replaceChildren();
+  const watch = new Set(state.settings?.watch || []);
+  for (const p of state.projects) {
+    const check = h("input", { type: "checkbox", "data-slug": p.slug, "aria-label": "Show " + p.slug });
+    check.checked = watch.has(p.slug);
+    const name = h("input", { type: "text", "data-name": p.slug, placeholder: p.name, "aria-label": "Name for " + p.slug });
+    name.value = state.settings?.names?.[p.slug] || "";
+    box.append(h("div", { class: "setting-row" }, check, h("span", { class: "slug", text: p.slug }), name));
+  }
+  $("settings-jira").value = state.settings?.jira_base || "";
+  $("settings-error").hidden = true;
+  dialog.showModal();
+});
+
+$("settings-cancel").addEventListener("click", () => dialog.close());
+
+$("settings-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const names = {}, watch = [];
+  for (const input of dialog.querySelectorAll("input[data-name]")) if (input.value.trim()) names[input.dataset.name] = input.value.trim();
+  for (const input of dialog.querySelectorAll("input[data-slug]")) if (input.checked) watch.push(input.dataset.slug);
+  const jira = $("settings-jira").value.trim();
+  const error = $("settings-error");
+  if (jira && !jira.startsWith("https://")) { error.textContent = "The Jira link must start with https://"; error.hidden = false; return; }
+  try {
+    const res = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" },
+                                               body: JSON.stringify({ names, watch, jira_base: jira }) });
+    if (!res.ok) throw new Error((await res.json()).error || res.statusText);
+    state.settings = await res.json();
+    dialog.close();
+    render();
+  } catch (err) {
+    error.textContent = "Could not save: " + err.message;
+    error.hidden = false;
+  }
+});
+
+// ---------- live connection ----------
+
+function setLive(on, text) {
+  const live = $("live");
+  live.classList.toggle("on", on);
+  live.classList.toggle("off", !on);
+  $("live-text").textContent = text;
+}
+
+function connect() {
+  const source = new EventSource("/api/events");
+  source.addEventListener("state", (ev) => {
+    state = JSON.parse(ev.data);
+    if (state.error) setLive(false, "Loops data unavailable: " + state.error);
+    else setLive(true, "Live · updated " + new Date(state.generated).toLocaleTimeString());
+    render();
+  });
+  source.addEventListener("evt", () => setLive(true, "Live · new event"));
+  source.addEventListener("error", () => setLive(false, "Reconnecting…"));
+}
+
+setInterval(() => { if (state) { drawRecent(visibleUnits()); drawDetectors(); } }, 60000); // keep "min ago" fresh
+connect();

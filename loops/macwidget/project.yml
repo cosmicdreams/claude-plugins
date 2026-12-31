@@ -1,0 +1,50 @@
+name: LoopsWidget
+options:
+  bundleIdPrefix: com.cosmicdreams.loops
+  deploymentTarget:
+    macOS: "14.0"
+settings:
+  base:
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "7"
+targets:
+  Loops:
+    type: application
+    platform: macOS
+    sources: [App]
+    info:
+      path: App/Info.plist
+      properties:
+        LSUIElement: false
+        CFBundleDisplayName: Loops
+        CFBundleURLTypes:
+          - CFBundleURLName: com.cosmicdreams.loops.open
+            CFBundleURLSchemes: [loops]
+    entitlements:
+      path: App/Loops.entitlements
+      properties: {}
+    dependencies:
+      - target: LoopsWidgetExtension
+        embed: true
+  LoopsWidgetExtension:
+    type: app-extension
+    platform: macOS
+    sources: [Widget]
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Loops
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Widget/Widget.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.temporary-exception.files.home-relative-path.read-write:
+          - /.local/state/loops/widget/
+        com.apple.security.temporary-exception.files.home-relative-path.read-only:
+          - /.local/state/loops/

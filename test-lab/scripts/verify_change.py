@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Run an explicitly selected local verification profile. See test-lab/references/verify-change.md."""
+import argparse
+import fcntl
+import fnmatch
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+
+CODES = {"PASS": 0, "FAIL": 1, "UNVERIFIED": 2, "PARTIAL": 3}
+ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, ET.ParseError,
+          subprocess.SubprocessError)
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def git(root, *args):
+    return subprocess.check_output(["git", "-C", str(root), *args], timeout=15).decode().rstrip("\n")
+
+
+def snapshot(root, base, profile):
+    head = git(root, "rev-parse", "HEAD")
+    target = git(root, "rev-parse", "--verify", "--end-of-options", base + "^{commit}")
+    fork = git(root, "merge-base", target, head)
+    # A local revert can erase the entire net diff during a regression replay.
+    diff = ("diff", "--no-renames", "--name-only", "-z")
+    tracked = git(root, *diff, fork, head, "--") + git(root, *diff, head, "--")
+    extra = git(root, "ls-files", "--others", "--exclude-standard", "-z")
+    files = sorted(set((tracked + extra).split("\0")) - {""})
+    return dict(root=str(root), head=head, base=target, fork=fork, files=files,
+                dirty=bool(extra or git(root, "status", "--porcelain", "-uno")),
+                profile=digest(profile), runner=digest(Path(__file__)))
+
+
+def strings(value):
+    return isinstance(value, list) and value and all(isinstance(s, str) and s for s in value)
+
+
+def select(config, files, event="ready"):
+    """Checks that run on event for these files. Only ready checks count towards coverage."""
+    require(set(config) == {"checks"} and isinstance(config["checks"], list), "expected checks list")
+    selected, names, uncovered = [], set(), set(files)
+    for index, check in enumerate(config["checks"]):
+        require(not set(check) - {"name", "paths", "argv", "timeout", "kind", "cases", "on",
+                                  "cwd", "inputs", "hint", "expect", "artifacts", "observe_after"}, "unknown check option")
+        name, kind = check["name"], check["kind"]
+        require(isinstance(name, str) and name and name not in names, "invalid or duplicate check")
+        names.add(name)
+        require(kind in ("command", "preflight", "playwright", "junit", "assert"), "unknown check kind")
+        require(strings(check["paths"]) and strings(check["argv"]), "expected paths and argv lists")
+        on = check.get("on", ["ready"])
+        require(strings(on) and set(on) <= {"edit", "ready"} and len(on) == len(set(on)), "invalid on events")
+        # Edit checks give quick feedback on one file; they never produce a receipt.
+        require("edit" not in on or (kind in ("command", "preflight") and not any(
+            "{base}" in a or "{evidence}" in a for a in check["argv"])), "edit checks must be plain commands or preflights")
+        require("ready" not in on or not any("{file}" in a for a in check["argv"]), "{file} is for edit-only checks")
+        require(isinstance(check.get("hint", ""), str), "invalid hint")
+        require(isinstance(check.get("inputs", {}), dict) and
+                all(path and isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+                    for path, value in check.get("inputs", {}).items()), "invalid input digest")
+        if "artifacts" in check:
+            require(kind == "playwright" and strings(check["artifacts"]), "expected browser artifact patterns")
+        timeout = check.get("timeout", 60)
+        require(type(timeout) in (int, float) and math.isfinite(timeout) and 0 < timeout <= 3600,
+                "invalid timeout")
+        if kind == "assert":
+            require(isinstance(check.get("expect"), str) and check["expect"].strip(), "empty expectation")
+        else:
+            require("expect" not in check, "expect requires assert")
+        if kind in ("playwright", "junit"):
+            cases = check["cases"]
+            require(strings(cases) and len(cases) == len(set(cases)), "expected unique test names")
+        else:
+            require("cases" not in check, "cases require a test reporter")
+        if "observe_after" in check:
+            previous = config["checks"][index - 1]
+            require(index > 0 and kind == "assert" and previous["kind"] == "playwright"
+                    and previous["name"] == check["observe_after"]
+                    and previous["paths"] == check["paths"],
+                    "observer must immediately follow its named browser check with identical paths")
+        matched = {f for f in files if any(fnmatch.fnmatchcase(f, p) for p in check["paths"])}
+        if matched and event in on:
+            selected.append(check)
+            if kind not in ("preflight", "command") and "observe_after" not in check:
+                uncovered -= matched
+    return selected, sorted(uncovered)
+
+
+def playwright_cases(suite):
+    for spec in suite.get("specs", []):
+        for test in spec["tests"]:
+            yield test["projectName"] + "/" + spec["title"], test
+    for child in suite.get("suites", []):
+        yield from playwright_cases(child)
+
+
+def assess(check, code, output):
+    kind = check["kind"]
+    if code is None or code < 0 or code in (126, 127) or (kind in ("preflight", "assert") and code == 2):
+        return "UNVERIFIED"
+    if code == 3 and kind == "assert" and output.read_bytes().startswith(b"PARTIAL | "):
+        return "PARTIAL"
+    if code:
+        return "FAIL"
+    if kind == "assert":
+        return "PASS" if output.read_text().strip() == check["expect"].strip() else "FAIL"
+    if kind == "playwright":
+        report = json.loads(output.read_bytes())
+        require(report["errors"] == [], "runner errors")
+        found = []
+        for name, test in playwright_cases(report):
+            require(test["expectedStatus"] == "passed" and test["status"] == "expected"
+                    and len(test["results"]) == 1 and test["results"][0]["status"] == "passed",
+                    "skipped, retried or unsuccessful case: " + name)
+            found.append(name)
+        require(report["stats"]["expected"] == len(found) and
+                all(report["stats"][key] == 0 for key in ("skipped", "flaky", "unexpected")),
+                "inconsistent Playwright totals")
+    elif kind == "junit":
+        report = ET.parse(output).getroot()
+        require(report.tag in ("testsuites", "testsuite") and list(report.iter("testsuite")),
+                "invalid JUnit report")
+        for suite in report.iter():
+            if suite.tag != "testsuite" and not (suite.tag == "testsuites" and "tests" in suite.attrib):
+                continue
+            require(int(suite.get("tests", "-1")) == len(list(suite.iter("testcase"))) and
+                    all(int(suite.get(k, "0")) == 0 for k in ("errors", "failures", "skipped")),
+                    "inconsistent JUnit totals")
+        found = []
+        for case in report.iter("testcase"):
+            require(all(case.find(tag) is None for tag in ("failure", "error", "skipped")),
+                    "unsuccessful JUnit case")
+            found.append(case.attrib["classname"] + "/" + case.attrib["name"])
+    else:
+        return "PASS"
+    require(sorted(found) == sorted(check["cases"]), "executed cases differ from expected cases")
+    return "PASS"
+
+
+def inputs(root, check):
+    for file, expected in check.get("inputs", {}).items():
+        require(digest(root / file) == expected, "input changed: " + file)
+
+
+def artifacts(folder, index):
+    directory = folder / f"{index}.artifacts"
+    return {str(path.relative_to(folder)): digest(path)
+            for path in directory.rglob("*") if path.is_file() and not path.is_symlink()}
+
+
+def required_artifacts(check, folder, index, files):
+    for pattern in check.get("artifacts", []):
+        if not any(fnmatch.fnmatchcase(name, f"{index}.artifacts/{pattern}") and
+                   (folder / name).stat().st_size > 0 for name in files):
+            raise ValueError("missing browser artifact: " + pattern)
+
+
+def command(check, folder, index, fork):
+    argv = [arg.replace("{base}", fork).replace("{evidence}", str(folder)) for arg in check["argv"]]
+    if check["kind"] == "playwright":
+        require(not any(arg.startswith(("--ignore-snapshots", "--update-snapshots", "-u", "--output", "--reporter", "--trace"))
+                        for arg in argv), "snapshot overrides forbidden")
+        argv += ["--reporter=json", "--update-snapshots=none", "--fail-on-flaky-tests",
+                 "--trace=retain-on-failure", "--output", str(folder / f"{index}.artifacts")]
+    return argv
+
+
+def invoke(root, check, folder, index, fork):
+    argv = command(check, folder, index, fork)
+    cwd = (root / check.get("cwd", ".")).resolve()
+    require(cwd.is_relative_to(root), "working directory outside project")
+    out, err = folder / f"{index}.out", folder / f"{index}.err"
+    start = time.monotonic()
+    row = dict(name=check["name"], argv=argv, code=None, status="UNVERIFIED")
+    with out.open("xb") as stdout, err.open("xb") as stderr:
+        try:
+            inputs(root, check)
+            process = subprocess.Popen(argv, cwd=cwd, start_new_session=True, stdin=subprocess.DEVNULL,
+                                       stdout=stdout, stderr=stderr)
+            try:
+                row["code"] = process.wait(timeout=check.get("timeout", 60))
+            except BaseException:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+                raise
+            inputs(root, check)
+            row["status"] = assess(check, row["code"], out)
+            if row["code"] in (1, 2, 3):
+                # Only explicit, single-line diagnostics may leave the private log.
+                with out.open(errors="replace") as stream:
+                    for line in stream:
+                        if line.startswith(("UNVERIFIED | ", "FAIL | ", "PARTIAL | ")):
+                            row["detail"] = "".join(c for c in line[:200] if c.isprintable())
+                            break
+        except ERRORS as exc:
+            row["reason"] = str(exc)
+    row["seconds"] = round(time.monotonic() - start, 3)
+    row["artifacts"] = artifacts(folder, index)
+    if row["status"] == "PASS":
+        try:
+            required_artifacts(check, folder, index, row["artifacts"])
+        except ValueError as error:
+            row.update(status="UNVERIFIED", reason=str(error))
+    row["logs"] = {p.name: digest(p) for p in (out, err)}
+    return row
+
+
+def extra_evidence(folder):
+    # Helpers may share observations between checks, for example a log cursor.
+    return {p.name: digest(p) for p in folder.iterdir()
+            if p.is_file() and p.name != "proof.json" and not re.fullmatch(r"\d+\.(out|err)", p.name)}
+
+
+def verify(folder, state, selected, uncovered):
+    folder = folder.resolve()
+    proof = json.loads((folder / "proof.json").read_text())
+    require(not state["dirty"] and selected and not uncovered and proof["state"] == state,
+            "stale, dirty or incomplete scope")
+    require(proof["status"] == "PASS" and len(proof["checks"]) == len(selected), "incomplete proof")
+    require(proof["extra"] == extra_evidence(folder), "shared evidence changed")
+    for i, (row, check) in enumerate(zip(proof["checks"], selected)):
+        inputs(Path(state["root"]), check)
+        require(row["name"] == check["name"] and row["status"] == "PASS" and row["code"] == 0,
+                "missing successful check")
+        require(row["argv"] == command(check, folder, i, state["fork"]), "command changed")
+        require(row["artifacts"] == artifacts(folder, i), "artifacts changed")
+        required_artifacts(check, folder, i, row["artifacts"])
+        for ext in ("out", "err"):
+            path = folder / f"{i}.{ext}"
+            require(digest(path) == row["logs"][path.name], "evidence changed")
+        require(assess(check, 0, folder / f"{i}.out") == "PASS", "invalid result")
+
+
+def delivery_history(state):
+    # Dirty red replays must never contaminate evidence for the committed tree.
+    key = hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+    return Path.home() / ".local/state/test-lab/history" / key
+
+
+def check_delivery(folder, state):
+    history = delivery_history(state)
+    require((history / "latest").read_text() == str(folder.resolve()),
+            "a newer attempt exists for this checkout and profile")
+    if (history / "failed").exists():
+        raise ValueError("conflicting clean results, investigate " + (history / "failed").read_text())
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tree", default=".")
+    parser.add_argument("--profile", required=True, type=Path)
+    parser.add_argument("--base", required=True)
+    parser.add_argument("--verify", type=Path, help="recheck a previous run directory, or latest, without executing checks")
+    parser.add_argument("--delivery", action="store_true",
+                        help="require the latest receipt and no conflicting clean failure")
+    args = parser.parse_args()
+    require(not args.delivery or args.verify, "--delivery requires --verify")
+    root = Path(git(args.tree, "rev-parse", "--show-toplevel"))
+    state = snapshot(root, args.base, args.profile)
+    raw = args.profile.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == state["profile"], "profile changed")
+    selected, uncovered = select(json.loads(raw), state["files"])
+    if args.verify == Path("latest"):
+        # The most recent attempt for exactly this checkout, commit, target, profile and runner.
+        args.verify = Path((delivery_history(state) / "latest").read_text())
+    if args.verify:
+        verify(args.verify, state, selected, uncovered)
+        if args.delivery:
+            check_delivery(args.verify, state)
+        print("PASS | recorded checks still match this checkout and profile")
+        return 0
+    parent = Path.home() / ".local/state/test-lab/runs"
+    require(not parent.resolve().is_relative_to(root), "proof directory inside project")
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(dir=parent)).resolve()
+    if state["dirty"]:
+        return run(root, args, state, selected, uncovered, folder)
+    history = delivery_history(state)
+    history.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (history / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Invalidate earlier passes before any command runs, even if interrupted.
+        (history / "starting").write_text(str(folder))
+        (history / "starting").replace(history / "latest")
+        return run(root, args, state, selected, uncovered, folder, history)
+
+
+def run(root, args, state, selected, uncovered, folder, history=None):
+    proof = dict(state=state, checks=[], uncovered=uncovered,
+                 planned=[c["name"] for c in selected], status="UNVERIFIED")
+    start = time.monotonic()
+    reason = "no checks selected"
+    failed = False
+    for index, check in enumerate(selected):
+        row = invoke(root, check, folder, index, state["fork"])
+        proof["checks"].append(row)
+        print(row["status"], row["name"], row["seconds"], "s", flush=True)
+        if row.get("detail"):
+            print(row["detail"])
+        if failed:
+            # Keep the browser verdict and log location even if the observer fails.
+            break
+        if row["status"] != "PASS":
+            proof["status"] = row["status"]
+            reason = check.get("hint") or row.get("reason") or f"inspect {index}.out and {index}.err"
+            if index + 1 < len(selected) and selected[index + 1].get("observe_after") == check["name"]:
+                failed = True
+                continue
+            break
+    else:
+        if selected:
+            if uncovered or state["dirty"]:
+                proof["status"] = "PARTIAL"
+                reason = f"{len(uncovered)} uncovered paths, dirty={state['dirty']}"
+            else:
+                proof["status"], reason = "PASS", "selected checks only"
+    for check in selected[:len(proof["checks"])]:
+        try:
+            inputs(root, check)
+        except ERRORS as error:
+            proof["status"], reason = "UNVERIFIED", str(error)
+            break
+    if snapshot(root, args.base, args.profile) != state:
+        proof["status"], reason = "UNVERIFIED", "checkout or profile changed during run"
+    proof.update(seconds=round(time.monotonic()-start, 3), reason=reason, extra=extra_evidence(folder))
+    if history is not None:
+        conflict = history / "failed"
+        if proof["status"] == "FAIL":
+            conflict.write_text(str(folder))
+        elif proof["status"] == "PASS" and conflict.exists():
+            proof["prior_failure"] = conflict.read_text()
+            print("Delivery withheld | conflicting clean result |", proof["prior_failure"])
+    (folder / "proof.tmp").write_text(json.dumps(proof, indent=2) + "\n")
+    (folder / "proof.tmp").replace(folder / "proof.json")
+    print(proof["status"], "|", reason, "|", folder)
+    return CODES[proof["status"]]
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except ERRORS as error:
+        print("UNVERIFIED |", error, file=sys.stderr)
+        sys.exit(2)
