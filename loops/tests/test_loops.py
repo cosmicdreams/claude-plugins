@@ -4,6 +4,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
@@ -36,6 +37,22 @@ class EventTests(unittest.TestCase):
 
 
 class ReduceTests(unittest.TestCase):
+    def test_a_named_happening_keeps_its_id_at_any_time(self):
+        a = loops.make_event("unit.picked", "ACME-1", "acme", {}, "x", 1000, ident="picked|acme|feature/a")
+        b = loops.make_event("unit.picked", "ACME-1", "acme", {}, "y", 5000, ident="picked|acme|feature/a")
+        self.assertEqual(a["id"], b["id"])
+        self.assertNotEqual(a["id"], loops.make_event("unit.picked", "ACME-1", "acme", {}, "x", 1000,
+                                                      ident="picked|acme|feature/b")["id"])
+
+    def test_a_proof_seen_live_and_from_its_receipt_counts_once_preferring_live(self):
+        backfill = ev("proof.finished", "ACME-1", 1000, branch="feature/a", status="FAIL", held=True, receipt="r1")
+        live = ev("proof.finished", "ACME-1", 990, branch="feature/a", status="FAIL", held=True, receipt="r1",
+                  live=True)
+        other = ev("proof.finished", "ACME-1", 2000, branch="feature/a", status="PASS", held=False, receipt="r2")
+        kept = loops.one_proof_per_receipt([backfill, live, other])
+        self.assertEqual(kept, [live, other])
+        self.assertEqual(loops.one_proof_per_receipt([backfill]), [backfill])
+
     def test_latest_event_places_the_unit_and_repeats_are_ignored(self):
         events = [ev("unit.picked", "ACME-1", 100), ev("pr.opened", "ACME-1", 300, title="Add thing"),
                   ev("proof.finished", "ACME-1", 200, held=False)]
@@ -156,7 +173,9 @@ class ImporterTests(unittest.TestCase):
         prs = [
             {"number": 1, "title": "ACME-5: open one", "headRefName": "feature/a", "state": "OPEN",
              "createdAt": stamp(500), "updatedAt": stamp(100), "mergedAt": None, "closedAt": None,
-             "reviewDecision": "CHANGES_REQUESTED", "author": {"login": "dev"}, "url": "u1"},
+             "reviewDecision": "CHANGES_REQUESTED", "author": {"login": "dev"}, "url": "u1",
+             "reviews": [{"id": "R1", "state": "CHANGES_REQUESTED", "submittedAt": stamp(200),
+                          "commit": {"oid": "abc"}}]},
             {"number": 2, "title": "merged", "headRefName": "feature/b", "state": "MERGED",
              "createdAt": stamp(500), "updatedAt": stamp(100), "mergedAt": stamp(100), "closedAt": stamp(100),
              "reviewDecision": "", "author": None, "url": "u2"},
@@ -173,6 +192,27 @@ class ImporterTests(unittest.TestCase):
         self.assertEqual(set(by), {"ACME-5", "acme:feature/b"})
         self.assertTrue(by["ACME-5"]["held"])
         self.assertEqual(CONFIG["loops"]["inner"][by["acme:feature/b"]["step"]]["name"], "Merge")
+
+    def test_reviews_keep_their_ids_and_an_approval_clears_the_hold(self):
+        now = time.time()
+        def stamp(offset):
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - offset))
+        def pr(updated, reviews):
+            return [{"number": 7, "title": "ACME-7: x", "headRefName": "feature/x", "state": "OPEN",
+                     "createdAt": stamp(900), "updatedAt": stamp(updated), "mergedAt": None, "closedAt": None,
+                     "reviewDecision": "", "author": None, "url": "u7", "reviews": reviews}]
+        asked = {"id": "R1", "state": "CHANGES_REQUESTED", "submittedAt": stamp(800), "commit": {"oid": "a1"}}
+        first = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(pr(700, [asked])))
+        again = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(pr(100, [asked])))
+        reviews = lambda evs: [e for e in evs if e["type"] == "review.updated"]
+        self.assertEqual([e["id"] for e in reviews(first)], [e["id"] for e in reviews(again)])
+        self.assertEqual(reviews(first)[0]["data"]["sha"], "a1")
+        approved = {"id": "R2", "state": "APPROVED", "submittedAt": stamp(300), "commit": {"oid": "a2"}}
+        later = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(pr(50, [asked, approved])))
+        self.assertEqual([e["data"]["held"] for e in reviews(later)], [True, False])
+        comment = {"id": "R3", "state": "COMMENTED", "submittedAt": stamp(200), "commit": {"oid": "a2"}}
+        self.assertEqual(len(reviews(loops.import_github(
+            PROJECT, now - 3600, runner=lambda args: json.dumps(pr(50, [comment]))))), 0)
 
     def test_fork_prs_are_ignored_and_a_close_needs_the_same_branch(self):
         now = time.time()
@@ -249,6 +289,39 @@ class ImporterTests(unittest.TestCase):
         text = loops.render(loops.reduce(events, CONFIG), CONFIG)
         self.assertNotRegex(text, "[\x00-\x08\x0b-\x1f\x7f-\x9f]")
         self.assertIn("ok", text)
+
+    def test_a_new_commit_on_a_worktree_is_still_one_pick(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            run = lambda *a, cwd=root: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True)
+            root.mkdir()
+            run("init", "-q", "-b", "trunk")
+            run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "chore: a")
+            tree = Path(tmp) / "ACME-9"
+            run("worktree", "add", "-q", "-b", "feature/ACME-9-x", str(tree))
+            project = dict(PROJECT, reference=str(root), workspace=tmp)
+            first = [e["id"] for e in loops.import_worktrees(project, 0) if e["data"]["branch"] == "feature/ACME-9-x"]
+            run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty",
+                "--date", "2030-01-01T00:00:00Z", "-m", "chore: b", cwd=tree)
+            second = [e["id"] for e in loops.import_worktrees(project, 0) if e["data"]["branch"] == "feature/ACME-9-x"]
+            self.assertEqual(len(first), 1)
+            self.assertEqual(first, second)
+
+    def test_workflows_install_pointed_at_the_stable_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = loops.INSTALL, loops.T3_WORKFLOWS
+            loops.INSTALL, loops.T3_WORKFLOWS = Path(tmp) / "share", Path(tmp) / "t3"
+            try:
+                with mock.patch("sys.stdout"):
+                    loops.install_workflows()
+                text = (Path(tmp) / "t3/loops-import.ts").read_text()
+            finally:
+                loops.INSTALL, loops.T3_WORKFLOWS = old
+            self.assertIn(str(Path(tmp) / "share/scripts/loops.py"), text)
+            self.assertIn(sys.executable, text)
+            self.assertNotIn("__PYTHON__", text)
+            self.assertNotIn("__LOOPS__", text)
+            self.assertTrue((Path(tmp) / "share/scripts/loops.py").exists())
 
     def test_receipts_skip_health_runs_and_other_workspaces(self):
         with tempfile.TemporaryDirectory() as tmp:

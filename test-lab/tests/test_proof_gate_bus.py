@@ -44,10 +44,13 @@ class BusGate(base.Gate):
 
     @classmethod
     def start_service(cls):
-        cls.service = subprocess.Popen([NATS, "reply", "loops.gate.>", "--command", shlex.join(cls.decider)],
-                                       env=cls.nats_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        cls.addClassCleanup(cls.service.kill)
-        for _ in range(50):
+        cls.service = None
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if cls.service is None or cls.service.poll() is not None:  # it exits when the server is not listening yet
+                cls.service = subprocess.Popen([NATS, "reply", "loops.gate.>", "--command", shlex.join(cls.decider)],
+                                               env=cls.nats_env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                cls.addClassCleanup(cls.service.kill)
             probe = subprocess.run([NATS, "request", "--raw", "--timeout", "1s", "loops.gate.probe.pr.requested",
                                     json.dumps({"event": {"tool_name": "Read", "tool_input": {}, "cwd": "/"}})],
                                    env=cls.nats_env, capture_output=True, text=True)

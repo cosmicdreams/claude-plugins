@@ -39,11 +39,12 @@ def env_for(creds):
     return env
 
 
-def event(etype, workspace, branch, data, source):
+def event(etype, workspace, branch, data, source, ident=None):
     project = slug(Path(workspace).name)
     when = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
     subject = project + ":" + (branch or "unknown")
-    ident = hashlib.sha256("|".join([source, etype, subject, when]).encode()).hexdigest()[:24]
+    basis = ["id", etype, ident] if ident else [source, etype, subject, when]
+    ident = hashlib.sha256("|".join(basis).encode()).hexdigest()[:24]
     return {"specversion": "1.0", "id": ident, "source": source, "type": etype, "subject": subject,
             "time": when, "datacontenttype": "application/json",
             "data": dict(data, project=project, branch=branch or "")}
@@ -54,13 +55,13 @@ def spawn(argv, env):
                      stderr=subprocess.DEVNULL, start_new_session=True)
 
 
-def emit(etype, workspace, branch, data, source):
+def emit(etype, workspace, branch, data, source, ident=None):
     """Publish one event; returns it, or None when there is no bus. Never raises."""
     try:
         creds, exe = credentials(), nats_exe()
         if not creds or not exe:
             return None
-        evt = event(etype, workspace, branch, data, source)
+        evt = event(etype, workspace, branch, data, source, ident)
         subject = "loops.evt." + evt["data"]["project"] + "." + etype
         spawn([exe, "pub", "--no-templates", "--jetstream", "-H", "Nats-Msg-Id:" + evt["id"], subject,
                json.dumps(evt, separators=(",", ":"))], env_for(creds))
