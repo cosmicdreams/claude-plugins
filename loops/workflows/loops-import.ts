@@ -29,7 +29,7 @@ const counts = Effect.map(loops(["status", "--json"]), (out) => {
 // so the question is asked once, and this workflow never waits for the answer.
 const T3_CLI = "__T3__";
 const Back = Schema.Struct({ unit: Schema.String, title: Schema.String, why: Schema.String, key: Schema.String,
-                             checkout: Schema.String, t3_project: Schema.String, new: Schema.Boolean });
+                             checkout: Schema.String, t3_project: Schema.String, new: Schema.Boolean, auto: Schema.Boolean });
 const startRework = (b: typeof Back.Type) =>
   Effect.tryPromise({
     try: () => new Promise<boolean>((resolve, reject) =>
@@ -50,12 +50,14 @@ const extra = (command: string, args: string[]) =>
     })));
 const startPickup = (n: typeof Next.Type) =>
   extra(T3_CLI, ["workflow", "start", "loops-pickup", "--key", n.key, "--input", JSON.stringify(n)]);
+const startAct = (n: typeof Next.Type) =>
+  extra(T3_CLI, ["workflow", "start", "loops-act", "--key", n.key, "--input", JSON.stringify(n)]);
 const lastJson = (out: string) => JSON.parse(out.trim().split("\n").pop() ?? "{}");
 const Published = Schema.Struct({ published: Schema.Number, failed: Schema.Array(Schema.String) });
 
 workflow(
   "loops-import",
-  { version: 6, payload: Tick, triggers: [every("5 minutes")], concurrency: 1 },
+  { version: 7, payload: Tick, triggers: [every("5 minutes")], concurrency: 1 },
   Effect.fn(function* () {
     yield* tags(["loops"]);
     const before = yield* step("count-before", { returns: Counts }, counts);
@@ -69,8 +71,15 @@ workflow(
       const started = yield* step(`start ${n.key}`, { returns: Extra }, startPickup(n));
       if (started.error) wrong.push(`start ${n.unit}`);
     }
+    // Next steps that are Loops' own, in projects that opted in: one loops-act run per agent, never waited for.
+    const act = yield* step("act", { returns: Extra }, extra(PYTHON, ["-I", LOOPS, "act"]));
+    if (act.error) wrong.push("act");
+    for (const n of act.next) {
+      const started = yield* step(`act on ${n.key}`, { returns: Extra }, startAct(n));
+      if (started.error) wrong.push(`act on ${n.unit}`);
+    }
     const back = yield* step("sent-back", { returns: Schema.Array(Back) }, Effect.map(loops(["rework"]), lastJson));
-    for (const b of back.filter((b) => b.new && b.t3_project)) {
+    for (const b of back.filter((b) => b.new && b.t3_project && !b.auto)) {
       yield* step(`ask about ${b.key}`, { returns: Schema.Boolean }, startRework(b));
     }
     const failed = wrong.length ? ` · failed: ${wrong.join(", ")}` : "";

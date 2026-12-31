@@ -87,6 +87,7 @@ body.picked .rings { max-height: 38vh; }
 .pills.filter { justify-content: flex-start; margin: 0 0 8px; }
 .filter .pill[aria-pressed="true"] { border-color: var(--soft); background: var(--line); }
 .others { margin-top: 8px; }
+.did { margin: 0; padding-left: 18px; font-size: 12px; color: var(--soft); max-height: 200px; overflow: auto; }
 .others summary { cursor: pointer; color: var(--soft); font-size: 12px; margin-bottom: 6px; }
 .next { margin-bottom: 12px; }
 .next-text { margin: 0 0 6px; font-weight: 600; }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attentionQueue, heldChip, liveState, projectCounts, refFromHash, ringCounts, stepList, unitHash } from "../dashboard/attention.js";
+import { attentionQueue, didTitle, heldChip, liveState, projectCounts, refFromHash, ringCounts, stepList, unitHash } from "../dashboard/attention.js";
 
 const NOW = Date.parse("2030-01-01T12:00:00Z");
 const ago = (s) => new Date(NOW - s * 1000).toISOString();
@@ -91,4 +91,8 @@ test("work per project: open units by loop, held and idle, merged left out, hidd
   assert.equal(text, "3 in the inner loop · 1 in the outer loop · 1 held · 1 idle");
   assert.equal(c.get("example").total, 1);
   assert.equal(c.get("quiet").text, "nothing in the loops");
+});
+
+test("the daily line counts what Loops did and dismissed", () => {
+  assert.equal(didTitle([{ text: "dismissed x: fixed" }, { text: "fixed y" }]), "Loops did 2 things today, 1 dismissed");
 });

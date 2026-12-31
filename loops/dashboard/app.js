@@ -1,7 +1,7 @@
 // Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
 // All text from events goes in with textContent, never as HTML.
 import { RINGS, drawFrame, el, fitRings, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
-import { attentionQueue, detectorChip, heldChip, liveState, projectCounts, refFromHash, ringCounts, stepList, unitHash, unplacedLine } from "./attention.js";
+import { attentionQueue, detectorChip, didTitle, heldChip, liveState, projectCounts, refFromHash, ringCounts, stepList, unitHash, unplacedLine } from "./attention.js";
 import { findStop, historyMissing, laps, replayFrames, stopOutcome, unitState } from "./path.js";
 
 const $ = (id) => document.getElementById(id);
@@ -507,6 +507,10 @@ function drawQueue(units) {
   others.hidden = !q.rest.length;
   $("queue-loops-title").textContent = `Loops has these (${q.rest.length})`;
   rest.textContent = q.mine.length ? "" : "Nothing needs you.";
+  const did = state.did || [];
+  $("did").hidden = !did.length;
+  $("did-title").textContent = didTitle(did);
+  $("did-list").replaceChildren(...did.map((e) => h("li", { text: e.text })));
 }
 
 function drawLive() {

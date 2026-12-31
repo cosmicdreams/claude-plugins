@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0
+
+- In projects listed under `act` in `loops.json`, Loops takes its own next steps: it drafts or dismisses an unwritten finding, removes a quiet branch whose work is merged or says what is left, clears a refused gate a newer commit passed, and gives an agent to a failed proof or a sent-back pull request without asking. One agent per project; after two failed tries (one for a proof) it asks you. One line a day says what it did.
+
 ## 0.6.0
 
 - The desktop widget and its app are gone, and so is `loops.py watch`. A new app named Loops sends the notifications under its own name, and a click opens the item in the dashboard. The old app must be removed by hand; see `macwidget/README.md`.
