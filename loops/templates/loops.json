@@ -147,7 +147,8 @@
     "_comment": "Outer-loop sources for loops.py sense. slack: [{workspace, channel, match}] read with agent-slack.",
     "slack": [],
     "ddev": true,
-    "health": true
+    "health": true,
+    "habits": true
   },
   "rework": {
     "_comment": "T3 project id for each project slug. With one, the rework question can start an agent there.",
@@ -174,6 +175,7 @@
   "detectors": {
     "mac/sense-slack": "Slack",
     "mac/sense-ddev": "DDEV logs",
-    "mac/sense-health": "Loop health"
+    "mac/sense-health": "Loop health",
+    "mac/sense-habits": "Repeated messages"
   }
 }

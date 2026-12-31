@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
+- A failure the base commit also has no longer holds a branch (`compare: "base"`), and an unreliable case can be set aside for at most 30 days (`quarantine`). A hold names the new failures and the next step.
+- An agent's merge needs the same proof as opening the pull request, for the exact commit GitHub will merge. `post_status.py` posts a passing proof as the `test-lab/proof` commit status.
+- Nightly loop health (`loop_health.py --all` and its workflow) reports failing, flaky, drifted and always-skipped tests on the target branch.
+- Quick checks, proofs and gate decisions report to the loops event bus; `enroll.py` reports a Codex hook that is out of date.
 - `assess-accessibility`: automatic reproduction. After the browser checks, `repro.py` runs each failing browser-check cause and each High pixel-contrast cause again with the same detector functions (`checks/repro.mjs`), only that check, on a fresh context and a settled page with the pointer parked, in each browser where it failed, up to two attempts, and records `checks/repro/<cause id>/repro.json` with the literal readings and before and after screenshots. A cause no browser reproduces becomes a lead, listed under "Did not reproduce" with its evidence; an inconclusive one stays, labelled. The benchmark gains two timing traps, and `benchmark.py` scores a run again after reproduction.
 - `assess-accessibility`: a confidence model. Each root cause gets `confidence` (high, medium, low) and a reason from its source, its reproduction, cross-browser agreement and the check's benchmark precision (`benchmark/precision.json`, written by `benchmark.py --write-precision`). It orders causes within a severity, puts low-confidence causes first in the expert guide's "Check the tool's findings", and shows in the report's root-cause detail.
 - `assess-accessibility`: the motion, flash and self-navigation checks run in Chromium only, because their readings do not depend on the browser engine and the six-second watch was the slowest check (6.6 s per page-state per browser). `run-meta.json` records `motionEngine`, the self-test expects the motion detectors there alone, `benchmark.py` scores them in that browser, and the report's Method says so.

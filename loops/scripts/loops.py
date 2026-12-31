@@ -9,12 +9,14 @@ Subcommands:
   status   replay the stream and print where every unit is; --json for machines, --write-kv for the widget
   show     print one unit, named by its reference, its dashboard address, its ticket key or its branch
   rework   what sent a unit back to Edit: failed checks, reviewers' words and the checkout to fix it in
+  week     four numbers: first-try proofs, refusals, signal to merge, and how often you stepped in
   serve-gate  answer loops.gate.*.pr.requested by running the configured decider once per request
   dashboard   serve the read-only dashboard on 127.0.0.1:4280; --url prints the address with its token
 
 Events use CloudEvents field names in plain JSON. Nothing here knows about any agent tool.
 """
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -466,11 +468,19 @@ def import_slack(source, since, known, runner=None):
     return events
 
 
-ERROR_LINE = re.compile(r"PHP (?:Fatal|Parse) error|Uncaught |\bFATAL\b|\[(?:error|crit|alert|emerg)\]", re.IGNORECASE)
+ERROR_LINE = re.compile(r"PHP (?:Fatal|Parse) error|Uncaught |\bFATAL\b|\[(?:\w+:)?(?:error|crit|alert|emerg)\]", re.IGNORECASE)
+
+
+def error_text(line):
+    """The error itself. PHP and the web server each log the same one, with different words around it."""
+    found = re.search(r"PHP (?:Fatal|Parse) error:.*|Uncaught .*", line, re.IGNORECASE)
+    if found:
+        return re.split(r"\\n|\s+in /", re.sub(r"\s+", " ", found.group(0)), maxsplit=1)[0]
+    return re.sub(r"^(?:\[[^\]]*\]\s*|\d\S*\s+)+", "", line).strip() or line
 
 
 def fingerprint(line):
-    line = re.sub(r"^\S+\s+\S+\s+", "", line)  # drop the timestamp
+    line = error_text(line)
     return hashlib.sha256(re.sub(r"\d+", "N", re.sub(r"/[\w./-]+", "/P", line)).encode()).hexdigest()[:12]
 
 
@@ -497,8 +507,62 @@ def import_ddev(workspaces, runner=None):
                 continue
             seen.add(mark)
             events.append(make_event("signal.received", "ddev:%s:%s" % (site["name"], mark), owner["slug"],
-                                     {"title": "DDEV " + site["name"] + ": " + first_line(re.sub(r"^\S+\s+\S+\s+", "", line)),
+                                     {"title": "DDEV " + site["name"] + ": " + first_line(error_text(line)),
                                       "detail": line[:300], "via": "ddev"}, "mac/sense-ddev", day))
+    return events
+
+
+T3_DB = HOME / ".t3/userdata/statev2.sqlite"
+HABITS = {  # what a person types when an agent made them step in; the words are matched here and never stored
+    "correction": ("You corrected an agent", r"\b(that'?s not|not what i|did you forget|you (forgot|missed|didn'?t|ignored)|"
+                   r"why did you|i (already )?(said|told you|asked)|stop (doing|asking)|incorrect)\b"),
+    "status": ("You asked an agent for its status", r"\b(are you (done|still|finished)|still (working|running)|"
+               r"what'?s (left|next|the (state|status))|where are we|status\?|progress\?|update\?)"),
+    "plain words": ("You asked an agent to explain itself", r"\b(plain (english|language|words)|don'?t understand|"
+                    r"what do you mean|what does .{0,40} mean|confus(ed|ing)|simpler|jargon)\b"),
+}
+HABIT_THREADS = 5  # in one week; fewer is one bad conversation, not a habit
+
+
+def typed_messages(since, path=None):
+    """(thread, thread name, seconds, text) for each message a person typed in T3 Code. Read only, on this machine."""
+    import sqlite3
+    path = Path(path or T3_DB)
+    if not path.exists():
+        raise OSError("no T3 history at " + str(path))
+    start = dt.datetime.fromtimestamp(since, dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    try:
+        with contextlib.closing(sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(str(path)), uri=True, timeout=20)) as db:
+            rows = db.execute("select m.thread_id, coalesce(t.title, ''), m.created_at, m.payload_json from "
+                              "orchestration_v2_projection_messages m left join orchestration_v2_projection_threads t "
+                              "on t.thread_id = m.thread_id where m.role = 'user' and m.created_at >= ? order by m.created_at",
+                              (start,)).fetchall()
+    except sqlite3.Error as exc:
+        raise OSError("T3 history could not be read: %s" % exc)
+    out = []
+    for thread, name, when, payload in rows:
+        data = json.loads(payload)
+        if data.get("createdBy") == "user" and data.get("creationSource") in ("web", "desktop", "mobile"):
+            out.append((thread, name, iso(when).timestamp(), data.get("text") or ""))
+    return out
+
+
+def import_habits(now=None, path=None):
+    """One signal a week for each kind of message that keeps coming back in different threads: counts and thread names."""
+    now = now or time.time()
+    messages = typed_messages(now - 7 * 86400, path)
+    week = "%d-W%02d" % dt.datetime.fromtimestamp(now, dt.timezone.utc).isocalendar()[:2]
+    events = []
+    for kind, (title, pattern) in HABITS.items():
+        found = {}
+        for thread, name, _, text in messages:
+            if len(text) < 1200 and re.search(pattern, text, re.IGNORECASE):  # longer ones are pastes and briefs
+                found[thread] = clean(name)[:60] or "untitled"
+        if len(found) >= HABIT_THREADS:
+            events.append(make_event("signal.received", "habit:%s:%s" % (slug(kind), week), "claude-plugins",
+                                     {"title": "%s in %d threads in a week" % (title, len(found)), "via": "habits",
+                                      "detail": ", ".join(sorted(found.values()))[:300]},
+                                     "mac/sense-habits", now, ident="habit|%s|%s" % (kind, week)))
     return events
 
 
@@ -652,7 +716,8 @@ def reduce(events, config, now=None):
         number = re.match(r"[a-z]+/(\d+)\b", data.get("branch") or "")  # fix/181-title: the branch names its issue
         return (canon.get((project, data.get("branch"))) if data.get("branch") else None) \
             or canon.get((project, "signal:" + str(subject))) \
-            or (number and canon.get((project, "issue:" + number.group(1)))) or subject
+            or (number and (canon.get((project, "issue:" + number.group(1)))
+                            or canon.get((data.get("parent"), "issue:" + number.group(1))))) or subject
 
     accepted = []  # what the rings used, so Recent never disagrees with them
     dismissed = []  # the detector of each signal a diagnosis dismissed
@@ -1007,14 +1072,15 @@ def outer_units(state):
     names = [s["id"] for s in steps_config()["loops"]["outer"]]
     out = []
     for unit in state["units"]:
-        if unit.get("loop") != "outer" or unit.get("origin_source") != "mac/sense-health":
+        if unit.get("loop") != "outer" or unit.get("origin_source") not in ("mac/sense-health", "mac/sense-habits"):
             continue
         step = names[unit["step"]] if unit["step"] < len(names) else ""
-        need = {"sense": "diagnose", "diagnose": "decide"}.get(step)
+        habit = unit["origin_source"] == "mac/sense-habits"  # counted already: there is nothing to diagnose
+        need = {"sense": "decide" if habit else "diagnose", "diagnose": "decide"}.get(step)
         if need:
             ref = next((h.get("ref") for h in unit["history"] if h["type"] == "signal.received"), "")
             out.append({"subject": unit["unit"], "need": need, "project": unit["project"],
-                        "title": unit.get("title") or unit["unit"], "ref": ref})
+                        "title": unit.get("title") or unit["unit"], "ref": ref, "habit": habit, "since": unit["since"]})
     return out
 
 
@@ -1054,6 +1120,14 @@ def tracker_for(name):
 
 def draft_ticket(unit):
     """The ticket as it would be filed, in words a client can read. Nothing here names a folder on this machine."""
+    if unit.get("habit"):  # the tracker is public, so no thread names
+        tracker = tracker_for(unit["project"])
+        body = ("%s.\n\nThat many different threads means the agents' instructions or checks are missing something, not that one "
+                "conversation went badly.\n\nDone when the cause is named and a check or an instruction prevents it, and the count "
+                "falls the week after. The dashboard lists the threads." % clean(unit["title"]))
+        return {"subject": unit["subject"], "project": unit["project"], "title": clean(unit["title"])[:200], "body": body,
+                "where": "GitHub " + tracker["repo"] if tracker["kind"] == "github" else "Jira " + tracker["space"],
+                "priority": "P2", "tracker": tracker}
     data, failing = health_report(unit["ref"]) or {}, []
     for check in data.get("checks") or []:
         bad = [s for s in check.get("statuses") or [] if s != "PASS"]
@@ -1111,8 +1185,12 @@ def outer_step(action, subject, priority=None, runner=None, state=None):
     if action == "dismiss":
         send("signal.dismissed", detail="you dismissed it")
         return {"subject": subject, "disposition": "dismiss", "detail": "you dismissed it"}
-    failing = health_failures(unit["ref"])
-    stale = outdated(Path(unit["ref"] or "/nonexistent") / "report.json")
+    if unit["habit"]:
+        failing = [unit["title"]]
+        stale = "older than two weeks" if time.time() - (seconds(unit["since"]) or 0) > 14 * 86400 else ""
+    else:
+        failing = health_failures(unit["ref"])
+        stale = outdated(Path(unit["ref"] or "/nonexistent") / "report.json")
     if not failing or stale:  # checked again before filing: the answer may have taken hours
         reason = "report gone" if failing is None else stale or "every check passes now"
         send("signal.dismissed", detail=reason)
@@ -1145,6 +1223,70 @@ def approval_report(drafts):
     path = STATE / "approvals.md"
     write_private(path, "\n".join(lines))
     return str(path)
+
+
+def middle(values):
+    values = sorted(values)
+    half = len(values) // 2
+    return None if not values else values[half] if len(values) % 2 else (values[half - 1] + values[half]) / 2
+
+
+def week_numbers(events, messages, now=None, days=7):
+    """Four numbers about the loops. `messages` starts early enough to know which threads are older than the window."""
+    now = now or time.time()
+    start = now - days * 86400
+    events = sorted(one_proof_per_receipt(events), key=moment)
+    place = lambda e: ((e.get("data") or {}).get("project"), (e.get("data") or {}).get("branch"))
+    first, allowed, refused, signals, merged = {}, set(), [], {}, []
+    for e in events:
+        data, etype = e.get("data") or {}, e["type"]
+        if etype == "proof.finished" and data.get("branch"):
+            first.setdefault(place(e), e)
+        elif etype == "pr.allowed" and data.get("sha"):
+            allowed.add((place(e), data["sha"]))
+        elif etype == "pr.refused" and moment(e) >= start:
+            refused.append(e)
+        elif etype == "signal.received":
+            signals.setdefault(e["subject"], moment(e))
+        elif etype == "ticket.created" and data.get("signal") in signals:
+            signals.setdefault(data.get("key"), signals[data["signal"]])
+            if "#" in str(data.get("key")):  # a branch names a GitHub issue by its number: fix/181-title
+                signals.setdefault((data.get("project"), data["key"].rpartition("#")[2]), signals[data["signal"]])
+        elif etype == "pr.merged" and moment(e) >= start:
+            number = None if data.get("key") else re.match(r"[a-z]+/(\d+)\b", data.get("branch") or "")
+            began = signals.get(data.get("key")) or signals.get(e["subject"]) \
+                or (number and (signals.get((data.get("project"), number.group(1)))
+                                or signals.get((data.get("parent"), number.group(1)))))  # filed for the whole workspace
+            if began:
+                merged.append(moment(e) - began)
+    tried = [e for e in first.values() if moment(e) >= start]
+    good = [e for e in tried if not e["data"].get("held")]
+    same = [e for e in refused if (place(e), e["data"].get("sha")) in allowed]
+    seen, follow = set(), {}
+    for thread, _, when, _ in messages:
+        if thread in seen and when >= start:
+            follow[thread] = follow.get(thread, 0) + 1
+        seen.add(thread)
+    return {"days": days,
+            "proofs": {"branches": len(tried), "passed_first_try": len(good)},
+            "refusals": {"count": len(refused), "same_commit_later_allowed": len(same)},
+            "signal_to_merge_hours": {"merged": len(merged), "middle": round(middle(merged) / 3600, 1) if merged else None},
+            "stepped_in": {"messages": sum(follow.values()), "threads": len(follow), "middle": middle(follow.values())}}
+
+
+def week_text(n):
+    p, r, s, f = n["proofs"], n["refusals"], n["signal_to_merge_hours"], n["stepped_in"]
+    return "\n".join([
+        "First-try proofs: %s" % ("%d of %d branches passed" % (p["passed_first_try"], p["branches"]) if p["branches"] else "no branch was proven"),
+        "Refusals: %d, of which %d were for a commit later allowed unchanged" % (r["count"], r["same_commit_later_allowed"]),
+        "Signal to merge: %s" % ("%s hours in the middle, %d merged" % (s["middle"], s["merged"]) if s["merged"] else "nothing that began as a signal merged"),
+        "You stepped in: %d follow-up messages in %d threads%s" % (f["messages"], f["threads"], ", %g in the middle thread" % f["middle"] if f["threads"] else "")])
+
+
+def cmd_week(args):
+    config = steps_config()
+    numbers = week_numbers(carve(replay(), config), typed_messages(time.time() - (args.days + 30) * 86400), days=args.days)
+    print(json.dumps(numbers) if args.json else week_text(numbers))
 
 
 def cmd_outer(args):
@@ -1211,6 +1353,8 @@ def cmd_sense(args):
         jobs.append(("mac/sense-ddev", lambda: import_ddev(mine)))
     if sense.get("health", True):
         jobs += [("mac/sense-health", lambda p=p: import_health(p, since)) for p in mine]
+    if sense.get("habits", True):
+        jobs.append(("mac/sense-habits", import_habits))
     found, runs = run_sources(jobs)
     failed = [r["data"]["error"] for r in runs if r["data"]["failed"]]
     fresh = [e for e in found if e["id"] not in known_ids]
@@ -1400,7 +1544,8 @@ def cmd_serve_gate(args):
 
 # ---------- detectors (outer loop sources) ----------
 
-DETECTORS = {"mac/sense-slack": "Slack", "mac/sense-ddev": "DDEV logs", "mac/sense-health": "Loop health"}
+DETECTORS = {"mac/sense-slack": "Slack", "mac/sense-ddev": "DDEV logs", "mac/sense-health": "Loop health",
+             "mac/sense-habits": "Repeated messages"}
 SOURCE_TICKS = 3  # a source that has not run for this many of its intervals counts as failed
 
 
@@ -1436,7 +1581,8 @@ def detectors(events, config, state, health=()):
             if not row["last"] or moment(event) > moment({"time": row["last"]}):
                 row["last"] = event.get("time", "")
     on = {"mac/sense-slack": bool(sense.get("slack")), "mac/sense-ddev": sense.get("ddev", True) and bool(sense),
-          "mac/sense-health": sense.get("health", True) and bool(sense)}
+          "mac/sense-health": sense.get("health", True) and bool(sense),
+          "mac/sense-habits": sense.get("habits", True) and bool(sense)}
     names = dict(DETECTORS, **(config.get("detectors") or {}))
     runs = {h["source"]: h for h in health}
     out = []
@@ -1731,12 +1877,15 @@ def main(argv=None):
     outer.add_argument("action", choices=["list", "diagnose", "drafts", "create", "dismiss"])
     outer.add_argument("subject", nargs="?")
     outer.add_argument("--priority")
+    week = sub.add_parser("week", help="four numbers about the last seven days")
+    week.add_argument("--days", type=int, default=7)
+    week.add_argument("--json", action="store_true")
     sense = sub.add_parser("sense")
     sense.add_argument("--days", type=int, default=2)
     sense.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
-        {"setup": setup, "rework": cmd_rework, "streams": cmd_streams, "install-workflows": install_workflows, "outer": cmd_outer, "emit": cmd_emit, "import": cmd_import,
+        {"setup": setup, "week": cmd_week, "rework": cmd_rework, "streams": cmd_streams, "install-workflows": install_workflows, "outer": cmd_outer, "emit": cmd_emit, "import": cmd_import,
          "status": cmd_status, "show": cmd_show, "serve-gate": cmd_serve_gate, "sense": cmd_sense, "watch": cmd_watch,
          "dashboard": cmd_dashboard}[args.cmd](args)
     except LoopsError as exc:

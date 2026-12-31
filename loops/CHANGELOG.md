@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- History is kept for 190 days. Source runs go to their own stream, last run only; `loops.py streams` lengthens an older history without touching anything else.
+- A failed check, a merge conflict or an unanswered comment sends work back to Edit. `loops.py rework` prints what to fix, and the `loops-rework` workflow asks before it starts an agent.
+- Findings become ticket drafts on one page; `loops-outer` asks about them once a day and files only approved ones, in the project's official tracker.
+- Health findings expire after three days. One PHP error logged twice is one signal, and web server errors are recognised.
+- New: a signal when the same kind of correction comes back in five threads in a week, and `loops.py week` with four numbers.
+- The menu bar app no longer holds a processor core after its connection to the bus ends.
+
 ## 0.3.0
 
 - Dashboard: `loops.py dashboard` serves a read-only view at 127.0.0.1:4280, live over Server-Sent Events, started at login by setup. Token cookie, host and origin checks, strict Content Security Policy.

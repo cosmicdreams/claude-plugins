@@ -117,7 +117,8 @@ final class Feeder: ObservableObject {
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         out.fileHandleForReading.readabilityHandler = { h in
-            if h.availableData.isEmpty { return }
+            // End of file stays readable, so a handler left in place runs forever and holds a processor core.
+            if h.availableData.isEmpty { h.readabilityHandler = nil; return }
             Task { @MainActor in self.soon() }
         }
         p.terminationHandler = { _ in
