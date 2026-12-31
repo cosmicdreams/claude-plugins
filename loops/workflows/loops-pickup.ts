@@ -31,7 +31,7 @@ const begin = (unit: string) =>
 
 workflow(
   "loops-pickup",
-  { version: 1, payload: Next, triggers: [] },
+  { version: 1, payload: Next, triggers: [], concurrency: 8 },
   Effect.fn(function* (next: typeof Next.Type) {
     yield* tags(["loops", "pickup"]);
     yield* title(`Picking up ${next.unit}: ${next.title}`);

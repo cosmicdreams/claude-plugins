@@ -23,7 +23,7 @@ const Result = Schema.Record(Schema.String, Schema.Unknown);
 
 workflow(
   "loops-ticket",
-  { version: 1, payload: Asked, triggers: [] },
+  { version: 1, payload: Asked, triggers: [], concurrency: 8 },
   Effect.fn(function* (d: typeof Asked.Type) {
     yield* tags(["loops", "outer-loop"]);
     yield* title(`Ticket for ${d.project}: ${d.title}`.slice(0, 200));

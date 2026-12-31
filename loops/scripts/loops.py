@@ -818,9 +818,6 @@ def reduce(events, config, now=None):
             unit["history"] = unit["history"][-HISTORY:]
         if etype == "unit.prioritized":
             unit["priority"] = data.get("priority") or data.get("detail") or ""
-        if etype == "unit.picked":
-            # Loops started it, so it holds the project's one place, whatever other branches appear for it later.
-            unit["by_loops"] = bool(unit.get("by_loops")) or event.get("source") == PICKUP_SOURCE
         if etype == "proof.finished":
             unit["proof"] = {"time": event.get("time"), "status": data.get("status") or data.get("detail") or "",
                              "held": bool(data.get("held")), "sha": data.get("sha") or ""}
@@ -1648,14 +1645,30 @@ def changed_since_yes(key, issue):
     return True
 
 
-def finished(unit, repo, runner):
-    """Whether GitHub has this work's pull request as merged or closed. Asked there, because the importer looks back two
-    days only, and a merge it missed would hold the project for good."""
-    branch = unit["refs"].get("branch")
-    found = json.loads(runner(["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
-                               "--json", "state,isCrossRepository"])) if branch else []
+def claims():
+    """{project: the ticket Loops works on there}. Only Loops writes this file: events come from every branch and
+    importer, so they cannot say whose turn it is."""
+    return load_json(STATE / "claims.json", {})
+
+
+def claim(name, value):
+    held = dict(claims(), **{name: value})
+    write_private(STATE / "claims.json", json.dumps({k: v for k, v in held.items() if v}, indent=2) + "\n")
+
+
+def place_free(name, repo, runner):
+    """Whether this project may start another ticket. GitHub says when the last one's pull request was merged or closed:
+    the importer looks back two days only, and a merge it missed would hold the project for good."""
+    mine = claims().get(name)
+    if not mine:
+        return True
+    found = json.loads(runner(["gh", "pr", "list", "--repo", repo, "--head", mine["branch"], "--state", "all",
+                               "--json", "state,isCrossRepository"]))
     found = [p for p in found if not p["isCrossRepository"]]  # a stranger's fork can use the same branch name
-    return bool(found) and all(p["state"] != "OPEN" for p in found)
+    if not found or any(p["state"] == "OPEN" for p in found):
+        return False
+    claim(name, None)
+    return True
 
 
 def pickup_queue(units, name, priorities, repo, runner):
@@ -1664,7 +1677,7 @@ def pickup_queue(units, name, priorities, repo, runner):
     mine = [u for u in units if u["project"] == name]
     ready = [u for u in mine if u["last"] == "unit.prioritized" and approved_priority(u.get("key")) in priorities
              and re.fullmatch(re.escape(name) + r"#\d+", str(u.get("key")))]
-    if ready and any(u.get("by_loops") and u["last"] != "pr.merged" and not finished(u, repo, runner) for u in mine):
+    if ready and not place_free(name, repo, runner):
         return []
     return sorted(ready, key=lambda u: (approved_priority(u["key"]), seconds(u["since"]) or 0, int(u["key"].rpartition("#")[2])))
 
@@ -1703,6 +1716,7 @@ def next_pickups(units, runner=None):
                 wrong.append("%s cannot be read, so it was passed over: %s" % (unit["key"], clean(error)[:100]))
                 continue
             if not why:
+                wrong.append("%s is ready and has not started; see the loops-pickup and loops-import runs in T3" % unit["key"])
                 out.append({"unit": unit["key"], "title": clean(issue["title"])[:120],
                             "key": "pickup-%s-%s" % (slug(unit["key"]), dt.datetime.now().strftime("%Y%m%d"))})
                 break
@@ -1786,21 +1800,27 @@ def start_pickup(ref, units, runner=None):
     tree = Path(home["reference"]).parent / branch.partition("/")[2]
     held = worktree_branches(home).get(branch)
     check_rule(home["workspace"], branch, rule)
-    ours = unit.get("by_loops") and unit["refs"].get("branch") == branch  # started before: the same work goes on
+    mine = claims().get(unit["project"]) or {}
+    ours = (mine.get("key"), mine.get("branch")) == (ref, branch)  # started before: the same work goes on
     require(ours or unit in pickup_queue(units, unit["project"], config.get("priorities") or PICKUP_PRIORITIES, home["repo"], runner),
             "not started: it is not waiting at Prioritize, or another ticket is under way")
     require(not held or Path(held[0]).resolve() == tree.resolve(), "not started: %s is checked out somewhere else" % branch)
+    git_main = lambda *argv: runner(["git", "-C", home["reference"], *argv])
     if not held:
-        runner(["git", "-C", home["reference"], "fetch", "--quiet", "origin", base])
-        runner(["git", "-C", home["reference"], "worktree", "add", str(tree), "-b", branch, "--no-track", "origin/" + base])
+        git_main("fetch", "--quiet", "origin", base)
+        git_main("worktree", "add", str(tree), "-b", branch, "--no-track", "origin/" + base)
     try:
+        if not ours:
+            claim(unit["project"], {"key": ref, "branch": branch, "since": time.time()})
         # The importer names a pick-up the same way, so seeing the new checkout later is not a second one.
         publish(make_event("unit.picked", ref, unit["project"], {"key": ref, "branch": branch, "title": issue["title"], "ref": str(tree)},
                            PICKUP_SOURCE, ident="picked|%s|%s" % (unit["project"], branch)))
     except Exception:
         if not held:  # left behind, the new checkout would look like someone else's pick-up; git refuses if it holds work
-            runner(["git", "-C", home["reference"], "worktree", "remove", str(tree)])
-            runner(["git", "-C", home["reference"], "branch", "-d", branch])
+            git_main("worktree", "remove", str(tree))
+            git_main("branch", "-D", branch)  # made above, seconds ago
+        if not ours:
+            claim(unit["project"], None)
         raise
     enroll_branch(home["workspace"], branch, tree, base, rule)
     return {"unit": ref, "title": clean(issue["title"])[:120], "checkout": str(tree), "branch": branch,
@@ -1808,12 +1828,12 @@ def start_pickup(ref, units, runner=None):
 
 
 def stuck_pickups(units, now=None):
-    """Work Loops started that has gone quiet without a pull request, worded like a question so it is said like one."""
-    now = now or time.time()
-    return [{"runId": "stuck", "name": u["unit"], "kind": "stuck", "request": {
-                "title": "%s was started and has no pull request. Finish it, or let it go: loops.py pickup %s --drop" % (u["unit"], u["unit"])}}
-            for u in units if u.get("by_loops") and u["loop"] == "inner" and not u["refs"].get("pr")
-            and now - (seconds(u["active"]) or now) > STUCK_AFTER]
+    """Work Loops started that has gone hours without a pull request, worded like a question so it is said like one."""
+    now, known = now or time.time(), {u.get("key"): u for u in units}
+    opened = lambda c: any(h["type"] == "pr.opened" and h["branch"] == c["branch"] for h in (known.get(c["key"]) or {}).get("history", []))
+    return [{"runId": "stuck", "name": c["key"], "kind": "stuck", "request": {
+                "title": "%s was started and has no pull request. Finish it, or let it go: loops.py pickup %s --drop" % (c["key"], c["key"])}}
+            for c in claims().values() if now - c["since"] > STUCK_AFTER and not opened(c)]
 
 
 def unapproved(units, runner=None):
@@ -1879,10 +1899,13 @@ def pickup(args):
             args.ref, unit["priority"], quoted(issue), args.ref, seen))
         return
     if args.drop:
-        unit = next((u for u in state["units"] if u.get("key") == args.ref and (u.get("by_loops") or u["last"] == "unit.prioritized")), None)
-        require(unit, "%s is not waiting at Prioritize, and Loops did not start it" % args.ref)
-        publish(make_event("unit.closed", args.ref, unit["project"], {"key": args.ref, "branch": unit["refs"].get("branch"),
+        name = next((n for n, c in claims().items() if c["key"] == args.ref), None)
+        waits = next((u["project"] for u in state["units"] if u.get("key") == args.ref and u["last"] == "unit.prioritized"), None)
+        require(name or waits, "%s is not waiting at Prioritize, and Loops did not start it" % args.ref)
+        publish(make_event("unit.closed", args.ref, name or waits, {"key": args.ref, "branch": (claims().get(name) or {}).get("branch"),
                                                                       "detail": "you let it go"}, PICKUP_SOURCE))
+        if name:
+            claim(name, None)
         print(json.dumps({"dropped": args.ref}))
         return
     if args.ref:
@@ -1911,11 +1934,11 @@ def remind(questions, told, now=None):
     """(what to say, the new record). Each open question is said once, then every two hours, in the daytime only."""
     now = now or time.time()
     mine = {q["runId"] + "|" + q["name"]: q for q in questions if q.get("kind") in QUESTIONS}
-    told = {k: v for k, v in told.items() if k in mine}  # answered ones are forgotten
+    every = lambda k: 24 * 3600 if k.startswith("trouble|") else REMIND_EVERY  # news, not a question: once a day
+    told = {k: v for k, v in told.items() if k in mine or now - v < every(k)}  # one failed look is not an answer
     if not REMIND_HOURS[0] <= dt.datetime.fromtimestamp(now).hour < REMIND_HOURS[1]:
         return [], told
-    every = lambda q: 24 * 3600 if q["kind"] == "trouble" else REMIND_EVERY  # news, not a question: once a day
-    due = [k for k in mine if now - told.get(k, 0) >= every(mine[k])]
+    due = [k for k in mine if now - told.get(k, 0) >= every(k)]
     return [(mine[k].get("request") or {}).get("title") or mine[k]["name"] for k in due], dict(told, **{k: now for k in due})
 
 

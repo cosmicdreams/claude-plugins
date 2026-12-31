@@ -111,6 +111,7 @@ class PickupTests(unittest.TestCase):
         self.events.append(ev("pr.opened", "acme:" + made["branch"], now + 1, branch=made["branch"]))
         self.assertEqual(self.next(), [])
         self.events.append(ev("pr.merged", "acme:" + made["branch"], now + 2, branch=made["branch"]))
+        self.pulls[made["branch"]] = ["MERGED"]
         self.assertEqual(self.next(), ["acme#2"])
 
     def test_starting_twice_is_one_pick_up_with_the_same_brief(self):
@@ -209,6 +210,14 @@ class PickupTests(unittest.TestCase):
             loops.start_pickup("acme#1", self.units(), self.runner)
         self.assertEqual(trees(), ["*", "main"])
         self.assertEqual(self.next(), ["acme#1"])
+        # The same with a local main that is behind, as it usually is.
+        for argv in (["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "chore: newer"],
+                     ["push", "-q", "origin", "main"], ["reset", "-q", "--hard", "HEAD~1"]):
+            subprocess.run(["git", *argv], cwd=self.main, check=True, capture_output=True)
+        with mock.patch.object(loops, "publish", mock.Mock(side_effect=loops.LoopsError("no bus"))), \
+                self.assertRaisesRegex(loops.LoopsError, "no bus"):
+            loops.start_pickup("acme#1", self.units(), self.runner)
+        self.assertEqual(trees(), ["*", "main"])
 
     def test_other_checks_in_the_gate_refuse_the_start(self):
         self.events += ticket(1, 100)
@@ -228,9 +237,11 @@ class PickupTests(unittest.TestCase):
     def test_a_second_branch_does_not_free_the_place_and_a_missed_merge_does(self):
         self.events += ticket(1, 100) + ticket(2, 200)
         made = loops.start_pickup("acme#1", self.units(), self.runner)
-        self.events.append(ev("unit.picked", "acme#1", loops.time.time() + 1, key="acme#1", branch="fix/1-other"))
+        at = loops.time.time()
+        self.pulls["fix/1-other"] = ["MERGED"]
+        self.events += [ev("unit.picked", "acme#1", at + 1, key="acme#1", branch="fix/1-other"),
+                        ev("pr.merged", "acme#1", at + 2, key="acme#1", branch="fix/1-other")]
         self.assertEqual(self.next(), [])
-        self.events.pop()
         self.pulls[made["branch"]] = ["OPEN"]
         self.assertEqual(self.next(), [])
         self.pulls[made["branch"]] = ["*CLOSED"]  # from a fork
@@ -244,6 +255,7 @@ class PickupTests(unittest.TestCase):
         self.config["pickup"]["projects"] = {"mistyped": {}, **self.config["pickup"]["projects"]}
         ready, wrong = loops.next_pickups(self.units(), self.runner)
         self.assertEqual([r["unit"] for r in ready], ["acme#2"])
+        self.assertIn("acme#2 is ready and has not started", wrong.pop())
         self.assertEqual((len(wrong), "mistyped" in wrong[0], "acme#1" in wrong[1]), (2, True, True))
         self.config["pickup"]["models"] = []
         self.assertIn("no model", loops.next_pickups(self.units(), self.runner)[1][1])
@@ -304,6 +316,7 @@ class QuestionTests(unittest.TestCase):
         self.assertEqual(loops.remind([self.ASK], told, self.at(10))[0], [])
         self.assertEqual(loops.remind([self.ASK], told, self.at(11))[0], ["File it?"])
         self.assertEqual(loops.remind([], told, self.at(11)), ([], {}))
+        self.assertEqual(loops.remind([self.ASK], loops.remind([], told, self.at(10))[1], self.at(10))[0], [])  # one failed look
 
     def test_nothing_is_said_at_night_and_it_is_said_in_the_morning(self):
         say, told = loops.remind([self.ASK], {}, self.at(3))
@@ -318,7 +331,7 @@ class QuestionTests(unittest.TestCase):
 
 class TicketGateTests(unittest.TestCase):
     def refused(self, command, cwd="/tmp/acme/worktrees/x", tool="Bash", **given):
-        listed = {"acme": (Path("/tmp/acme").resolve(), "example/acme")}
+        listed = {"acme": (Path("/tmp/acme").resolve(), "example/acme", "p1")}
         with mock.patch.object(ticket_gate, "listed", lambda: listed):
             return bool(ticket_gate.refusal({"tool_name": tool, "cwd": cwd, "tool_input": dict(given, command=command)}))
 
@@ -348,7 +361,7 @@ class TicketGateTests(unittest.TestCase):
     def test_the_hook_exits_2_with_the_way_through_and_passes_what_it_cannot_read(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            (tmp / "loops.json").write_text(json.dumps({"pickup": {"projects": {"acme": {}}}}))
+            (tmp / "loops.json").write_text(json.dumps({"pickup": {"projects": {"acme": {"t3_project": "p1"}}}}))
             (tmp / "projects.json").write_text(json.dumps({str(tmp / "acme"): {"repo": "example/acme"}}))
             (tmp / "acme").mkdir()
             run = lambda text: subprocess.run([sys.executable, "-I", ticket_gate.__file__], input=text, capture_output=True, text=True,
@@ -358,6 +371,11 @@ class TicketGateTests(unittest.TestCase):
             self.assertEqual(out.returncode, 2)
             self.assertIn("--project acme", out.stderr)
             self.assertEqual(run("not json").returncode, 0)
+            for project, code in (("p1", 2), ("p2", 0)):
+                event = {"tool_name": "mcp__t3-code__create_issue", "cwd": str(tmp), "tool_input": {"projectId": project}}
+                self.assertEqual(run(json.dumps(event)).returncode, code)
+            for command in ("\n" * 50000 + "ls", '"$(' * 5000):
+                self.assertEqual(run(json.dumps({"tool_name": "Bash", "cwd": str(tmp), "tool_input": {"command": command}})).returncode, 0)
 
 
 if __name__ == "__main__":
