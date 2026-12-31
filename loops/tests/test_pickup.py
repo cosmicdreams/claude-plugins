@@ -102,6 +102,7 @@ class PickupTests(unittest.TestCase):
         self.assertTrue((Path(made["checkout"]) / ".git").exists())
         self.assertIn(made["branch"], json.loads(self.policy.read_text())[str(self.tmp / "acme")]["branches"])
         self.assertIn("  | Done when: it stays gone.", made["brief"])
+        self.assertIn("pull_request_create with head %s, base main" % made["branch"], made["brief"])
         unit = next(u for u in self.units() if u["unit"] == "acme#1")
         self.assertEqual((unit["loop"], unit["step"], unit["refs"]["branch"]), ("inner", 0, made["branch"]))
         self.assertEqual(self.next(), [])
@@ -340,7 +341,8 @@ class TicketGateTests(unittest.TestCase):
                         "GH_TOKEN=x /opt/homebrew/bin/gh issue create", "gh issue \\\n create", "echo a\ngh issue create -t x",
                         "gh issue create --body \"$(cat <<'EOF'\nit's here\nEOF\n)\"",
                         'url="$(gh issue create -t x)"', "url=$(gh issue create -t x)", 'url="`gh issue create -t x`"', "url=`gh issue create`",
-                        'echo "$(echo "$(gh issue create -t x)")"', "gh -R example/acme issue create", "gh --repo example/acme issue create",
+                        'echo "$(echo "$(gh issue create -t x)")"', "gh -R example/acme issue create", "rtk gh issue create -t x", "rtk bypass gh issue create",
+                        "gh --repo example/acme issue create",
                         "# don't forget\ngh issue create -t x", "echo a # it's\ngh issue create"):
             self.assertTrue(self.refused(command), command)
         self.assertTrue(self.refused("", tool="mcp__t3-code__create_issue"))

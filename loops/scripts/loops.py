@@ -1775,8 +1775,9 @@ def pickup_brief(issue, checkout, branch, base, repo, proof):
         "- Commit with a Conventional Commits message that names #%d. Then run the proof from the checkout:" % n,
         "  " + proof,
         "- If the proof fails twice for the same reason, stop and report it. Never change the checks to pass.",
-        "- When it passes, push the branch. Write the pull request's body to a file outside the checkout, with "
-        "\"Closes #%d\" in it, and run, from the checkout:" % n,
+        "- When it passes, push the branch and open the pull request, with \"Closes #%d\" in its body. Use T3's tool" % n,
+        "  pull_request_create with head %s, base %s. Without that tool, write the body to a file outside the checkout and "
+        "run this from the checkout, as one command on its own:" % (branch, base),
         "  gh pr create --repo %s --head %s --base %s --title \"<title>\" --body-file <file>" % (repo, branch, base),
         "- Do not merge, force-push, comment on GitHub, change the live copy of Loops, or touch another checkout.",
         "- The repository may be public: no client names, project keys, site names or log text.",

@@ -13,7 +13,7 @@ import sys
 LOOPS = Path(os.environ.get("LOOPS_CONFIG", Path.home() / ".config/loops")) / "loops.json"
 PROJECTS = Path(os.environ.get("TESTLAB_PROJECTS", Path.home() / ".config/test-lab/projects.json"))
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", re.DOTALL | re.MULTILINE)
-CREATE = re.compile(r"(?:^|[;&|({\n]|\b(?:then|do|else|time|env|command)\b)\s*(?:\w+=\S*\s+)*(?:\S*/)?"
+CREATE = re.compile(r"(?:^|[;&|({\n]|\b(?:then|do|else|time|env|command|rtk|bypass)\b)\s*(?:\w+=\S*\s+)*(?:\S*/)?"
                     r"gh((?:\s+-\S+(?:\s+(?!issue\b)[^\s;&|-]\S*)?)*\s+)issue\s+(?:create|new)\b([^;&|\n]*)")
 SAY = """Blocked (Loops): tickets in this project go through Loops, so a finding, its priority and its fix stay joined.
 1. Send the finding with its ticket written:
