@@ -81,6 +81,13 @@ class QuickCheck(unittest.TestCase):
         self.assertEqual(subject, "loops.evt.site.quick.checked")
         self.assertEqual((first["subject"], first["data"]["file"], first["data"]["held"]), ("site:fix", "src/a.php", False))
         self.assertTrue(events[1][1]["data"]["held"])
+        self.assertEqual(first["data"]["sha"], "")  # no commit yet: the check is history only in Loops
+        subprocess.run(["git", "-C", self.tree, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q",
+                        "--allow-empty", "-m", "chore: start"], check=True, env=self.env)
+        self.invoke()
+        head = subprocess.run(["git", "-C", str(self.tree), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(bus_fake.published(log, want=3)[2][1]["data"]["sha"], head)
+        self.assertTrue(first["data"]["observed_at"].endswith("Z"))
 
     def test_not_enrolled_or_unchanged_tool_does_nothing(self):
         self.assertEqual(self.invoke(), {})

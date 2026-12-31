@@ -10,7 +10,8 @@
         ],
         "enters_on": [
           "unit.picked"
-        ]
+        ],
+        "stale_after": 3600
       },
       {
         "id": "edit",
@@ -22,7 +23,8 @@
         "enters_on": [
           "file.edited",
           "quick.checked"
-        ]
+        ],
+        "stale_after": 3600
       },
       {
         "id": "proof",
@@ -33,7 +35,8 @@
         ],
         "enters_on": [
           "proof.finished"
-        ]
+        ],
+        "stale_after": 1800
       },
       {
         "id": "lint",
@@ -44,7 +47,8 @@
         ],
         "enters_on": [
           "process.linted"
-        ]
+        ],
+        "stale_after": 3600
       },
       {
         "id": "gate",
@@ -57,7 +61,8 @@
           "pr.requested",
           "pr.allowed",
           "pr.refused"
-        ]
+        ],
+        "stale_after": 3600
       },
       {
         "id": "review",
@@ -70,7 +75,8 @@
           "pr.opened",
           "review.updated",
           "checks.updated"
-        ]
+        ],
+        "stale_after": 172800
       },
       {
         "id": "merge",
@@ -81,7 +87,8 @@
         ],
         "enters_on": [
           "pr.merged"
-        ]
+        ],
+        "stale_after": 86400
       }
     ],
     "outer": [
@@ -94,7 +101,8 @@
         ],
         "enters_on": [
           "signal.received"
-        ]
+        ],
+        "stale_after": 86400
       },
       {
         "id": "diagnose",
@@ -105,7 +113,8 @@
         ],
         "enters_on": [
           "signal.diagnosed"
-        ]
+        ],
+        "stale_after": 86400
       },
       {
         "id": "ticket",
@@ -117,7 +126,8 @@
         "enters_on": [
           "ticket.created",
           "unit.linked"
-        ]
+        ],
+        "stale_after": 86400
       },
       {
         "id": "prioritize",
@@ -128,7 +138,8 @@
         ],
         "enters_on": [
           "unit.prioritized"
-        ]
+        ],
+        "stale_after": 172800
       }
     ]
   },

@@ -1,7 +1,7 @@
 // Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
 // All text from events goes in with textContent, never as HTML.
 import { RINGS, drawFrame, el, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
-import { findStop, laps, replayFrames } from "./path.js";
+import { findStop, historyMissing, laps, replayFrames, stopOutcome, unitState } from "./path.js";
 
 const $ = (id) => document.getElementById(id);
 const svg = $("rings");
@@ -55,11 +55,11 @@ function describe(e) {
     case "unit.closed": return "closed without merging";
     case "signal.received": return "signal" + (d ? ": " + d : "");
     case "signal.diagnosed": return "diagnosed" + (d ? ": " + d : "");
-    case "unit.linked": return "linked to a Jira issue";
+    case "unit.linked": return "linked to " + (e.tracker ? `a ${e.tracker} ticket` : "a ticket");
     case "unit.prioritized": return "prioritized" + (d ? ": " + d : "");
     case "process.linted": return "process lint " + (d || "ran");
     case "file.edited": return "edited" + (d ? ": " + d : "");
-    case "ticket.created": return "Jira issue created";
+    case "ticket.created": return (e.tracker ? e.tracker + " ticket" : "ticket") + " created";
     default: return e.type;
   }
 }
@@ -144,6 +144,7 @@ function drawAtoms(units) {
     g.dataset.unit = u.unit;
     g.classList.remove("gone");
     g.classList.toggle("held", Boolean(u.held));
+    g.classList.toggle("idle", unitState(u, state.steps[u.loop]?.[u.step]).kind === "idle");
     g.setAttribute("aria-label", `${u.key || nameOf(u.project)}: ${u.title || u.unit}`);
     const color = projectColor(u.project);
     const [halo, core, ring, mark] = g.children;
@@ -263,10 +264,14 @@ function drawDetails() {
   const prUrl = safeUrl(u.refs?.url);
   if (pr) fact("Pull request", prUrl ? h("a", { href: prUrl, target: "_blank", rel: "noopener noreferrer", text: "#" + pr }) : "#" + pr);
   fact("Branch", u.refs?.branch && (u.attempt > 1 ? `${u.refs.branch} · attempt ${u.attempt}` : u.refs.branch));
-  if (u.proof) fact("Ready proof", h("span", { class: statusClass(u.proof.status), text: `${u.proof.status || "finished"} · ${ago(u.proof.time)}` }));
-  if (u.gate) fact("PR gate", h("span", { class: u.gate.allowed ? "status-pass" : "status-fail",
-                                          text: (u.gate.allowed ? "allowed" : "refused" + (u.gate.detail ? ": " + u.gate.detail : "")) + " · " + ago(u.gate.time) }));
-  fact("State", u.held ? h("span", { class: "status-fail", text: "Held" + (u.detail ? ": " + u.detail : "") }) : "Moving");
+  if (u.head?.sha) fact("Commit", u.head.sha.slice(0, 8) + " · seen " + ago(u.head.observed_at));
+  if (u.proof) fact("Ready proof", h("span", { class: u.proof.current === false ? "status-other" : statusClass(u.proof.status),
+    text: `${u.proof.status || "finished"} · ${ago(u.proof.time)}` + (u.proof.current === false ? " · for an earlier commit" : "") }));
+  if (u.gate) fact("PR gate", h("span", { class: u.gate.superseded ? "status-other" : u.gate.allowed ? "status-pass" : "status-fail",
+    text: (u.gate.allowed ? "allowed" : "refused" + (u.gate.detail ? ": " + u.gate.detail : "")) + " · " + ago(u.gate.time) +
+          (u.gate.superseded ? " · superseded by a newer commit" : "") }));
+  const now = unitState(u, state.steps[u.loop]?.[u.step]);
+  fact("State", h("span", { class: { held: "status-fail", idle: "status-other", merged: "status-pass" }[now.kind] || "", text: now.label }));
   body.append(facts);
 
 }
@@ -294,9 +299,11 @@ function station(kind, loop, step, extra = {}) {
     head.setAttribute("aria-pressed", String(Boolean(extra.on)));
     head.title = "Details for " + name;
   } else {
-    head.title = kind === "ahead" ? "Not reached yet" : "No event recorded for this step on this pass";
-    // Say why the station is empty: not reached yet, or passed with nothing recorded (skipped, or never reported).
-    head.querySelector(".station-label").append(h("span", { class: "station-why", text: kind === "ahead" ? "not reached" : "no event recorded" }));
+    const why = { ahead: ["Not reached yet", "not reached"], unknown: ["Before the history Loops has", "unknown"] }[kind]
+      || ["No event recorded for this step on this pass", "no event recorded"];
+    head.title = why[0];
+    // Say why the station is empty: not reached yet, before known history, or passed with nothing recorded.
+    head.querySelector(".station-label").append(h("span", { class: "station-why", text: why[1] }));
   }
   box.append(head);
   return box;
@@ -314,6 +321,9 @@ function drawJourney() {
   const seen = {};
   if (u.dropped) box.append(h("p", { class: "history-cut", role: "note",
     text: `History starts part-way: ${u.dropped} earlier event${u.dropped === 1 ? " was" : "s were"} not kept, so this path and its replay begin later than the work did.` }));
+  const missing = historyMissing(u);
+  if (missing) box.append(h("p", { class: "history-cut", role: "note",
+    text: "Earlier history unavailable: the first event Loops has for this work is past pick-up." }));
   const at = findStop(all, pickedStop);
   if (!at) pickedStop = null;
   all.forEach((lap, li) => {
@@ -328,11 +338,14 @@ function drawJourney() {
     let prev = -1;
     lap.stops.forEach((stop, si) => {
       if (stop.step > prev + 1 && !(si === 0 && li > 0)) {
-        for (let s = prev + 1; s < stop.step; s++) track.append(station("dim", lap.loop, s));
+        // Before the first kept event nothing is known, so those stations never claim "no event recorded".
+        const before = missing && li === 0 && si === 0;
+        for (let s = prev + 1; s < stop.step; s++) track.append(station(before ? "unknown" : "dim", lap.loop, s));
       }
       const here = last && si === lap.stops.length - 1;
       const on = at?.lap === li && at?.stop === si;
-      const held = stop.events.some((e) => e.held || e.type === "pr.refused") && (here ? u.held || stop.events.at(-1).type === "pr.refused" : true);
+      const outcome = stopOutcome(stop);
+      const held = outcome === "held" && (here ? u.held || stop.events.at(-1).type === "pr.refused" : true);
       const kind = ["done", here ? "here" : "", held ? "held" : "", si > 0 && stop.step <= prev ? "back" : "", on ? "on" : ""].filter(Boolean).join(" ");
       const st = station(kind + (playing?.lap === li && playing?.stop === si ? " playing" : ""), lap.loop, stop.step, { on, onclick: () => {
         pickedStop = on ? null : stop.events[0].id;
@@ -340,6 +353,7 @@ function drawJourney() {
       } });
       if (si > 0 && stop.step <= prev) st.querySelector(".station-label").append(h("span", { class: "tag", text: "back" }));
       if (here) st.querySelector(".station-label").append(h("span", { class: "tag now", text: "here now" }));
+      if (outcome === "retried") st.querySelector(".station-label").append(h("span", { class: "tag", text: "retried" }));
       const list = h("ol", { class: "notes" });
       const shown = stop.events.slice(-4);
       if (stop.events.length > shown.length) list.append(h("li", { class: "hint", text: `+${stop.events.length - shown.length} earlier` }));
@@ -392,6 +406,9 @@ function drawStopMeta(u, all, at) {
     const link = safeUrl(e.url);
     if (link) detail.append(document.createTextNode(" "), h("a", { href: link, target: "_blank", rel: "noopener noreferrer", text: "open" }));
     if (e.ref) detail.append(h("div", { class: "ref", text: e.ref }));
+    const ran = [e.file, e.checks?.length ? e.checks.join(", ") : "", e.seconds != null ? e.seconds + " s" : ""].filter(Boolean);
+    if (ran.length) detail.append(h("div", { class: "ref", text: ran.join(" · ") }));
+    if (e.sha) detail.append(h("div", { class: "ref", text: "commit " + String(e.sha).slice(0, 8) + (e.stale ? " · earlier commit, history only" : "") }));
     tbody.append(h("tr", { class: e.held || e.type === "pr.refused" ? "bad" : "" },
       h("td", { class: "when", text: clock(e.time) }), h("td", { text: describe(e) + (e.held ? " · held" : "") }),
       detail, h("td", { class: "hint", text: e.source || "" })));

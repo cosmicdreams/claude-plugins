@@ -165,6 +165,96 @@ class ReduceTests(unittest.TestCase):
         self.assertIn("Unplaced event types: weird.thing", text)
 
 
+def at(seconds):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
+
+
+def head(sha, when, source="mac/importer-worktrees", branch="fix/a"):
+    return loops.make_event("head.observed", "acme:" + branch, "acme",
+                            {"branch": branch, "sha": sha, "observed_at": at(when)}, source, when)
+
+
+def unit_of(events, now=None):
+    return loops.reduce(events, CONFIG, now=now)["units"][0]
+
+
+class ObservedHeadTests(unittest.TestCase):
+    """Rule 2.1 and 2.2: evidence counts only for the commit the branch is on."""
+
+    def test_a_replayed_pass_for_an_old_commit_does_not_make_the_new_commit_proven(self):
+        unit = unit_of([ev("quick.checked", "acme:fix/a", 100, branch="fix/a", sha="A", status="ok"),
+                        ev("proof.finished", "acme:fix/a", 200, branch="fix/a", sha="A", status="FAIL", held=True),
+                        ev("quick.checked", "acme:fix/a", 300, branch="fix/a", sha="B", status="ok"),
+                        ev("proof.finished", "acme:fix/a", 400, branch="fix/a", sha="A", status="PASS")])
+        self.assertEqual(unit["head"]["sha"], "B")
+        self.assertFalse(unit["proof"]["current"])
+        self.assertTrue(unit["held"])
+        self.assertTrue(unit["history"][-1]["stale"])
+
+    def test_a_live_proof_on_a_new_commit_is_current_and_its_hold_applies(self):
+        unit = unit_of([head("A", 100),
+                        ev("proof.finished", "acme:fix/a", 300, branch="fix/a", sha="B", status="FAIL", held=True,
+                           live=True, observed_at=at(200))])
+        self.assertEqual(unit["head"]["sha"], "B")
+        self.assertTrue(unit["proof"]["current"])
+        self.assertEqual([h["reason"] for h in unit["holds"]], ["proof"])
+
+    def test_head_observed_advances_a_branch_and_belongs_to_no_step(self):
+        state = loops.reduce([ev("unit.picked", "acme:fix/a", 50, branch="fix/a"), head("A", 100), head("B", 200)],
+                             CONFIG)
+        self.assertEqual(state["units"][0]["head"]["sha"], "B")
+        self.assertEqual(state["unplaced"], {})
+        self.assertEqual([r["type"] for r in state["recent"]], ["unit.picked"])
+        self.assertEqual(state["units"][0]["last"], "unit.picked")
+
+    def test_resets_are_each_observed_and_the_last_wins(self):
+        events = [head("A", 100), ev("quick.checked", "acme:fix/a", 200, branch="fix/a", sha="B", status="ok"),
+                  head("A", 300), ev("quick.checked", "acme:fix/a", 400, branch="fix/a", sha="B", status="ok")]
+        self.assertEqual(len({e["id"] for e in events}), 4)
+        unit = unit_of(events)
+        self.assertEqual(unit["head"]["sha"], "B")
+
+    def test_a_slow_live_proof_overtaken_by_a_newer_head_does_not_rewind_it(self):
+        unit = unit_of([ev("unit.picked", "acme:fix/a", 50, branch="fix/a"), head("A", 100), head("B", 200),
+                        ev("proof.finished", "acme:fix/a", 300, branch="fix/a", sha="A", status="PASS", live=True,
+                           observed_at=at(150))])
+        self.assertEqual(unit["head"]["sha"], "B")
+        self.assertIsNone(unit["proof"])
+
+    def test_a_late_proof_from_an_old_branch_does_not_revive_it(self):
+        unit = unit_of([ev("unit.picked", "ACME-1", 100, key="ACME-1", branch="fix/one"),
+                        ev("unit.picked", "ACME-1", 200, key="ACME-1", branch="fix/two"),
+                        ev("proof.finished", "acme:fix/one", 300, branch="fix/one", status="FAIL", held=True)])
+        self.assertEqual((unit["refs"]["branch"], unit["attempt"], unit["held"]), ("fix/two", 2, False))
+
+    def test_without_an_observation_the_newest_evidence_counts(self):
+        unit = unit_of([ev("proof.finished", "acme:fix/a", 100, branch="fix/a", status="FAIL", held=True)])
+        self.assertIsNone(unit["head"])
+        self.assertTrue(unit["held"] and unit["proof"]["current"])
+
+    def test_holds_are_kept_per_reason(self):
+        asked = ev("review.updated", "acme:fix/a", 100, branch="fix/a", held=True, detail="changes requested")
+        passed = ev("quick.checked", "acme:fix/a", 200, branch="fix/a", status="ok")
+        self.assertEqual([h["reason"] for h in unit_of([asked, passed])["holds"]], ["review"])
+        approved = ev("review.updated", "acme:fix/a", 300, branch="fix/a", held=False, detail="approved")
+        self.assertFalse(unit_of([asked, passed, approved])["held"])
+        failed = ev("quick.checked", "acme:fix/a", 100, branch="fix/a", status="fail", held=True)
+        self.assertFalse(unit_of([failed, passed])["held"])
+
+    def test_a_ticket_names_its_tracker_only_when_told(self):
+        unit = unit_of([ev("signal.received", "acme:sig-1", 100, title="x"),
+                        ev("ticket.created", "acme:sig-1", 200, key="gap-1", tracker="Beads")])
+        self.assertEqual(unit["history"][-1]["tracker"], "Beads")
+        self.assertNotIn("tracker", unit["history"][0])
+
+    def test_the_stop_table_keeps_what_quick_check_sent(self):
+        unit = unit_of([ev("quick.checked", "acme:fix/a", 100, branch="fix/a", status="ok", file="a.py",
+                           checks=["Python compiles"], seconds=1.5, sha="A")])
+        line = unit["history"][0]
+        self.assertEqual((line["file"], line["checks"], line["seconds"], line["sha"]),
+                         ("a.py", ["Python compiles"], 1.5, "A"))
+
+
 class ImporterTests(unittest.TestCase):
     def test_github_open_merged_closed_and_window(self):
         now = time.time()
@@ -335,10 +425,69 @@ class ImporterTests(unittest.TestCase):
                                         ("r3", {"root": "/elsewhere/x"}, "PASS")]:
                 (runs / name).mkdir(parents=True)
                 (runs / name / "proof.json").write_text(json.dumps({"state": state, "status": status,
-                                                                    "reason": "visual failed"}))
+                                                                    "reason": "visual failed",
+                                                                    "branch": "feature/acme-9-a"}))
             project = dict(PROJECT, workspace=str(tmp / "acme"))
             events = loops.import_receipts(project, 0, runs=runs)
             self.assertEqual([(e["subject"], e["data"]["held"]) for e in events], [("ACME-9", True)])
+
+    def test_backfilled_receipts_use_the_recorded_branch_or_exactly_one_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            repo = tmp / "acme/worktrees/main"
+            repo.mkdir(parents=True)
+            run = lambda *a: subprocess.run(["git", *a], cwd=repo, check=True, capture_output=True, text=True).stdout
+            run("init", "-q", "-b", "trunk")
+            run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "chore: a")
+            one = run("rev-parse", "HEAD").strip()
+            run("branch", "feature/acme-1-one")
+            run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "chore: b")
+            two = run("rev-parse", "HEAD").strip()
+            run("branch", "feature/acme-2-x")
+            run("branch", "feature/acme-3-y")
+            runs = tmp / "runs"
+            receipts = [("moved", {"head": two}, "feature/acme-7-old"), ("lone", {"head": one}, None),
+                        ("twins", {"head": two}, None), ("none", {"head": "f" * 40}, None)]
+            for name, state, branch in receipts:
+                (runs / name).mkdir(parents=True)
+                record = {"state": dict(state, root=str(repo)), "status": "PASS"}
+                if branch:
+                    record["branch"] = branch
+                (runs / name / "proof.json").write_text(json.dumps(record))
+            project = dict(PROJECT, workspace=str(tmp / "acme"), reference=str(repo))
+            got = sorted((e["data"]["receipt"], e["data"]["branch"])
+                         for e in loops.import_receipts(project, 0, runs=runs))
+            self.assertEqual(got, [("lone", "feature/acme-1-one"), ("moved", "feature/acme-7-old")])
+
+    def test_head_observed_from_worktrees_and_from_github_only_branches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            run = lambda *a, cwd=root: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, text=True)
+            run("init", "-q", "-b", "main")
+            run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "chore: a")
+            run("worktree", "add", "-q", "-b", "feature/ACME-9-x", str(Path(tmp) / "t"))
+            sha = run("rev-parse", "HEAD").stdout.strip()
+            project = dict(PROJECT, reference=str(root), workspace=tmp)
+            seen = [e for e in loops.import_worktrees(project, 0, heads={}) if e["type"] == "head.observed"]
+            self.assertEqual([(e["data"]["branch"], e["data"]["sha"]) for e in seen], [("feature/ACME-9-x", sha)])
+            current = {("acme", "feature/ACME-9-x"): {"sha": sha, "seen": {"mac/importer-worktrees": 1}}}
+            again = [e for e in loops.import_worktrees(project, 0, heads=current) if e["type"] == "head.observed"]
+            self.assertEqual(again, [])
+            moved = {("acme", "feature/ACME-9-x"): {"sha": "other", "seen": {"mac/importer-worktrees": 1}}}
+            back = [e for e in loops.import_worktrees(project, 0, heads=moved) if e["type"] == "head.observed"]
+            self.assertNotEqual(back[0]["id"], seen[0]["id"])
+            now = time.time()
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 100))
+            prs = [{"number": n, "title": "ACME-%d: x" % n, "headRefName": branch, "state": "OPEN", "createdAt": stamp,
+                    "updatedAt": stamp, "mergedAt": None, "closedAt": None, "author": None, "url": "u",
+                    "headRefOid": "remote%d" % n} for n, branch in [(9, "feature/ACME-9-x"), (8, "feature/ACME-8-y")]]
+            events = loops.import_github(project, now - 3600, runner=lambda args: json.dumps(prs), heads={})
+            self.assertEqual([(e["data"]["branch"], e["data"]["sha"]) for e in events if e["type"] == "head.observed"],
+                             [("feature/ACME-8-y", "remote8")])
+            known = {("acme", "feature/ACME-8-y"): {"sha": "remote8", "seen": {}}}
+            events = loops.import_github(project, now - 3600, runner=lambda args: json.dumps(prs), heads=known)
+            self.assertEqual([e for e in events if e["type"] == "head.observed"], [])
 
 
 if __name__ == "__main__":
