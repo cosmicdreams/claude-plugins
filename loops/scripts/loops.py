@@ -18,6 +18,7 @@ Events use CloudEvents field names in plain JSON. Nothing here knows about any a
 import argparse
 import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -818,7 +819,8 @@ def reduce(events, config, now=None):
         if etype == "unit.prioritized":
             unit["priority"] = data.get("priority") or data.get("detail") or ""
         if etype == "unit.picked":
-            unit["by_loops"] = event.get("source") == PICKUP_SOURCE  # Loops started it, so it holds the project's one place
+            # Loops started it, so it holds the project's one place, whatever other branches appear for it later.
+            unit["by_loops"] = bool(unit.get("by_loops")) or event.get("source") == PICKUP_SOURCE
         if etype == "proof.finished":
             unit["proof"] = {"time": event.get("time"), "status": data.get("status") or data.get("detail") or "",
                              "held": bool(data.get("held")), "sha": data.get("sha") or ""}
@@ -1646,14 +1648,22 @@ def changed_since_yes(key, issue):
     return True
 
 
-def pickup_queue(units, name, priorities):
+def finished(unit, repo, runner):
+    """Whether GitHub has this work's pull request as merged or closed. Asked there, because the importer looks back two
+    days only, and a merge it missed would hold the project for good."""
+    branch = unit["refs"].get("branch")
+    found = json.loads(runner(["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "state"])) if branch else []
+    return bool(found) and all(p["state"] != "OPEN" for p in found)
+
+
+def pickup_queue(units, name, priorities, repo, runner):
     """This project's tickets waiting for someone to start them, most urgent first, then oldest. Empty while a ticket
     Loops started is unfinished: one at a time, so its pull request is judged before the next one builds on it."""
     mine = [u for u in units if u["project"] == name]
-    if any(u.get("by_loops") and u["last"] != "pr.merged" for u in mine):
-        return []
     ready = [u for u in mine if u["last"] == "unit.prioritized" and approved_priority(u.get("key")) in priorities
              and re.fullmatch(re.escape(name) + r"#\d+", str(u.get("key")))]
+    if ready and any(u.get("by_loops") and u["last"] != "pr.merged" and not finished(u, repo, runner) for u in mine):
+        return []
     return sorted(ready, key=lambda u: (approved_priority(u["key"]), seconds(u["since"]) or 0, int(u["key"].rpartition("#")[2])))
 
 
@@ -1670,20 +1680,31 @@ def ticket_now(repo, key, runner):
 
 
 def next_pickups(units, runner=None):
-    """The ticket to start in each project that asked for this, with a key that repeats all day, so a failed start is tried again tomorrow."""
+    """(the ticket to start in each project that asked for this, what stops one from starting). A ticket's key repeats all
+    day, so a failed start is tried again tomorrow. One project's or ticket's trouble does not stop the others."""
     runner = runner or (lambda argv: run_text(argv, timeout=60))
-    config, listed, out = steps_config().get("pickup") or {}, {p["slug"]: p for p in projects()}, []
+    config, listed, out, wrong = steps_config().get("pickup") or {}, {p["slug"]: p for p in projects()}, [], []
     for name in config.get("projects") or {}:
-        queue = pickup_queue(units, name, config.get("priorities") or PICKUP_PRIORITIES) if name in listed else []
-        if not queue or not model_with_room(config, runner):
+        try:
+            require(name in listed, "it is not an enrolled project")
+            queue = pickup_queue(units, name, config.get("priorities") or PICKUP_PRIORITIES, listed[name]["repo"], runner)
+            if queue and not model_with_room(config, runner):
+                wrong.append("%s waits: no model in pickup.models is known to have allowance left" % queue[0]["unit"])
+                continue
+        except (LoopsError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+            wrong.append("Pick-up stopped in %s: %s" % (name, clean(error)[:120]))
             continue
         for unit in queue:
-            issue, why = ticket_now(listed[name]["repo"], unit["key"], runner)
+            try:
+                issue, why = ticket_now(listed[name]["repo"], unit["key"], runner)
+            except (LoopsError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+                wrong.append("%s cannot be read, so it was passed over: %s" % (unit["key"], clean(error)[:100]))
+                continue
             if not why:
                 out.append({"unit": unit["key"], "title": clean(issue["title"])[:120],
                             "key": "pickup-%s-%s" % (slug(unit["key"]), dt.datetime.now().strftime("%Y%m%d"))})
                 break
-    return out
+    return out, wrong
 
 
 def branch_for(issue):
@@ -1693,16 +1714,25 @@ def branch_for(issue):
     return "%s/%d-%s" % (kind, issue["number"], "-".join(words[:5]))
 
 
+def check_rule(workspace, branch, rule):
+    """Refuse before anything is made: only the reviewed checks named in loops.json may judge this work."""
+    missing = [k for k in ("t3_project", "profile", "sha256", "proof") if not rule.get(k)]
+    require(not missing, "pickup in loops.json lacks " + ", ".join(missing))
+    profile = Path(os.path.expanduser(rule["profile"]))
+    require(profile.is_file() and hashlib.sha256(profile.read_bytes()).hexdigest() == rule["sha256"],
+            "the reviewed checks in %s changed; approve them again before Loops uses them" % profile.name)
+    entry = load_json(TESTLAB_PROJECTS, {})[workspace]
+    used = entry.get("branches", {}).get(branch) or entry.get("default")
+    require(not used or used.get("sha256") == rule["sha256"], "the pull request gate judges this branch by other checks than loops.json names")
+
+
 def enroll_branch(workspace, branch, tree, base, rule):
     """Let the pull request gate judge this branch by the project's reviewed checks: the pinned file and no other."""
     policy = load_json(TESTLAB_PROJECTS, {})
     entry = policy[workspace]
-    if entry.get("default") or branch in entry["branches"]:
+    if entry.get("default") or branch in entry.setdefault("branches", {}):
         return
-    profile = Path(os.path.expanduser(rule["profile"]))
-    require(hashlib.sha256(profile.read_bytes()).hexdigest() == rule["sha256"],
-            "the reviewed checks in %s changed; approve them again before Loops uses them" % profile.name)
-    entry["branches"][branch] = {"tree": str(tree), "base": base, "profile": str(profile), "sha256": rule["sha256"]}
+    entry["branches"][branch] = {"tree": str(tree), "base": base, "profile": os.path.expanduser(rule["profile"]), "sha256": rule["sha256"]}
     write_private(TESTLAB_PROJECTS, json.dumps(policy, indent=2) + "\n")
 
 
@@ -1753,15 +1783,24 @@ def start_pickup(ref, units, runner=None):
     base, branch = rule.get("base", "main"), branch_for(issue)
     tree = Path(home["reference"]).parent / branch.partition("/")[2]
     held = worktree_branches(home).get(branch)
-    if not held or Path(held[0]).resolve() != tree.resolve():
-        require(unit in pickup_queue(units, unit["project"], config.get("priorities") or PICKUP_PRIORITIES),
-                "not started: it is not waiting at Prioritize, or another ticket is under way")
+    check_rule(home["workspace"], branch, rule)
+    ours = unit.get("by_loops") and unit["refs"].get("branch") == branch  # started before: the same work goes on
+    require(ours or unit in pickup_queue(units, unit["project"], config.get("priorities") or PICKUP_PRIORITIES, home["repo"], runner),
+            "not started: it is not waiting at Prioritize, or another ticket is under way")
+    require(not held or Path(held[0]).resolve() == tree.resolve(), "not started: %s is checked out somewhere else" % branch)
+    if not held:
         runner(["git", "-C", home["reference"], "fetch", "--quiet", "origin", base])
         runner(["git", "-C", home["reference"], "worktree", "add", str(tree), "-b", branch, "--no-track", "origin/" + base])
+    try:
+        # The importer names a pick-up the same way, so seeing the new checkout later is not a second one.
+        publish(make_event("unit.picked", ref, unit["project"], {"key": ref, "branch": branch, "title": issue["title"], "ref": str(tree)},
+                           PICKUP_SOURCE, ident="picked|%s|%s" % (unit["project"], branch)))
+    except Exception:
+        if not held:  # left behind, the new checkout would look like someone else's pick-up; git refuses if it holds work
+            runner(["git", "-C", home["reference"], "worktree", "remove", str(tree)])
+            runner(["git", "-C", home["reference"], "branch", "-d", branch])
+        raise
     enroll_branch(home["workspace"], branch, tree, base, rule)
-    # The importer names a pick-up the same way, so seeing the new checkout later is not a second one.
-    publish(make_event("unit.picked", ref, unit["project"], {"key": ref, "branch": branch, "title": issue["title"], "ref": str(tree)},
-                       PICKUP_SOURCE, ident="picked|%s|%s" % (unit["project"], branch)))
     return {"unit": ref, "title": clean(issue["title"])[:120], "checkout": str(tree), "branch": branch,
             "t3_project": rule["t3_project"], "model": model, "brief": pickup_brief(issue, tree, branch, base, home["repo"], rule["proof"])}
 
@@ -1775,17 +1814,54 @@ def stuck_pickups(units, now=None):
             and now - (seconds(u["active"]) or now) > STUCK_AFTER]
 
 
-def unapproved(units):
-    """Tickets waiting in projects that start work on their own, whose text no person said yes to."""
-    config = steps_config().get("pickup") or {}
+def unapproved(units, runner=None):
+    """Tickets waiting in projects that start work on their own, whose text no person said yes to. One that is closed,
+    assigned or answered already needs no yes."""
+    runner = runner or (lambda argv: run_text(argv, timeout=60))
+    config, listed = steps_config().get("pickup") or {}, {p["slug"]: p for p in projects()}
+
+    def asks(unit):
+        try:
+            return ticket_now(listed[unit["project"]]["repo"], unit["key"], runner)[1].startswith("nobody approved")
+        except (OSError, ValueError, KeyError, TypeError, LoopsError, subprocess.SubprocessError):
+            return False  # pick-up says so when a ticket cannot be read
     return [{"runId": "approve", "name": u["unit"], "kind": "approve", "request": {
                 "title": "%s waits for your yes to its text. To read it: loops.py pickup %s --approve" % (u["unit"], u["unit"])}}
             for u in units if u["project"] in (config.get("projects") or {}) and u["last"] == "unit.prioritized"
             and u.get("priority") in (config.get("priorities") or PICKUP_PRIORITIES)
-            and "#" in str(u.get("key")) and not approved_priority(u["key"])]
+            and "#" in str(u.get("key")) and not approved_priority(u["key"]) and asks(u)]
+
+
+TROUBLE_AFTER = 3600  # a laptop that just woke has no network yet; an hour of the same trouble is real
+
+
+def remember_trouble(wrong, now=None):
+    """Keep what stops pick-up, with when it was first seen, for `remind` to say."""
+    book, now = STATE / "pickup.json", now or time.time()
+    seen = load_json(book, {})
+    write_private(book, json.dumps({w: seen.get(w, now) for w in wrong}) + "\n")
+
+
+def trouble(now=None):
+    return [{"runId": "trouble", "name": text, "kind": "trouble", "request": {"title": text}}
+            for text, first in load_json(STATE / "pickup.json", {}).items() if (now or time.time()) - first >= TROUBLE_AFTER]
+
+
+@contextlib.contextmanager
+def one_at_a_time():
+    """Two starts at once would both see the project free."""
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "pickup.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def cmd_pickup(args):
+    with one_at_a_time():
+        pickup(args)
+
+
+def pickup(args):
     state, _ = build_state()
     if args.approve:
         unit = next((u for u in state["units"] if u.get("key") == args.ref and u["last"] == "unit.prioritized"), None)
@@ -1801,18 +1877,23 @@ def cmd_pickup(args):
             args.ref, unit["priority"], quoted(issue), args.ref, seen))
         return
     if args.drop:
-        unit = next((u for u in state["units"] if u.get("key") == args.ref and u.get("by_loops")), None)
-        require(unit, "Loops did not start " + str(args.ref))
+        unit = next((u for u in state["units"] if u.get("key") == args.ref and (u.get("by_loops") or u["last"] == "unit.prioritized")), None)
+        require(unit, "%s is not waiting at Prioritize, and Loops did not start it" % args.ref)
         publish(make_event("unit.closed", args.ref, unit["project"], {"key": args.ref, "branch": unit["refs"].get("branch"),
                                                                       "detail": "you let it go"}, PICKUP_SOURCE))
         print(json.dumps({"dropped": args.ref}))
         return
-    print(json.dumps(start_pickup(args.ref, state["units"]) if args.ref else next_pickups(state["units"])))
+    if args.ref:
+        print(json.dumps(start_pickup(args.ref, state["units"])))
+        return
+    ready, wrong = next_pickups(state["units"])
+    remember_trouble(wrong)
+    print(json.dumps(ready))
 
 
 # ---------- questions: T3 lists them on its Workflows page and says nothing, so say them out loud ----------
 
-QUESTIONS = {"ticket", "rework", "stuck", "approve"}
+QUESTIONS = {"ticket", "rework", "stuck", "approve", "trouble"}
 REMIND_EVERY, REMIND_HOURS = 2 * 3600, (8, 20)
 
 
@@ -1831,7 +1912,8 @@ def remind(questions, told, now=None):
     told = {k: v for k, v in told.items() if k in mine}  # answered ones are forgotten
     if not REMIND_HOURS[0] <= dt.datetime.fromtimestamp(now).hour < REMIND_HOURS[1]:
         return [], told
-    due = [k for k in mine if now - told.get(k, 0) >= REMIND_EVERY]
+    every = lambda q: 24 * 3600 if q["kind"] == "trouble" else REMIND_EVERY  # news, not a question: once a day
+    due = [k for k in mine if now - told.get(k, 0) >= every(mine[k])]
     return [(mine[k].get("request") or {}).get("title") or mine[k]["name"] for k in due], dict(told, **{k: now for k in due})
 
 
@@ -1839,10 +1921,11 @@ def cmd_remind(args):
     out = run_text([shutil.which("t3") or "/opt/homebrew/bin/t3", "workflow", "questions", "--json"], timeout=60)
     book = STATE / "reminded.json"
     units = build_state()[0]["units"]
-    say, told = remind(json.loads(out) + stuck_pickups(units) + unapproved(units), load_json(book, {}))
+    say, told = remind(json.loads(out) + stuck_pickups(units) + unapproved(units) + trouble(), load_json(book, {}))
     if say:
         more = " (and %d more)" % (len(say) - 1) if len(say) > 1 else ""
-        notify("Loops needs your answer" + more, say[0] if "loops.py pickup" in say[0] else "T3 Code, Workflows page: " + say[0])
+        asked = {(q.get("request") or {}).get("title") or q["name"] for q in json.loads(out)}
+        notify("Loops needs you" + more, "T3 Code, Workflows page: " + say[0] if say[0] in asked else say[0])
     write_private(book, json.dumps(told) + "\n")  # after the notification, so a failed one is tried again
     print(json.dumps({"said": len(say)}))
 
@@ -2195,7 +2278,7 @@ def main(argv=None):
     pick.add_argument("ref", nargs="?")
     pick.add_argument("--approve", action="store_true", help="show the ticket's text; with the digest it prints, say yes to that text")
     pick.add_argument("--digest")
-    pick.add_argument("--drop", action="store_true", help="let go of a ticket Loops started; its branch and checkout stay")
+    pick.add_argument("--drop", action="store_true", help="let go of a ticket Loops started or would start; its branch and checkout stay")
     sub.add_parser("remind", help="a notification for each question waiting on you")
     say = sub.add_parser("notify", help="one macOS notification")
     say.add_argument("title")

@@ -61,10 +61,6 @@ workflow(
     const before = yield* step("count-before", { returns: Counts }, counts);
     const out = yield* step("import", { returns: Published }, Effect.map(loops(["import", "--days", "2"]), lastJson));
     const after = yield* step("count-after", { returns: Counts }, counts);
-    const back = yield* step("sent-back", { returns: Schema.Array(Back) }, Effect.map(loops(["rework"]), lastJson));
-    for (const b of back.filter((b) => b.new && b.t3_project)) {
-      yield* step(`ask about ${b.key}`, { returns: Schema.Boolean }, startRework(b));
-    }
     // T3 shows a workflow's question only on its Workflows page, so say each one until it is answered.
     const said = yield* step("remind", { returns: Extra }, extra(PYTHON, ["-I", LOOPS, "remind"]));
     const pick = yield* step("pick up", { returns: Extra }, extra(PYTHON, ["-I", LOOPS, "pickup"]));
@@ -72,6 +68,10 @@ workflow(
     for (const n of pick.next) {
       const started = yield* step(`start ${n.key}`, { returns: Extra }, startPickup(n));
       if (started.error) wrong.push(`start ${n.unit}`);
+    }
+    const back = yield* step("sent-back", { returns: Schema.Array(Back) }, Effect.map(loops(["rework"]), lastJson));
+    for (const b of back.filter((b) => b.new && b.t3_project)) {
+      yield* step(`ask about ${b.key}`, { returns: Schema.Boolean }, startRework(b));
     }
     const failed = wrong.length ? ` · failed: ${wrong.join(", ")}` : "";
     yield* title(`Loops import: ${out.published} new event${out.published === 1 ? "" : "s"} · ${after.units} units (${after.held} held)${failed}`);

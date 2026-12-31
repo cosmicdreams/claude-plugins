@@ -60,7 +60,7 @@ class PickupTests(unittest.TestCase):
                                    {"instance": "two", "model": "m2"}],
             "projects": {"acme": {"t3_project": "p1", "base": "main", "profile": str(profile), "proof": "prove it",
                                   "sha256": hashlib.sha256(b"{}").hexdigest()}}})
-        self.issues, self.usage, self.events = {}, usage(), []
+        self.issues, self.pulls, self.usage, self.events = {}, {}, usage(), []
         for name, value in (("STATE", self.tmp), ("steps_config", lambda: self.config), ("publish", self.events.append), ("TESTLAB_PROJECTS", self.policy),
                             ("WORKSHOP", self.tmp / "none.json")):
             patch = mock.patch.object(loops, name, value)
@@ -70,6 +70,10 @@ class PickupTests(unittest.TestCase):
             self.approve(number, priority)
 
     def runner(self, argv):
+        if argv[:3] == ["gh", "pr", "list"]:
+            return json.dumps([{"state": n} for n in self.pulls.get(argv[argv.index("--head") + 1], [])])
+        if argv[0] == "gh" and self.issues.get(argv[3]) == "gone":
+            raise subprocess.CalledProcessError(1, argv)
         if argv[0] == "gh":
             return json.dumps(self.issues.get(argv[3]) or issue(int(argv[3])))
         return self.usage if argv[1:] == ["usage", "limits"] else subprocess.run(argv, check=True, capture_output=True, text=True).stdout
@@ -82,7 +86,7 @@ class PickupTests(unittest.TestCase):
         return loops.reduce(self.events, self.config)["units"]
 
     def next(self):
-        return [n["unit"] for n in loops.next_pickups(self.units(), self.runner)]
+        return [n["unit"] for n in loops.next_pickups(self.units(), self.runner)[0]]
 
     def test_the_most_urgent_then_the_oldest_goes_first_and_low_priorities_wait_for_a_person(self):
         self.approve(1, "P3")
@@ -156,14 +160,14 @@ class PickupTests(unittest.TestCase):
     def test_only_text_a_person_approved_is_started(self):
         self.events += ticket(1, 100) + ticket(9, 90)  # 9 has the events and no yes
         self.assertEqual(self.next(), ["acme#1"])
-        self.assertEqual([a["name"] for a in loops.unapproved(self.units())], ["acme#9"])
+        self.assertEqual([a["name"] for a in loops.unapproved(self.units(), self.runner)], ["acme#9"])
         self.issues["1"] = issue(1, body="Fix it.\r\n\r\nDone when: it stays gone.\r\n")  # as GitHub may return it
         self.assertEqual(self.next(), ["acme#1"])
         self.issues["1"] = issue(1, body="Do something else.")
         with self.assertRaisesRegex(loops.LoopsError, "nobody approved"):
             loops.start_pickup("acme#1", self.units(), self.runner)
         self.assertEqual(self.next(), [])
-        self.assertEqual(len(loops.unapproved(self.units())), 2)
+        self.assertEqual(len(loops.unapproved(self.units(), self.runner)), 2)
 
     def test_a_yes_covers_only_the_text_that_was_shown(self):
         self.events += ticket(9, 90)
@@ -192,6 +196,81 @@ class PickupTests(unittest.TestCase):
         for hidden in "\ufe0f\U000e0100\u034f\u180b\u17b4\u3164\u115f\u2800\uffa0\u2028\ue000\u00a0":
             self.assertNotIn(hidden, loops.quoted({"title": "x%sy" % hidden, "body": "x%sy" % hidden}))
         self.assertIn("é – “ok” ✓ 日本", loops.quoted({"title": "é – “ok” ✓ 日本", "body": ""}))
+
+    def test_a_start_that_cannot_finish_leaves_nothing_behind_and_the_ticket_waiting(self):
+        self.events += ticket(1, 100)
+        rule = self.config["pickup"]["projects"]["acme"]
+        trees = lambda: subprocess.run(["git", "branch", "--list"], cwd=self.main, capture_output=True, text=True).stdout.split()
+        for broken in ({"sha256": "0" * 64}, {"profile": None}, {"proof": ""}):
+            with mock.patch.dict(rule, broken), self.assertRaises(loops.LoopsError):
+                loops.start_pickup("acme#1", self.units(), self.runner)
+            self.assertEqual(trees(), ["*", "main"])
+        with mock.patch.object(loops, "publish", mock.Mock(side_effect=loops.LoopsError("no bus"))), self.assertRaises(loops.LoopsError):
+            loops.start_pickup("acme#1", self.units(), self.runner)
+        self.assertEqual(trees(), ["*", "main"])
+        self.assertEqual(self.next(), ["acme#1"])
+
+    def test_other_checks_in_the_gate_refuse_the_start(self):
+        self.events += ticket(1, 100)
+        self.policy.write_text(json.dumps({str(self.tmp / "acme"): {"repo": "example/acme", "default": {"sha256": "1" * 64}}}))
+        with self.assertRaisesRegex(loops.LoopsError, "other checks"):
+            loops.start_pickup("acme#1", self.units(), self.runner)
+
+    def test_someone_elses_checkout_is_not_taken_over(self):
+        self.events += ticket(1, 100)
+        branch = loops.branch_for(issue(1))
+        self.events.append(ev("unit.picked", "acme:" + branch, 150, key="acme#1", branch=branch))
+        with self.assertRaisesRegex(loops.LoopsError, "not waiting"):
+            loops.start_pickup("acme#1", self.units(), self.runner)
+
+    def test_a_second_branch_does_not_free_the_place_and_a_missed_merge_does(self):
+        self.events += ticket(1, 100) + ticket(2, 200)
+        made = loops.start_pickup("acme#1", self.units(), self.runner)
+        self.events.append(ev("unit.picked", "acme#1", loops.time.time() + 1, key="acme#1", branch="fix/1-other"))
+        self.assertEqual(self.next(), [])
+        self.events.pop()
+        self.pulls[made["branch"]] = ["OPEN"]
+        self.assertEqual(self.next(), [])
+        self.pulls[made["branch"]] = ["MERGED"]  # no pr.merged event ever came
+        self.assertEqual(self.next(), ["acme#2"])
+
+    def test_trouble_with_one_ticket_or_project_is_said_and_stops_no_other(self):
+        self.events += ticket(1, 100) + ticket(2, 200)
+        self.issues["1"] = "gone"
+        self.config["pickup"]["projects"] = {"mistyped": {}, **self.config["pickup"]["projects"]}
+        ready, wrong = loops.next_pickups(self.units(), self.runner)
+        self.assertEqual([r["unit"] for r in ready], ["acme#2"])
+        self.assertEqual((len(wrong), "mistyped" in wrong[0], "acme#1" in wrong[1]), (2, True, True))
+        self.config["pickup"]["models"] = []
+        self.assertIn("no model", loops.next_pickups(self.units(), self.runner)[1][1])
+        loops.remember_trouble(wrong, 1000)
+        loops.remember_trouble(wrong[1:], 2000)
+        self.assertEqual(loops.trouble(4000), [])
+        self.assertEqual([t["name"] for t in loops.trouble(4700)], wrong[1:])
+
+    def test_a_closed_ticket_asks_for_no_yes_and_a_waiting_one_can_be_let_go(self):
+        self.events += ticket(9, 90)
+        self.issues["9"] = issue(9, state="CLOSED")
+        self.assertEqual(loops.unapproved(self.units(), self.runner), [])
+        with mock.patch.object(loops, "build_state", lambda: ({"units": self.units()}, self.config)), mock.patch("builtins.print"):
+            loops.main(["pickup", "acme#9", "--drop"])
+        self.assertEqual(self.units(), [])
+
+    def test_the_reminder_says_questions_stuck_work_missing_approvals_and_trouble(self):
+        self.events += ticket(1, 100) + ticket(9, 90)
+        loops.start_pickup("acme#1", self.units(), self.runner)
+        loops.remember_trouble(["trouble here"], 1)
+        said, noon = [], dt.datetime.now().replace(hour=12) + dt.timedelta(days=1)
+        asked = json.dumps([dict(QuestionTests.ASK)])
+        with mock.patch.object(loops, "build_state", lambda: ({"units": self.units()}, self.config)), mock.patch("builtins.print"), \
+                mock.patch.object(loops, "run_text", lambda argv, **k: asked if "questions" in argv else self.runner(argv)), \
+                mock.patch.object(loops.time, "time", lambda: noon.timestamp()), \
+                mock.patch.object(loops, "notify", lambda *a: said.append(a)):
+            loops.cmd_remind(None)
+            loops.cmd_remind(None)
+        self.assertEqual(said, [("Loops needs you (and 3 more)", "T3 Code, Workflows page: File it?")])
+        told = json.loads((self.tmp / "reminded.json").read_text())
+        self.assertEqual({k.split("|")[0] for k in told}, {"r1", "stuck", "approve", "trouble"})
 
     def test_an_event_cannot_raise_the_approved_priority_or_pose_as_a_decision(self):
         self.approve(1, "P3")
@@ -234,15 +313,18 @@ class QuestionTests(unittest.TestCase):
 
 
 class TicketGateTests(unittest.TestCase):
-    def refused(self, command, cwd="/tmp/acme/worktrees/x", tool="Bash"):
+    def refused(self, command, cwd="/tmp/acme/worktrees/x", tool="Bash", **given):
         listed = {"acme": (Path("/tmp/acme").resolve(), "example/acme")}
         with mock.patch.object(ticket_gate, "listed", lambda: listed):
-            return bool(ticket_gate.refusal({"tool_name": tool, "cwd": cwd, "tool_input": {"command": command}}))
+            return bool(ticket_gate.refusal({"tool_name": tool, "cwd": cwd, "tool_input": dict(given, command=command)}))
 
     def test_filing_around_loops_is_refused_however_it_is_written(self):
         for command in ('gh issue create --title "x"', "cd a && gh issue new -t x", 'mk(){ gh issue create -R $R --title "$2"; }',
                         "GH_TOKEN=x /opt/homebrew/bin/gh issue create", "gh issue \\\n create", "echo a\ngh issue create -t x",
-                        "gh issue create --body \"$(cat <<'EOF'\nit's here\nEOF\n)\""):
+                        "gh issue create --body \"$(cat <<'EOF'\nit's here\nEOF\n)\"",
+                        'url="$(gh issue create -t x)"', "url=$(gh issue create -t x)", 'url="`gh issue create -t x`"', "url=`gh issue create`",
+                        'echo "$(echo "$(gh issue create -t x)")"', "gh -R example/acme issue create", "gh --repo example/acme issue create",
+                        "# don't forget\ngh issue create -t x", "echo a # it's\ngh issue create"):
             self.assertTrue(self.refused(command), command)
         self.assertTrue(self.refused("", tool="mcp__t3-code__create_issue"))
         self.assertTrue(self.refused("gh issue create -R example/acme", cwd="/tmp/elsewhere"))
@@ -253,6 +335,11 @@ class TicketGateTests(unittest.TestCase):
                         "grep -rn 'gh issue create' .", "cat > n.md <<'EOF'\ngh issue create\nEOF", "gh issue create -R other/repo"):
             self.assertFalse(self.refused(command), command)
         self.assertFalse(self.refused("gh issue create -t x", cwd="/tmp/other"))
+        self.assertFalse(self.refused("gh -R other/repo issue create"))
+        self.assertFalse(self.refused("# gh issue create\necho 'it is' \"gh issue create\""))
+        self.assertFalse(self.refused("", tool="mcp__linear__create_issue"))
+        self.assertFalse(self.refused("", tool="mcp__github__create_issue", owner="other", repo="repo"))
+        self.assertTrue(self.refused("", cwd="/tmp/other", tool="mcp__github__create_issue", owner="Example", repo="acme"))
 
     def test_the_hook_exits_2_with_the_way_through_and_passes_what_it_cannot_read(self):
         with tempfile.TemporaryDirectory() as tmp:

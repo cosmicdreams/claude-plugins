@@ -13,9 +13,8 @@ import sys
 LOOPS = Path(os.environ.get("LOOPS_CONFIG", Path.home() / ".config/loops")) / "loops.json"
 PROJECTS = Path(os.environ.get("TESTLAB_PROJECTS", Path.home() / ".config/test-lab/projects.json"))
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?^\s*\2\s*$", re.DOTALL | re.MULTILINE)
-QUOTED = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", re.DOTALL)
 CREATE = re.compile(r"(?:^|[;&|({\n]|\b(?:then|do|else|time|env|command)\b)\s*(?:\w+=\S*\s+)*(?:\S*/)?"
-                    r"gh\s+issue\s+(?:create|new)\b([^;&|\n]*)")
+                    r"gh((?:\s+-\S+(?:\s+(?!issue\b)[^\s;&|-]\S*)?)*\s+)issue\s+(?:create|new)\b([^;&|\n]*)")
 SAY = """Blocked (Loops): tickets in this project go through Loops, so a finding, its priority and its fix stay joined.
 1. Send the finding with its ticket written:
    python3 -I {loops} emit --type signal.received --project {project} --source mac/thread --subject review:<name> \
@@ -36,17 +35,78 @@ def listed():
     return out
 
 
+def commands(text):
+    """The command text with quoted words as Q and comments gone. What `$(...)` and backticks run inside double quotes is
+    put on its own line, because it runs."""
+    out, ran, i = [], [], 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            out.append(text[i:i + 2])
+            i += 2
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;&|("):
+            i = text.find("\n", i) if "\n" in text[i:] else len(text)
+        elif c == "'":
+            end = text.find("'", i + 1)
+            out.append("Q")
+            i = end + 1 if end >= 0 else len(text)
+        elif c == '"':
+            i += 1
+            while i < len(text) and text[i] != '"':
+                if text[i] == "\\":
+                    i += 2
+                elif text.startswith("$(", i) or text[i] == "`":
+                    start = i + (2 if text[i] == "$" else 1)
+                    i = closing(text, start) if text[i] == "$" else (text.find("`", start) + 1 or len(text) + 1) - 1
+                    ran.append(commands(text[start:i]))
+                    i += 1
+                else:
+                    i += 1
+            out.append("Q")
+            i += 1
+        else:
+            out.append(";" if c == "`" else c)
+            i += 1
+    return "\n".join(["".join(out), *ran])
+
+
+def closing(text, i):
+    """Where the `$(` opened just before `i` closes, past quotes and nested brackets."""
+    depth = 1
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 1
+        elif c == "'":
+            i = text.find("'", i + 1) if "'" in text[i + 1:] else len(text)
+        elif c == '"':
+            i += 1
+            while i < len(text) and text[i] != '"':
+                if text.startswith("$(", i):
+                    i = closing(text, i + 2)
+                i += 2 if text[i:i + 1] == "\\" else 1
+        elif c in "()":
+            depth += 1 if c == "(" else -1
+            if not depth:
+                return i
+        i += 1
+    return len(text)
+
+
 def filing(event):
     """The arguments of a direct filing, or None. Quoted text and heredoc bodies are words, not commands."""
-    tool = event.get("tool_name") or ""
-    if tool != "Bash":
-        return "" if re.search(r"(?:^|__)create_issue$", tool) else None
-    raw = str((event.get("tool_input") or {}).get("command") or "").replace("\\\n", " ")
+    tool, given = event.get("tool_name") or "", event.get("tool_input") or {}
+    if tool != "Bash":  # other trackers have a create_issue too; those are not this project's
+        if not re.search(r"(?:github|t3-code).*__create_issue$", tool, re.IGNORECASE):
+            return None
+        repo = str(given.get("repository") or given.get("repo") or "")
+        repo = "%s/%s" % (given["owner"], repo) if given.get("owner") and repo and "/" not in repo else repo
+        return " --repo " + repo if "/" in repo else ""
+    raw = str(given.get("command") or "").replace("\\\n", " ")
     # A quoted repository is kept: it says which project the ticket is for.
     raw = re.sub(r"(--repo|-R)([ =]?)(['\"])([\w./:-]+)\3", r"\1\2\4", HEREDOC.sub(r"\3\n", raw))
-    bare = QUOTED.sub("Q", raw)
-    found = next((m for m in CREATE.finditer(bare) if not re.search(r"\s(?:--help|-h)\b", m.group(1))), None)
-    return found.group(1) if found else None
+    found = next((m for m in CREATE.finditer(commands(raw)) if not re.search(r"\s(?:--help|-h)\b", m.group(2))), None)
+    return found.group(1) + found.group(2) if found else None
 
 
 def refusal(event):
