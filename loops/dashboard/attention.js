@@ -51,7 +51,7 @@ export function projectCounts(units, slugs, steps, now = Date.now()) {
   return out;
 }
 
-/** The sidebar: held units oldest first, then idle ones, then outer-loop signals waiting for diagnosis.
+/** The sidebar: held units oldest first, then idle ones, then outer-loop findings: your decisions first.
  *  Everything else is one count, "N active, nothing needed". */
 export function attentionQueue(units, steps, now = Date.now()) {
   const held = [], idle = [], waiting = [];
@@ -61,15 +61,22 @@ export function attentionQueue(units, steps, now = Date.now()) {
     if (kind === "merged") continue;
     if (kind === "held") held.push(u);
     else if (kind === "idle") idle.push(u);
-    else if (u.loop === "outer" && u.step === 0) waiting.push(u);
+    else if (u.need) waiting.push(u);
     else active++;
   }
   held.sort((a, b) => heldSince(a) - heldSince(b));
   const quiet = (u) => Date.parse(u.active || u.since) || 0;
   idle.sort((a, b) => quiet(a) - quiet(b));
-  waiting.sort((a, b) => quiet(a) - quiet(b));
+  waiting.sort((a, b) => (b.need === "decide") - (a.need === "decide") || quiet(a) - quiet(b));
   return { rows: [...held.map((u) => ({ why: "held", u })), ...idle.map((u) => ({ why: "idle", u })),
                   ...waiting.map((u) => ({ why: "waiting", u }))], active };
+}
+
+/** What an outer-loop finding waits for, in words. `since` is how long, already worded. */
+export function needNote(u, since) {
+  if (u.need === "decide") return `Ticket draft waiting for your yes or no · ${since}`;
+  if (u.need === "draft") return `Needs a ticket draft · ${since}`;
+  return "Signal waiting for diagnosis";
 }
 
 /** Units behind a "+N" marker or at one step, held first, so a hidden held unit is one keypress away. */

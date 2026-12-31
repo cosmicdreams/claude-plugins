@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attentionQueue, heldChip, liveState, projectCounts, refFromHash, ringCounts, stepList, unitHash } from "../dashboard/attention.js";
+import { attentionQueue, heldChip, liveState, needNote, projectCounts, refFromHash, ringCounts, stepList, unitHash } from "../dashboard/attention.js";
 
 const NOW = Date.parse("2030-01-01T12:00:00Z");
 const ago = (s) => new Date(NOW - s * 1000).toISOString();
@@ -31,10 +31,19 @@ test("held oldest first, then idle, then outer signals waiting", () => {
   const units = [unit("new-held", { held: true, holds: [{ time: ago(100) }] }),
                  unit("idle", { active: ago(9000) }),
                  unit("old-held", { held: true, holds: [{ time: ago(900) }] }),
-                 unit("signal", { loop: "outer", step: 0 }),
+                 unit("signal", { loop: "outer", step: 0, need: "diagnose", active: ago(900) }),
+                 unit("bare", { loop: "outer", step: 0, need: "draft", active: ago(800) }),
+                 unit("yours", { loop: "outer", step: 1, need: "decide" }),
+                 unit("filed", { loop: "outer", step: 2, need: null }),
                  unit("merged", { last: "pr.merged" })];
   assert.deepEqual(attentionQueue(units, STEPS, NOW).rows.map((r) => [r.why, r.u.unit]),
-                   [["held", "old-held"], ["held", "new-held"], ["idle", "idle"], ["waiting", "signal"]]);
+                   [["held", "old-held"], ["held", "new-held"], ["idle", "idle"],
+                    ["waiting", "yours"], ["waiting", "signal"], ["waiting", "bare"]]);
+});
+
+test("a finding says whether it waits for your answer, a draft or a diagnosis", () => {
+  assert.deepEqual(["decide", "draft", "diagnose"].map((need) => needNote({ need }, "2 d ago")),
+                   ["Ticket draft waiting for your yes or no · 2 d ago", "Needs a ticket draft · 2 d ago", "Signal waiting for diagnosis"]);
 });
 
 test("every unit behind a +N marker is listed, held first", () => {

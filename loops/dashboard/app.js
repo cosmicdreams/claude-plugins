@@ -1,7 +1,7 @@
 // Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
 // All text from events goes in with textContent, never as HTML.
 import { RINGS, drawFrame, el, fitRings, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
-import { attentionQueue, detectorChip, heldChip, liveState, projectCounts, refFromHash, ringCounts, stepList, unitHash, unplacedLine } from "./attention.js";
+import { attentionQueue, detectorChip, heldChip, liveState, needNote, projectCounts, refFromHash, ringCounts, stepList, unitHash, unplacedLine } from "./attention.js";
 import { findStop, historyMissing, laps, replayFrames, stopOutcome, unitState } from "./path.js";
 
 const $ = (id) => document.getElementById(id);
@@ -473,7 +473,7 @@ function drawQueue(units) {
     const at = unitState(u, state.steps[u.loop]?.[u.step]);
     const note = why === "held"
       ? at.label + ((u.holds || [])[0]?.detail ? " — " + u.holds[0].detail : "") + " · " + stepName(u.loop, u.step)
-      : why === "idle" ? `${at.label} at ${stepName(u.loop, u.step)}` : "Signal waiting for diagnosis";
+      : why === "idle" ? `${at.label} at ${stepName(u.loop, u.step)}` : needNote(u, ago(u.since));
     list.append(unitRow(u, note));
   }
   rest.textContent = q.active ? `${q.active} active, nothing needed` : q.rows.length ? "" : "Nothing needs you.";

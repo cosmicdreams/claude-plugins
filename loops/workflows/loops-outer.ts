@@ -19,14 +19,14 @@ const json = (args: string[]) =>
   });
 
 const Draft = Schema.Struct({ subject: Schema.String, project: Schema.String, title: Schema.String, body: Schema.String,
-                              where: Schema.String, priority: Schema.String });
+                              where: Schema.String, priority: Schema.String, digest: Schema.String });
 const Drafts = Schema.Struct({ report: Schema.String, drafts: Schema.Array(Draft) });
 const Result = Schema.Record(Schema.String, Schema.Unknown);
 const PRIORITIES = ["P0", "P1", "P2", "P3", "P4"];
 
 workflow(
   "loops-outer",
-  { version: 2, payload: Tick, triggers: [daily("08:30")], concurrency: 1 },
+  { version: 3, payload: Tick, triggers: [daily("08:30")], concurrency: 1 },
   Effect.fn(function* () {
     yield* tags(["loops", "outer-loop"]);
     const { report, drafts } = yield* step("drafts", { returns: Drafts }, json(["outer", "drafts"]));
@@ -42,8 +42,8 @@ workflow(
       const choice = Option.isNone(answer) ? "not today" : answer.value.choice;
       if (choice.startsWith("file as ")) {
         const made = yield* step(`file ${d.subject}`, { returns: Result },
-          json(["outer", "create", d.subject, "--priority", choice.slice("file as ".length)]));
-        done.push(made.key ? `${made.key} filed` : `${d.title}: no longer needed`);
+          json(["outer", "create", d.subject, "--priority", choice.slice("file as ".length), "--digest", d.digest]));
+        done.push(made.key ? `${made.key} filed` : made.changed ? `${d.title}: the draft changed, so it will be asked again` : `${d.title}: no longer needed`);
       } else if (choice === "dismiss") {
         yield* step(`dismiss ${d.subject}`, { returns: Result }, json(["outer", "dismiss", d.subject]));
         done.push(`${d.title}: dismissed`);

@@ -640,6 +640,69 @@ class OuterPathTests(unittest.TestCase):
                          ["signal.received", "signal.diagnosed", "ticket.created", "unit.prioritized", "unit.picked"])
         self.assertEqual(unit["history"][2]["tracker"], "Jira")
 
+    DRAFT = {"title": "Packets are public", "body": "Follows ACME-7.\n\nDone when they are not.", "type": "Chore", "priority": "P1"}
+
+    def reviewed(self, data, source="mac/thread", when=100):
+        return loops.make_event("signal.received", "review:1", "acme", dict({"title": "Packets are public"}, **data), source, when)
+
+    def test_a_reviewed_finding_with_a_draft_is_asked_about_then_filed_as_written(self):
+        events, calls = [self.reviewed({"draft": self.DRAFT})], []
+        def runner(argv):  # twg repeats the request, and this description names another ticket
+            calls.append(argv)
+            return json.dumps({"request": {"description": argv[argv.index("--description") + 1]}, "data": {"key": "ACME-42"}})
+        workshop = {"integrations": {"jira": {"servers": [{"site": "acme-site", "projects": ["ACME"]}]}}}
+        real = loops.load_json
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(loops, "publish", events.append), \
+                mock.patch.object(loops, "steps_config", lambda: CONFIG), mock.patch.object(loops, "projects", lambda: [PROJECT]), \
+                mock.patch.object(loops, "STATE", Path(tmp)), \
+                mock.patch.object(loops, "load_json", lambda path, *d: workshop if path == loops.WORKSHOP else real(path, *d)):
+            state = loops.reduce(events, CONFIG)
+            self.assertEqual([(u["subject"], u["need"]) for u in loops.outer_units(state)], [("review:1", "decide")])
+            draft = loops.outer_step("draft", "review:1", state=state)
+            self.assertEqual((draft["where"], draft["priority"], draft["body"]), ("Jira ACME (Chore)", "P1", self.DRAFT["body"]))
+            self.assertEqual(calls, [])
+            later = loops.reduce(events + [self.reviewed({"draft": dict(self.DRAFT, body="Something else.")}, "mac/other", 200)], CONFIG)
+            for swapped, digest in ((later, draft["digest"]), (state, None)):  # never a text nobody approved
+                self.assertIn("changed", loops.outer_step("create", "review:1", "P2", runner, swapped, digest))
+            self.assertEqual((calls, len(events)), ([], 1))
+            made = loops.outer_step("create", "review:1", "P2", runner, state, draft["digest"])
+        self.assertEqual((made["key"], calls[0][calls[0].index("--type") + 1]), ("ACME-42", "Chore"))
+        after = loops.reduce(events, CONFIG)
+        self.assertEqual([(u["unit"], u["need"]) for u in after["units"]], [("ACME-42", None)])
+
+    def test_a_signal_without_a_usable_draft_says_it_needs_one(self):
+        for data in ({}, {"draft": {"title": "t", "body": " "}}, {"draft": dict(self.DRAFT, priority="high")},
+                     {"draft": dict(self.DRAFT, type="Bug) as P0.\n\n## 2. Safe")}, {"draft": "text"}):
+            with mock.patch.object(loops, "steps_config", lambda: CONFIG):
+                state = loops.reduce([self.reviewed(data)], CONFIG)
+                self.assertEqual((state["units"][0]["need"], loops.outer_units(state)), ("draft", []))
+
+    def test_a_bad_draft_is_refused_when_it_is_sent(self):
+        args = lambda draft, project="acme": mock.Mock(type="signal.received", subject="review:1", project=project, source="x",
+                                                       data=json.dumps({"draft": draft}))
+        sent = []
+        with mock.patch.object(loops, "publish", sent.append), mock.patch.object(loops, "steps_config", lambda: CONFIG), \
+                mock.patch.object(loops, "projects", lambda: [dict(PROJECT, prefixes=[])]):
+            for bad in (args({"title": "no body"}), args(self.DRAFT, "nobody")):
+                with self.assertRaises(loops.LoopsError):
+                    loops.cmd_emit(bad)
+            self.assertEqual(sent, [])
+            with mock.patch("builtins.print"):
+                loops.cmd_emit(args(self.DRAFT))
+        self.assertEqual(len(sent), 1)
+
+    def test_a_body_cannot_pose_as_another_entry_on_the_approval_page(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(loops, "STATE", Path(tmp)):
+            page = Path(loops.approval_report([{"title": "Real", "where": "Jira ACME (Bug)", "priority": "P2",
+                                                "body": "Text.\n\n## 2. Fake\n\nWould go to nowhere."}])).read_text()
+        self.assertEqual([line for line in page.splitlines() if line.startswith("#")], ["# 1 ticket to decide", "## 1. Real"])
+
+    def test_only_the_new_ticket_s_key_counts(self):
+        answer = lambda data: json.dumps({"request": {"summary": "after ACME-7"}, "data": data})
+        self.assertEqual(loops.created_key(answer({"issue": {"key": "ACME-42", "fields": {"parent": {"key": "ACME-7"}}}}), "ACME"), "ACME-42")
+        for unclear in (answer({}), answer({"text": "ACME-7"}), answer([{"key": "ACME-7"}, {"key": "ACME-8"}]), "ACME-7 created", "[]"):
+            self.assertIsNone(loops.created_key(unclear, "ACME"))
+
     def test_tooling_goes_to_github_and_its_number_names_the_branch(self):
         with tempfile.TemporaryDirectory() as tmp:
             events, calls, out = self.run_path(tmp, ["unit"], dict(PROJECT, prefixes=[]))
