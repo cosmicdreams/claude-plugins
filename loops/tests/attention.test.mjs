@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attentionQueue, heldChip, liveState, refFromHash, ringCounts, stepList, unitHash } from "../dashboard/attention.js";
+import { attentionQueue, heldChip, liveState, projectCounts, refFromHash, ringCounts, stepList, unitHash } from "../dashboard/attention.js";
 
 const NOW = Date.parse("2030-01-01T12:00:00Z");
 const ago = (s) => new Date(NOW - s * 1000).toISOString();
@@ -72,4 +72,17 @@ test("the page address names the picked unit and finds it again", () => {
   assert.equal(refFromHash(""), null);
   assert.equal(refFromHash("#other=1"), null);
   assert.equal(refFromHash("#unit=%E0%A4%A"), null); // a broken address picks nothing rather than throwing
+});
+
+test("work per project: open units by loop, held and idle, merged left out, hidden projects still counted", () => {
+  const units = [unit("ACME-1", { project: "acme" }), unit("ACME-2", { project: "acme", held: true, holds: [{ reason: "proof", time: ago(60) }] }),
+                 unit("ACME-3", { project: "acme", active: ago(7200) }), unit("ACME-4", { project: "acme", last: "pr.merged" }),
+                 unit("sig-1", { project: "acme", loop: "outer" }), unit("EX-1", { project: "example" }), unit("stray", { project: "other" })];
+  const c = projectCounts(units, ["acme", "example", "quiet"], STEPS, NOW);
+  assert.deepEqual([...c.keys()], ["acme", "example", "quiet"]);
+  const { text, ...acme } = c.get("acme");
+  assert.deepEqual(acme, { total: 4, inner: 3, outer: 1, held: 1, idle: 1 });
+  assert.equal(text, "3 in the inner loop · 1 in the outer loop · 1 held · 1 idle");
+  assert.equal(c.get("example").total, 1);
+  assert.equal(c.get("quiet").text, "nothing in the loops");
 });
