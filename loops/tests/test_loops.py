@@ -297,7 +297,7 @@ class ImporterTests(unittest.TestCase):
              "createdAt": stamp(90000), "updatedAt": stamp(90000), "mergedAt": None, "closedAt": None,
              "reviewDecision": "", "author": None, "url": "u4"},
         ]
-        events = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(prs))
+        events = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(prs), threads=lambda *a: {})
         state = loops.reduce(events, CONFIG)
         by = {u["unit"]: u for u in state["units"]}
         self.assertEqual(set(by), {"ACME-5", "acme:feature/b"})
@@ -313,17 +313,17 @@ class ImporterTests(unittest.TestCase):
                      "createdAt": stamp(900), "updatedAt": stamp(updated), "mergedAt": None, "closedAt": None,
                      "reviewDecision": "", "author": None, "url": "u7", "reviews": reviews}]
         asked = {"id": "R1", "state": "CHANGES_REQUESTED", "submittedAt": stamp(800), "commit": {"oid": "a1"}}
-        first = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(pr(700, [asked])))
-        again = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(pr(100, [asked])))
+        first = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(pr(700, [asked])), threads=lambda *a: {})
+        again = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(pr(100, [asked])), threads=lambda *a: {})
         reviews = lambda evs: [e for e in evs if e["type"] == "review.updated"]
         self.assertEqual([e["id"] for e in reviews(first)], [e["id"] for e in reviews(again)])
         self.assertEqual(reviews(first)[0]["data"]["sha"], "a1")
         approved = {"id": "R2", "state": "APPROVED", "submittedAt": stamp(300), "commit": {"oid": "a2"}}
-        later = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(pr(50, [asked, approved])))
+        later = loops.import_github(PROJECT, now - 3600, runner=lambda args: json.dumps(pr(50, [asked, approved])), threads=lambda *a: {})
         self.assertEqual([e["data"]["held"] for e in reviews(later)], [True, False])
         comment = {"id": "R3", "state": "COMMENTED", "submittedAt": stamp(200), "commit": {"oid": "a2"}}
         self.assertEqual(len(reviews(loops.import_github(
-            PROJECT, now - 3600, runner=lambda args: json.dumps(pr(50, [comment]))))), 0)
+            PROJECT, now - 3600, runner=lambda args: json.dumps(pr(50, [comment])), threads=lambda *a: {}))), 0)
 
     def test_fork_prs_are_ignored_and_a_close_needs_the_same_branch(self):
         now = time.time()
@@ -432,6 +432,7 @@ class ImporterTests(unittest.TestCase):
             self.assertIn(sys.executable, text)
             self.assertNotIn("__PYTHON__", text)
             self.assertNotIn("__LOOPS__", text)
+            self.assertNotIn("__T3__", text)
             self.assertTrue((Path(tmp) / "share/scripts/loops.py").exists())
 
     def test_receipts_skip_health_runs_and_other_workspaces(self):
@@ -756,6 +757,78 @@ class UnitReferenceTests(unittest.TestCase):
         self.assertNotIn("\x1b", text)
         self.assertNotIn("\x07", text)
         self.assertFalse(any(line.startswith("held by gate") for line in text.splitlines()))
+
+
+class SentBackTests(unittest.TestCase):
+    """After a pull request opens, a failed check or a comment returns the work to Edit until a new commit answers it."""
+
+    def state(self, *more):
+        events = [ev("head.observed", "ACME-1", 100, branch="fix", sha="a1"),
+                  ev("pr.opened", "ACME-1", 110, branch="fix", key="ACME-1", pr=7, url="https://github.com/example/acme/pull/7"),
+                  *more]
+        return loops.reduce(events, CONFIG)["units"][0]
+
+    def step(self, unit):
+        return CONFIG["loops"][unit["loop"]][unit["step"]]["id"]
+
+    def test_a_failed_check_returns_it_and_a_new_commit_ends_that(self):
+        failed = ev("checks.updated", "ACME-1", 120, branch="fix", sha="a1", held=True, detail="failing: phpunit")
+        self.assertEqual(self.step(self.state()), "review")
+        unit = self.state(failed)
+        self.assertEqual((self.step(unit), unit["sent_back"][0]["detail"]), ("edit", "failing: phpunit"))
+        pushed = ev("head.observed", "ACME-1", 130, branch="fix", sha="a2")
+        self.assertEqual(self.step(self.state(failed, pushed)), "review")
+        self.assertIn("rework ACME-1", loops.describe_unit(unit, {}))
+
+    def test_comments_return_it_until_answered_whatever_the_checks_say(self):
+        asked = ev("review.updated", "ACME-1", 120, branch="fix", sha="a1", held=True, detail="1 open comment", reason=loops.COMMENTS)
+        green = ev("checks.updated", "ACME-1", 121, branch="fix", sha="a1", held=False, detail="green")
+        approved = ev("review.updated", "ACME-1", 122, branch="fix", sha="a1", held=False, detail="approved")
+        self.assertEqual(self.step(self.state(asked, green, approved)), "edit")
+        done = ev("review.updated", "ACME-1", 123, branch="fix", sha="a1", held=False, detail="comments answered", reason=loops.COMMENTS)
+        self.assertEqual(self.step(self.state(asked, done)), "review")
+        merged = ev("pr.merged", "ACME-1", time.time(), branch="fix")
+        self.assertEqual(self.step(self.state(asked, merged)), "merge")
+
+    def threads(self, **change):
+        thread = dict({"id": "T1", "isResolved": False, "isOutdated": False, "path": "a.php", "line": 4, "comments": {"nodes": [
+            {"id": "C1", "body": "why?", "url": "u", "createdAt": "2026-12-26T10:00:00Z", "author": {"login": "rev"}}]}}, **change)
+        raw = {"data": {"repository": {"pullRequests": {"nodes": [
+            {"number": 7, "author": {"login": "me"}, "reviewThreads": {"nodes": [thread]}}]}}}}
+        return loops.review_threads("example/acme", lambda argv: json.dumps(raw))
+
+    def test_a_thread_is_open_only_while_the_next_move_is_ours(self):
+        self.assertTrue(self.threads()[7][0]["open"])
+        mine = {"nodes": [{"id": "C2", "body": "because", "url": "u", "createdAt": "2026-12-26T11:00:00Z", "author": {"login": "me"}}]}
+        for change in ({"isResolved": True}, {"isOutdated": True}, {"comments": mine}):
+            self.assertFalse(self.threads(**change)[7][0]["open"], change)
+        pr, base = {"number": 7, "headRefOid": "a1"}, {"branch": "fix"}
+        ask = lambda threads: loops.open_comments(PROJECT, pr, threads, "ACME-1", base, "t")
+        first, again, done = ask(self.threads()[7])[0], ask(self.threads()[7])[0], ask(self.threads(isResolved=True)[7])[0]
+        self.assertEqual(first["id"], again["id"])
+        self.assertNotEqual(first["id"], done["id"])
+        self.assertEqual((first["data"]["held"], done["data"]["held"]), (True, False))
+        self.assertEqual(ask([]), [])
+
+    def test_the_list_names_each_reason_once_and_leaves_old_ones_alone(self):
+        now = time.time()
+        unit = self.state(ev("checks.updated", "ACME-1", now - 60, branch="fix", sha="a1", held=True, detail="failing: phpunit"))
+        with mock.patch.object(loops, "worktree_branches", lambda p: {"fix": ("/tmp/acme/worktrees/fix", "a1")}):
+            row = loops.rework_units([unit], [PROJECT], now)[0]
+            self.assertEqual((row["checkout"], row["new"], row["why"]), ("/tmp/acme/worktrees/fix", True, "failing: phpunit"))
+            self.assertEqual(loops.rework_units([unit], [PROJECT], now)[0]["key"], row["key"])
+            self.assertFalse(loops.rework_units([unit], [PROJECT], now + 3 * 86400)[0]["new"])
+        with mock.patch.object(loops, "worktree_branches", lambda p: {}):
+            self.assertEqual(loops.rework_units([unit], [PROJECT], now), [])  # no checkout here: nothing to start
+
+    def test_the_packet_says_what_failed_what_was_asked_and_where(self):
+        pr = {"url": "https://x/7", "headRefName": "fix", "baseRefName": "main", "headRefOid": "a1", "mergeable": "CONFLICTING",
+              "statusCheckRollup": [{"name": "phpunit", "conclusion": "FAILURE", "detailsUrl": "https://x/run"},
+                                    {"name": "lint", "conclusion": "SUCCESS"}], "reviews": []}
+        text = loops.rework_packet({"unit": "ACME-1"}, "/tmp/acme/worktrees/fix", pr, self.threads()[7])
+        for part in ("- phpunit  https://x/run", "conflicts with main", "/tmp/acme/worktrees/fix", "rev at a.php:4", "  | why?"):
+            self.assertIn(part, text)
+        self.assertNotIn("lint", text)
 
 
 @unittest.skipUnless(shutil.which("nats-server") and shutil.which("nats"), "needs nats-server and nats")

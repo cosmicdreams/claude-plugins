@@ -25,17 +25,33 @@ const counts = Effect.map(loops(["status", "--json"]), (out) => {
     held: units.filter((u) => u.held).length,
   };
 });
+// Work a failed check or a reviewer sent back: one loops-rework run per reason. The key makes a repeat the same run,
+// so the question is asked once, and this workflow never waits for the answer.
+const T3_CLI = "__T3__";
+const Back = Schema.Struct({ unit: Schema.String, title: Schema.String, why: Schema.String, key: Schema.String,
+                             checkout: Schema.String, t3_project: Schema.String, new: Schema.Boolean });
+const startRework = (b: typeof Back.Type) =>
+  Effect.tryPromise({
+    try: () => new Promise<boolean>((resolve, reject) =>
+      execFile(T3_CLI, ["workflow", "start", "loops-rework", "--key", b.key, "--input", JSON.stringify(b)], { timeout: 60_000 },
+        (err, _out, stderr) => (err ? reject(new Error(String(stderr || err.message).slice(0, 500))) : resolve(true)))),
+    catch: (e) => e as Error,
+  });
 const lastJson = (out: string) => JSON.parse(out.trim().split("\n").pop() ?? "{}");
 const Published = Schema.Struct({ published: Schema.Number, failed: Schema.Array(Schema.String) });
 
 workflow(
   "loops-import",
-  { version: 4, payload: Tick, triggers: [every("5 minutes")], concurrency: 1 },
+  { version: 5, payload: Tick, triggers: [every("5 minutes")], concurrency: 1 },
   Effect.fn(function* () {
     yield* tags(["loops"]);
     const before = yield* step("count-before", { returns: Counts }, counts);
     const out = yield* step("import", { returns: Published }, Effect.map(loops(["import", "--days", "2"]), lastJson));
     const after = yield* step("count-after", { returns: Counts }, counts);
+    const back = yield* step("sent-back", { returns: Schema.Array(Back) }, Effect.map(loops(["rework"]), lastJson));
+    for (const b of back.filter((b) => b.new && b.t3_project)) {
+      yield* step(`ask about ${b.key}`, { returns: Schema.Boolean }, startRework(b));
+    }
     const failed = out.failed.length ? ` · failed: ${out.failed.join(", ")}` : "";
     yield* title(`Loops import: ${out.published} new event${out.published === 1 ? "" : "s"} · ${after.units} units (${after.held} held)${failed}`);
     return { published: out.published, before, after };
