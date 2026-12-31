@@ -59,6 +59,23 @@ class NextStep(unittest.TestCase):
         bare = dict(clean, data=dict(clean["data"], detail=loops.NO_CHECKS))
         self.assertEqual(self.step([opened, bare], now), ("me", "merge"))
 
+    def test_work_loops_started_and_left_is_my_decision_as_its_notification_says(self):
+        picked = ev("unit.picked", "acme#7", 100, key="acme#7", branch="feat/7-x")
+        claimed = {"acme": {"key": "acme#7", "branch": "feat/7-x", "since": loops.seconds(picked["time"])}}
+        late = loops.seconds(picked["time"]) + loops.STUCK_AFTER + 60
+        config = loops.steps_config()
+        found = loops.reduce([picked], config, late, claimed=claimed)["units"][0]["next"]
+        self.assertEqual((found["owner"], found["kind"]), ("me", "stopped"))
+        self.assertTrue(found["command"].endswith("pickup 'acme#7' --drop"), found["command"])
+        self.assertEqual(loops.reduce([picked], config, late)["units"][0]["next"]["owner"], "nobody")
+
+    def test_an_unapproved_ticket_is_my_yes_and_an_approved_one_is_loops(self):
+        ranked = ev("unit.prioritized", "acme#7", 100, key="acme#7", priority="P1", detail="P1")
+        config = dict(loops.steps_config(), pickup={"projects": {"acme": {}}})
+        step = lambda **kw: loops.reduce([ranked], config, loops.seconds(ranked["time"]) + 60, **kw)["units"][0]["next"]
+        self.assertEqual((step(unapproved=["acme#7"])["owner"], step(unapproved=["acme#7"])["kind"]), ("me", "approve"))
+        self.assertEqual((step()["owner"], step()["kind"]), ("loops", "queued"))
+
     def test_a_hold_before_a_pull_request_is_an_agents_to_clear(self):
         failed = ev("proof.finished", "acme:fix/a", 100, branch="fix/a", status="FAIL", held=True)
         self.assertEqual(self.step([failed]), ("loops", "held"))

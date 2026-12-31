@@ -702,7 +702,7 @@ def observed_head(event):
     return data["sha"], seconds(data.get("observed_at")) or moment(event)
 
 
-def reduce(events, config, now=None):
+def reduce(events, config, now=None, claimed=None, unapproved=()):
     where = placement(config)
     events = one_proof_per_receipt(carve(events, config))
     seen, units, unplaced = set(), {}, {}
@@ -870,8 +870,13 @@ def reduce(events, config, now=None):
             unit["proof"]["current"] = not sha or unit["proof"]["sha"] == sha
         if unit["gate"]:
             unit["gate"]["superseded"] = bool(sha and unit["gate"]["sha"] != sha)
+    stuck = {q["name"] for q in stuck_pickups(units.values(), now, claimed or {})}
+    picked_up = (config.get("pickup") or {}).get("projects") or {}
+    for unit in units.values():
         steps = config["loops"][unit["loop"]]
-        unit["next"] = next_step(unit, steps[min(unit["step"], len(steps) - 1)].get("stale_after", 3600), now or time.time())
+        stale_after = steps[min(unit["step"], len(steps) - 1)].get("stale_after", 3600)
+        unit["next"] = next_step(unit, stale_after, now or time.time(), stuck=unit.get("key") in stuck,
+                                 unapproved=unit["unit"] in unapproved, starts=unit["project"] in picked_up)
     latest, shown = [], set()
     for row in recent[::-1]:  # one line per unit: its newest event
         if row["unit"] not in shown:
@@ -892,9 +897,9 @@ def asked_recently(unit, now):
     return bool(back) and now - max(seconds(h.get("asked") or h["time"]) or 0 for h in back) < REWORK_DAYS * 86400
 
 
-def next_step(unit, stale_after, now):
+def next_step(unit, stale_after, now, stuck=False, unapproved=False, starts=False):
     """The one next step for a unit: who takes it ("me", "loops" or "nobody"), one sentence, and the link or command
-    that does it. The dashboard's list and details, and the rework question, all follow this."""
+    that does it. The dashboard's list and details follow this, and it names as yours what the notifications ask about."""
     url = (unit.get("refs") or {}).get("url") or ""
     url = url if url.startswith("https://") else ""
     named = shlex.quote(unit["unit"])
@@ -905,12 +910,22 @@ def next_step(unit, stale_after, now):
 
     if unit.get("last") == "pr.merged":
         return step("nobody", "done", "It is merged, so nothing is left to do.")
+    key = shlex.quote(str(unit.get("key")))
+    if stuck:
+        return step("me", "stopped", "Loops started this and has no pull request: finish it, or let it go.",
+                    "%s pickup %s --drop" % (LOOPS_CMD, key))
+    if unit.get("last") == "unit.prioritized":
+        if unapproved:
+            return step("me", "approve", "Read this ticket's text and say yes to it, so Loops can start it.",
+                        "%s pickup %s --approve" % (LOOPS_CMD, key))
+        if starts:
+            return step("loops", "queued", "Loops picks this up when the project is free.", "" if url else show)
     if unit["loop"] == "outer":
         need = unit.get("need")
         if need == "decide":
             text = "The ticket text changed: say yes or no to the new text when Loops asks in T3." if unit.get("draft_changed") \
                 else "Say yes or no to this ticket when Loops asks in T3."
-            return step("me", "ticket", text, LOOPS_CMD + " outer drafts")
+            return step("me", "ticket", text, "%s outer draft %s" % (LOOPS_CMD, named))
         if need == "diagnose":
             return step("loops", "diagnose", "Loops runs its diagnosis next.", "%s outer diagnose %s" % (LOOPS_CMD, named))
         if need == "draft":
@@ -1501,7 +1516,9 @@ def build_state(events=None):
     """Everything a view needs: units, steps, projects, recent and latest events."""
     config = steps_config()
     events = replay() if events is None else events
-    state = reduce(events, config)
+    # GitHub is asked once, by `remind`; a yes since then is read here, so an approved ticket leaves at once.
+    waiting = [k for k in load_json(STATE / "unapproved.json", []) if not approved_priority(k)]
+    state = reduce(events, config, claimed=claims(), unapproved=waiting)
     state["sources"] = sources(events, config)
     state["detectors"] = detectors(events, config, state, state["sources"])
     state["steps"] = {loop: [{"id": s["id"], "name": s["name"], "hover": s.get("hover", []),
@@ -1890,13 +1907,13 @@ def start_pickup(ref, units, runner=None):
             "t3_project": rule["t3_project"], "model": model, "brief": pickup_brief(issue, tree, branch, base, home["repo"], rule["proof"])}
 
 
-def stuck_pickups(units, now=None):
+def stuck_pickups(units, now=None, claimed=None):
     """Work Loops started that has gone hours without a pull request, worded like a question so it is said like one."""
     now, known = now or time.time(), {u.get("key"): u for u in units}
     opened = lambda c: any(h["type"] == "pr.opened" and h["branch"] == c["branch"] for h in (known.get(c["key"]) or {}).get("history", []))
     return [{"runId": "stuck", "name": c["key"], "kind": "stuck", "request": {
                 "title": "%s was started and has no pull request. Finish it, or let it go: loops.py pickup %s --drop" % (c["key"], c["key"])}}
-            for c in claims().values() if now - c["since"] > STUCK_AFTER and not opened(c)]
+            for c in (claims() if claimed is None else claimed).values() if now - c["since"] > STUCK_AFTER and not opened(c)]
 
 
 def unapproved(units, runner=None):
@@ -2009,7 +2026,9 @@ def cmd_remind(args):
     out = run_text([shutil.which("t3") or "/opt/homebrew/bin/t3", "workflow", "questions", "--json"], timeout=60)
     book = STATE / "reminded.json"
     units = build_state()[0]["units"]
-    say, told = remind(json.loads(out) + stuck_pickups(units) + unapproved(units) + trouble(), load_json(book, {}))
+    waiting = unapproved(units)
+    write_private(STATE / "unapproved.json", json.dumps([q["name"] for q in waiting]) + "\n")  # for the dashboard
+    say, told = remind(json.loads(out) + stuck_pickups(units) + waiting + trouble(), load_json(book, {}))
     if say:
         more = " (and %d more)" % (len(say) - 1) if len(say) > 1 else ""
         asked = {(q.get("request") or {}).get("title") or q["name"] for q in json.loads(out)}
