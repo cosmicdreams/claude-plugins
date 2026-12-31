@@ -241,6 +241,24 @@ class ObservedHeadTests(unittest.TestCase):
         failed = ev("quick.checked", "acme:fix/a", 100, branch="fix/a", status="fail", held=True)
         self.assertFalse(unit_of([failed, passed])["held"])
 
+    def test_a_second_pick_up_of_the_same_branch_is_not_a_return(self):
+        # the live pick and the worktree importer's pick are one pick-up, not two visits.
+        live = ev("unit.picked", "acme:fix/a", 100, branch="fix/a", title="fix/a")
+        edit = ev("quick.checked", "acme:fix/a", 200, branch="fix/a", status="pass")
+        imported = loops.make_event("unit.picked", "acme:fix/a", "acme", {"branch": "fix/a", "title": "fix/a"},
+                                    "mac/importer-worktrees", 300)
+        unit = unit_of([live, edit, imported])
+        self.assertEqual([h["type"] for h in unit["history"]], ["unit.picked", "quick.checked"])
+        self.assertEqual(unit["step"], 1)
+        self.assertEqual(unit["since"], edit["time"])
+
+    def test_a_pick_up_of_another_branch_still_starts_a_new_attempt(self):
+        first = ev("unit.picked", "acme:ACME-1", 100, branch="fix/a", key="ACME-1")
+        again = ev("unit.picked", "acme:ACME-1", 200, branch="fix/b", key="ACME-1")
+        unit = unit_of([first, again])
+        self.assertEqual(unit["attempt"], 2)
+        self.assertEqual(unit["refs"]["branch"], "fix/b")
+
     def test_a_ticket_names_its_tracker_only_when_told(self):
         unit = unit_of([ev("signal.received", "acme:sig-1", 100, title="x"),
                         ev("ticket.created", "acme:sig-1", 200, key="gap-1", tracker="Beads")])
