@@ -1,15 +1,18 @@
-# Loops widget (macOS)
+# Loops app (macOS)
 
-An Extra Large desktop widget that draws the inner and outer loops, and a menu bar app that keeps it current.
+Sends Loops' notifications under Loops' own name. It has no window, menu bar icon or login item, and runs only to send one or to answer a click.
 
-- The app runs `~/.local/share/loops/scripts/loops.py watch` and, on each event (at most every 20 seconds), writes `status --json` to `~/.local/state/loops/widget/snapshot.json` and asks the widget to redraw. Its window and menu show how many units are held, whether the widget is drawing, Open dashboard and Open at login. It reads the display settings (`~/.config/loops/widget.json`, edited in the dashboard) on every refresh.
-- The widget reads only that snapshot and is display-only. Clicking it opens `loops://dashboard`, which the app answers by opening the dashboard in the browser.
+- `loops.py notify` runs `Loops --notify <title> <text> [unit]`. A click opens that unit in the dashboard. Without the app, or its permission to notify, `loops.py` falls back to `osascript`, which macOS shows as Script Editor.
+- `Loops --status` prints whether it may notify and whether notifications stay on screen. To make them stay: System Settings, Notifications, Loops, alert style Persistent.
+- Opened by hand, it asks for permission the first time and opens the dashboard.
 
-Build (Xcode installed; no Apple ID needed, it signs to run locally):
+Build and install (Xcode installed; no Apple ID needed, it signs to run locally):
 
 ```sh
 brew install xcodegen
 xcodegen generate
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project LoopsWidget.xcodeproj -scheme Loops -configuration Release -derivedDataPath build build
-cp -R build/Build/Products/Release/Loops.app /Applications/ && open /Applications/Loops.app
+rm -rf /Applications/Loops.app && cp -R build/Build/Products/Release/Loops.app /Applications/ && open /Applications/Loops.app
 ```
+
+The folder and the Xcode project keep the name of the widget that was here before, because the reviewed proof profile builds them by that name.

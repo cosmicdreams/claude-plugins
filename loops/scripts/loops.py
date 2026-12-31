@@ -6,7 +6,7 @@ Subcommands:
   streams  create the event streams, or lengthen an older one, without touching anything else
   emit     publish one event
   import   read what already exists (worktrees, test-lab receipts, GitHub) and publish new events
-  status   replay the stream and print where every unit is; --json for machines, --write-kv for the widget
+  status   replay the stream and print where every unit is; --json for machines, --write-kv for the key-value bucket
   show     print one unit, named by its reference, its dashboard address, its ticket key or its branch
   rework   what sent a unit back to Edit: failed checks, reviewers' words and the checkout to fix it in
   week     four numbers: first-try proofs, refusals, signal to merge, and how often you stepped in
@@ -1074,7 +1074,7 @@ def setup(args):
     streams()
     if nats("kv", "info", BUCKET, check=False).returncode:
         nats("kv", "add", BUCKET, "--history", "1")
-    # Agents and the widget run a stable copy, not the checkout setup ran from.
+    # Agents run a stable copy, not the checkout setup ran from.
     for rel in ("scripts/loops.py", "scripts/ticket_gate.py", "templates/loops.json", *("dashboard/" + n for n, _ in DASH_FILES.values())):
         (INSTALL / rel).parent.mkdir(parents=True, exist_ok=True)
         if (PLUGIN / rel).resolve() != (INSTALL / rel).resolve():
@@ -2002,16 +2002,26 @@ QUESTIONS = {"ticket", "rework", "stuck", "approve", "trouble"}
 REMIND_EVERY, REMIND_HOURS = 2 * 3600, (8, 20)
 
 
-def notify(title, text, runner=None):
-    """A macOS notification. The words are passed as arguments, never as script."""
-    (runner or (lambda argv: run_text(argv, timeout=20)))(
-        ["/usr/bin/osascript", "-e", "on run argv", "-e",
+LOOPS_APP = Path("/Applications/Loops.app/Contents/MacOS/Loops")  # built from macwidget/
+
+
+def notify(title, text, runner=None, unit=""):
+    """A macOS notification from the Loops app; a click opens `unit` in the dashboard. Without the app, or its permission,
+    macOS shows it as Script Editor's. The words are passed as arguments, never as script."""
+    runner = runner or (lambda argv: run_text(argv, timeout=20))
+    if LOOPS_APP.exists():
+        try:
+            runner([str(LOOPS_APP), "--notify", clean(title)[:80], clean(text)[:200], unit])
+            return
+        except (OSError, LoopsError, subprocess.SubprocessError):
+            pass
+    runner(["/usr/bin/osascript", "-e", "on run argv", "-e",
          'display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"', "-e", "end run",
          clean(title)[:80], clean(text)[:200]])
 
 
 def remind(questions, told, now=None):
-    """(what to say, the new record). Each open question is said once, then every two hours, in the daytime only."""
+    """(the questions to say, the new record). Each open question is said once, then every two hours, in the daytime only."""
     now = now or time.time()
     mine = {q["runId"] + "|" + q["name"]: q for q in questions if q.get("kind") in QUESTIONS}
     every = lambda k: 24 * 3600 if k.startswith("trouble|") else REMIND_EVERY  # news, not a question: once a day
@@ -2019,7 +2029,16 @@ def remind(questions, told, now=None):
     if not REMIND_HOURS[0] <= dt.datetime.fromtimestamp(now).hour < REMIND_HOURS[1]:
         return [], told
     due = [k for k in mine if now - told.get(k, 0) >= every(k)]
-    return [(mine[k].get("request") or {}).get("title") or mine[k]["name"] for k in due], dict(told, **{k: now for k in due})
+    return [mine[k] for k in due], dict(told, **{k: now for k in due})
+
+
+def question_words(q):
+    return (q.get("request") or {}).get("title") or q["name"]
+
+
+def question_unit(q):
+    """The unit a question is about, for the dashboard, or "" when it names none."""
+    return q["name"].removeprefix("ticket ") if q["kind"] in ("ticket", "stuck", "approve") else ""
 
 
 def cmd_remind(args):
@@ -2031,8 +2050,8 @@ def cmd_remind(args):
     say, told = remind(json.loads(out) + stuck_pickups(units) + waiting + trouble(), load_json(book, {}))
     if say:
         more = " (and %d more)" % (len(say) - 1) if len(say) > 1 else ""
-        asked = {(q.get("request") or {}).get("title") or q["name"] for q in json.loads(out)}
-        notify("Loops needs you" + more, "T3 Code, Workflows page: " + say[0] if say[0] in asked else say[0])
+        where = "T3 Code, Workflows page: " if say[0]["runId"] in {q["runId"] for q in json.loads(out)} else ""
+        notify("Loops needs you" + more, where + question_words(say[0]), unit=question_unit(say[0]))
     write_private(book, json.dumps(told) + "\n")  # after the notification, so a failed one is tried again
     print(json.dumps({"said": len(say)}))
 
@@ -2041,12 +2060,6 @@ def cmd_show(args):
     state, _ = build_state()
     unit = find_unit(state["units"], args.ref)
     print(json.dumps(unit, indent=2) if args.json else describe_unit(unit, state.get("steps") or {}))
-
-
-def cmd_watch(args):
-    """Print one line per new event, for the widget to redraw on. Runs until stopped."""
-    exe = shutil.which("nats") or "/opt/homebrew/bin/nats"
-    os.execvpe(exe, [exe, "sub", "loops.evt.>", "--raw"], nats_env())
 
 
 def cmd_serve_gate(args):
@@ -2141,7 +2154,7 @@ def dashboard_url(port=DASH_PORT):
 
 
 def clean_settings(raw):
-    """The display settings the dashboard, the Loops app and the widget share. Anything unexpected is dropped."""
+    """The display settings the dashboard uses. Anything unexpected is dropped."""
     raw = raw if isinstance(raw, dict) else {}
     names = raw.get("names") if isinstance(raw.get("names"), dict) else {}
     names = {slug(k): clean(v).strip()[:40] for k, v in names.items() if isinstance(v, str) and v.strip()}
@@ -2389,11 +2402,11 @@ def main(argv=None):
     say = sub.add_parser("notify", help="one macOS notification")
     say.add_argument("title")
     say.add_argument("text")
+    say.add_argument("--unit", default="", help="what a click opens in the dashboard")
     show = sub.add_parser("show", help="print one unit: its id, its dashboard address, its ticket key or its branch")
     show.add_argument("ref")
     show.add_argument("--json", action="store_true")
     sub.add_parser("serve-gate")
-    sub.add_parser("watch")
     dash = sub.add_parser("dashboard")
     dash.add_argument("--port", type=int, default=DASH_PORT)
     dash.add_argument("--url", action="store_true", help="print the address to open, with its token")
@@ -2411,8 +2424,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         {"setup": setup, "week": cmd_week, "rework": cmd_rework, "pickup": cmd_pickup, "remind": cmd_remind,
-         "notify": lambda a: notify(a.title, a.text), "streams": cmd_streams, "install-workflows": install_workflows, "outer": cmd_outer, "emit": cmd_emit, "import": cmd_import,
-         "status": cmd_status, "show": cmd_show, "serve-gate": cmd_serve_gate, "sense": cmd_sense, "watch": cmd_watch,
+         "notify": lambda a: notify(a.title, a.text, unit=a.unit), "streams": cmd_streams, "install-workflows": install_workflows, "outer": cmd_outer, "emit": cmd_emit, "import": cmd_import,
+         "status": cmd_status, "show": cmd_show, "serve-gate": cmd_serve_gate, "sense": cmd_sense,
          "dashboard": cmd_dashboard}[args.cmd](args)
     except LoopsError as exc:
         print(json.dumps({"error": str(exc)}))

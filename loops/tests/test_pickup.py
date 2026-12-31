@@ -282,10 +282,10 @@ class PickupTests(unittest.TestCase):
         with mock.patch.object(loops, "build_state", lambda: ({"units": self.units()}, self.config)), mock.patch("builtins.print"), \
                 mock.patch.object(loops, "run_text", lambda argv, **k: asked if "questions" in argv else self.runner(argv)), \
                 mock.patch.object(loops.time, "time", lambda: noon.timestamp()), \
-                mock.patch.object(loops, "notify", lambda *a: said.append(a)):
+                mock.patch.object(loops, "notify", lambda *a, unit="": said.append((*a, unit))):
             loops.cmd_remind(None)
             loops.cmd_remind(None)
-        self.assertEqual(said, [("Loops needs you (and 3 more)", "T3 Code, Workflows page: File it?")])
+        self.assertEqual(said, [("Loops needs you (and 3 more)", "T3 Code, Workflows page: File it?", "a")])
         told = json.loads((self.tmp / "reminded.json").read_text())
         self.assertEqual({k.split("|")[0] for k in told}, {"r1", "stuck", "approve", "trouble"})
 
@@ -313,21 +313,35 @@ class QuestionTests(unittest.TestCase):
 
     def test_a_question_is_said_at_once_then_every_two_hours_until_it_is_answered(self):
         say, told = loops.remind([self.ASK, dict(self.ASK, runId="r2", kind="someone-elses")], {}, self.at(9))
-        self.assertEqual(say, ["File it?"])
+        self.assertEqual([loops.question_words(q) for q in say], ["File it?"])
         self.assertEqual(loops.remind([self.ASK], told, self.at(10))[0], [])
-        self.assertEqual(loops.remind([self.ASK], told, self.at(11))[0], ["File it?"])
+        self.assertEqual(loops.remind([self.ASK], told, self.at(11))[0], [self.ASK])
         self.assertEqual(loops.remind([], told, self.at(11)), ([], {}))
         self.assertEqual(loops.remind([self.ASK], loops.remind([], told, self.at(10))[1], self.at(10))[0], [])  # one failed look
 
     def test_nothing_is_said_at_night_and_it_is_said_in_the_morning(self):
         say, told = loops.remind([self.ASK], {}, self.at(3))
         self.assertEqual((say, told), ([], {}))
-        self.assertEqual(loops.remind([self.ASK], told, self.at(8))[0], ["File it?"])
+        self.assertEqual(loops.remind([self.ASK], told, self.at(8))[0], [self.ASK])
 
     def test_a_title_is_an_argument_and_never_script(self):
         calls = []
-        loops.notify("T", 'x" & do shell script "id', calls.append)
+        with mock.patch.object(loops, "LOOPS_APP", Path("/nowhere")):
+            loops.notify("T", 'x" & do shell script "id', calls.append)
         self.assertEqual(calls[0][-2:], ["T", 'x" & do shell script "id'])
+
+    def test_the_loops_app_sends_it_and_script_editor_only_when_the_app_cannot(self):
+        calls = []
+
+        def refused(argv):
+            calls.append(argv)
+            if argv[0] == __file__:
+                raise subprocess.CalledProcessError(3, argv)
+        with mock.patch.object(loops, "LOOPS_APP", Path(__file__)):
+            loops.notify("T", "words", calls.append, unit="acme#1")
+            self.assertEqual(calls, [[__file__, "--notify", "T", "words", "acme#1"]])
+            loops.notify("T", "words", refused)
+        self.assertEqual([c[0] for c in calls[1:]], [__file__, "/usr/bin/osascript"])
 
 
 class TicketGateTests(unittest.TestCase):
