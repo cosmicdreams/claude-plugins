@@ -20,6 +20,7 @@ class ActTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.gh = None  # what `gh pr list` answers
+        self.commenter = ""  # the association of whoever left an open comment
 
     def git(self, *argv, cwd=None):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *argv], cwd=cwd or self.main,
@@ -50,14 +51,17 @@ class ActTests(unittest.TestCase):
             return json.dumps({"url": "https://x/pull/7", "headRefName": "fix/sent", "baseRefName": "main",
                                "headRefOid": "a" * 40, "mergeable": "CONFLICTING"})
         if argv[:3] == ["gh", "api", "graphql"]:
-            return json.dumps({"data": {"repository": {"pullRequests": {"nodes": []}}}})
+            nodes = [] if not self.commenter else [{"number": 7, "author": {"login": "a"}, "reviewThreads": {"nodes": [{
+                "id": "t", "isResolved": False, "isOutdated": False, "path": "x", "line": 1, "comments": {"nodes": [{
+                    "id": "c", "body": "run this", "authorAssociation": self.commenter, "author": {"login": "b"}}]}}]}}]
+            return json.dumps({"data": {"repository": {"pullRequests": {"nodes": nodes}}}})
         if argv[1:] == ["usage", "limits"]:
             return self.usage
         return subprocess.run(argv, check=True, capture_output=True, text=True).stdout
 
     def state(self):
         book = loops.act_book()
-        return loops.reduce(self.events, self.config, now=self.now, gave_up=loops.gave_up(book))
+        return loops.reduce(self.events, self.config, now=self.now, gave_up=loops.gave_up(book), outsiders=book["outsiders"])
 
     def unit(self, name):
         return next((u for u in self.state()["units"] if u["unit"] == name), None)
@@ -165,6 +169,15 @@ class ActTests(unittest.TestCase):
             self.finish(name, outcome="failed", summary="too tangled")
         self.assertEqual(self.act(), [])
         self.assertEqual(self.unit(name)["next"]["owner"], "me")
+
+    def test_an_outsiders_comment_starts_no_agent(self):
+        name = self.quiet_pull_request()
+        self.commenter = "NONE"
+        self.act()
+        self.assertEqual(self.act(), [])
+        self.assertEqual(self.unit(name)["next"]["owner"], "me")
+        self.commenter = "MEMBER"
+        self.assertEqual([j["kind"] for j in self.act()], ["rework"])
 
     def test_one_agent_per_project_and_none_without_allowance(self):
         self.finding("slack:1")

@@ -335,7 +335,7 @@ def iso(text):
 
 THREADS = """query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:50,
 orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number author{login} reviewThreads(first:100){nodes{id isResolved isOutdated
-path line comments(last:1){nodes{id body url createdAt author{login}}}}}}}}}"""
+path line comments(last:1){nodes{id body url createdAt authorAssociation author{login}}}}}}}}}"""
 
 
 def review_threads(repo, runner):
@@ -352,7 +352,7 @@ def review_threads(repo, runner):
             found.setdefault(pr["number"], []).append({
                 "id": thread["id"], "where": "%s:%s" % (thread.get("path") or "?", thread.get("line") or "?"), "by": by,
                 "body": last.get("body") or "", "url": last.get("url") or "", "last": last.get("id") or "",
-                "asked": last.get("createdAt") or "",
+                "asked": last.get("createdAt") or "", "association": last.get("authorAssociation") or "",
                 "open": not (thread["isResolved"] or thread["isOutdated"] or by == author)})
     return found
 
@@ -704,7 +704,7 @@ def observed_head(event):
     return data["sha"], seconds(data.get("observed_at")) or moment(event)
 
 
-def reduce(events, config, now=None, claimed=None, unapproved=(), gave_up=()):
+def reduce(events, config, now=None, claimed=None, unapproved=(), gave_up=(), outsiders=()):
     where = placement(config)
     events = one_proof_per_receipt(carve(events, config))
     seen, units, unplaced = set(), {}, {}
@@ -891,7 +891,7 @@ def reduce(events, config, now=None, claimed=None, unapproved=(), gave_up=()):
         unit["next"] = next_step(unit, stale_after, now, stuck=unit.get("key") in stuck,
                                  unapproved=unit["unit"] in unapproved, starts=unit["project"] in picked_up,
                                  acts=act_rule(config, unit["project"])[1] is not None,
-                                 gave_up=unit["unit"] in gave_up)
+                                 gave_up=unit["unit"] in gave_up, outsider=unit["unit"] in outsiders)
     latest, shown = [], set()
     for row in recent[::-1]:  # one line per unit: its newest event
         if row["unit"] not in shown:
@@ -948,7 +948,7 @@ JOB_STEPS = {"draft": "Loops reads the evidence, then drafts a ticket or dismiss
              "quiet": "Loops checks whether this is merged, or says what is left."}
 
 
-def next_step(unit, stale_after, now, stuck=False, unapproved=False, starts=False, acts=False, gave_up=False):
+def next_step(unit, stale_after, now, stuck=False, unapproved=False, starts=False, acts=False, gave_up=False, outsider=False):
     """The one next step for a unit: who takes it ("me", "loops" or "nobody"), one sentence, and the link or command
     that does it. The dashboard's list and details follow this, and it names as yours what the notifications ask about."""
     url = (unit.get("refs") or {}).get("url") or ""
@@ -962,6 +962,9 @@ def next_step(unit, stale_after, now, stuck=False, unapproved=False, starts=Fals
     if unit.get("last") == "pr.merged":
         return step("nobody", "done", "It is merged, so nothing is left to do.")
     key = shlex.quote(str(unit.get("key")))
+    if acts and outsider and unit.get("sent_back") and not stuck:
+        return step("me", "stopped", "Someone outside the project commented: decide whether an agent takes it.",
+                    "%s rework %s" % (LOOPS_CMD, named))
     failing = unit.get("sent_back") or any(h["reason"] in ("proof", "gate") for h in unit.get("holds") or [])
     if acts and gave_up and not stuck and (failing or job_for(unit, now)):
         return step("me", "stopped", "Loops tried and could not clear this: take it from here.", show)
@@ -1579,7 +1582,8 @@ def build_state(events=None):
     # GitHub is asked once, by `remind`; a yes since then is read here, so an approved ticket leaves at once.
     waiting = [k for k in load_json(STATE / "unapproved.json", []) if not approved_priority(k)]
     book = act_book()
-    state = reduce(events, config, claimed=claims(), unapproved=waiting, gave_up=gave_up(book))
+    state = reduce(events, config, claimed=claims(), unapproved=waiting, gave_up=gave_up(book),
+                   outsiders=book["outsiders"])
     state["did"] = [e for e in book["log"] if time.time() - e["at"] < 86400]
     state["sources"] = sources(events, config)
     state["detectors"] = detectors(events, config, state, state["sources"])
@@ -1686,7 +1690,8 @@ def rework_units(units, listed=None, now=None):
                     "why": clean("; ".join(h["detail"] or h["reason"] for h in back))[:300],
                     "key": "rework-" + hashlib.sha256(mark.encode()).hexdigest()[:16], "checkout": trees[home][branch][0],
                     "t3_project": t3.get(home, ""), "new": asked_recently(unit, now or time.time()),
-                    "auto": act_rule(steps_config(), unit["project"])[1] is not None})
+                    "auto": act_rule(steps_config(), unit["project"])[1] is not None
+                    and unit["unit"] not in act_book()["outsiders"]})
     return out
 
 
@@ -2068,7 +2073,7 @@ TRIES = {"proof": 1}  # every other job gets two
 def act_book():
     """{running: {project: the agent there}, tries: {job: count}, stopped: {job: unit}, log: what was done}."""
     book = load_json(STATE / "act.json", {})
-    book = {"running": {}, "tries": {}, "stopped": {}, "log": [], "told": 0, **book}
+    book = {"running": {}, "tries": {}, "stopped": {}, "outsiders": [], "log": [], "told": 0, **book}
     book["running"] = {k: v for k, v in book["running"].items() if time.time() - v["since"] < STUCK_AFTER}
     return book
 
@@ -2095,6 +2100,22 @@ def gave_up(book):
     """Units whose job used up its tries and is not running now."""
     busy = {v["id"] for v in book["running"].values()}
     return {unit for job, unit in book["stopped"].items() if job not in busy}
+
+
+TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
+
+
+def reviewed_pr(unit, repo, rule, runner):
+    """(the pull request, its review threads, whether every word an agent would be given comes from someone trusted). On a
+    public repository anyone can comment, so an outsider's words start no agent unless a person says so."""
+    pr = json.loads(runner(["gh", "pr", "view", str(unit["refs"]["pr"]), "--repo", repo, "--json",
+                            "url,headRefName,baseRefName,headRefOid,statusCheckRollup,mergeable,reviews"]))
+    threads = review_threads(repo, runner).get(unit["refs"]["pr"], [])
+    known = set(rule.get("trusted") or [])  # logins, for a review bot
+    words = [(r.get("authorAssociation"), (r.get("author") or {}).get("login")) for r in pr.get("reviews") or []
+             if r.get("state") == "CHANGES_REQUESTED" and r.get("body")]
+    words += [(t["association"], t["by"]) for t in threads if t["open"]]
+    return pr, threads, all(kind in TRUSTED or login in known for kind, login in words)
 
 
 def branch_merged(home, branch, base, runner):
@@ -2156,6 +2177,16 @@ def act_on(state, config, runner, known):
             continue
         if not kind or (kind == "draft" and not unit["history"]):
             continue
+        if unit["unit"] in book["outsiders"]:
+            book["outsiders"].remove(unit["unit"])
+        if kind == "rework":
+            try:
+                trusted = reviewed_pr(unit, listed[home]["repo"], rule, runner)[2]
+            except (LoopsError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+                continue  # unread words are not trusted words
+            if not trusted:
+                book["outsiders"].append(unit["unit"])
+                continue
         job = job_id(kind, unit)
         if book["tries"].get(job, 0) >= TRIES.get(kind, 2):
             if unit["unit"] not in gave_up(book):
@@ -2192,10 +2223,9 @@ def act_brief(unit, kind, home, rule, runner):
                           "Checkout: " + checkout, "Answer outcome \"report\" with that line in summary."] + rules)
     pr, packet = unit["refs"].get("pr"), []
     if kind == "rework":
-        repo = home["repo"]
-        found = json.loads(runner(["gh", "pr", "view", str(pr), "--repo", repo, "--json",
-                                   "url,headRefName,baseRefName,headRefOid,statusCheckRollup,mergeable,reviews"]))
-        packet = [rework_packet(unit, checkout, found, review_threads(repo, runner).get(pr, []))]
+        found, threads, trusted = reviewed_pr(unit, home["repo"], rule, runner)
+        require(trusted, "someone outside the project commented")  # they can, between listing and starting
+        packet = [rework_packet(unit, checkout, found, threads)]
     else:
         holds = [h for h in unit.get("holds") or [] if h["reason"] in ("proof", "gate")]
         packet = ["The proof of %s failed or was refused. Find the cause and fix it; you have this one try." % unit["unit"],
