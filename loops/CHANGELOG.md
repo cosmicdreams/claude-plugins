@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- A prioritized ticket is picked up on its own and worked to an open pull request, one at a time, in projects that ask for it (`pickup` in `loops.json`).
+- An open question raises a macOS notification, and again every two hours in the daytime. Each daily ticket question is a `loops-ticket` run of its own that stays open for 20 hours, and one nobody answered says so.
+- `ticket_gate.py` refuses a ticket filed around Loops. `outer draft` prints one finding's ticket, so a yes in a conversation can file it at once.
+
 ## 0.4.0
 
 - History is kept for 190 days. Source runs go to their own stream, last run only; `loops.py streams` lengthens an older history without touching anything else.
