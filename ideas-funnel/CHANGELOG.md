@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.6.0 — 2026-12-26
+
+- New `ideas-funnel:triage` and `scripts/triage.py`: a local screen that shows one adventure at a time with start, keep, park, kill and undo. Start opens a T3 thread for the first step only. Decisions edit the note's frontmatter and append to `_meta/ideas-funnel-decisions.jsonl`.
+- Collected items are chosen by relevance and age (`scripts/prioritize.py`). They were taken in raw-path order, and filenames are URL hashes, so the order was random and some items waited for weeks.
+- One daily pass takes up to 24 items per domain in batches of 12, replacing several daily passes. Routine Refinery work moves from every daily run to the weekly run, up to three batches; contradictions still trigger it daily.
+- No new adventures while more than `ready_cap` are ready. The weekly run parks up to 10 ideas nobody has triaged for 30 days (`adventures.py --park-stale`).
+- An item that was read and scored 1–3 is final: `fail` refuses it, and `sweep-low-score` rejects older ones recorded as failures. Items whose page could not be read keep their retry.
+- `health.py` no longer counts failed items as `waiting`, and adds `failed`, `activity` (late pulls and ingests), `feed_yield` and `new_adventures_allowed`. Pulls record each item's feed and collection time.
+- Recommended times are 13:00 daily and Sunday 09:00, because scheduled tasks do not start while a laptop sleeps.
+- Claude and Codex manifests share version 3.6.0.
+
 ## 3.5.0 — 2026-11-25
 
 - New deterministic analyzer `scripts/compounding.py`: computes shared `Concepts/`/`Entities/`/`Bridges/` sync backlogs (`min_sync_sources=1`), ≥3-unrelated-origin promotion candidates (collapsing origin-less Sources to one bucket, normalizing hostnames, and honoring `promote: false` opt-outs), cross-domain Bridge candidates (≥2 backlinks in ≥2 domains, `bridge_score >= 0.3`, with `sources_batch`), and a mixed-quota 5-slot `refinery_plan` with 15-source resumable batches.

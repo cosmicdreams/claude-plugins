@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Funnel triage</title>
+<style>
+:root { color-scheme: light dark; --bg:#f6f6f3; --card:#fff; --ink:#1d2023; --soft:#5b6168; --line:#d9dad5; --accent:#1f5f8b; --accent-ink:#fff; --warn:#8a4b00; --warn-bg:#fff1dc; }
+@media (prefers-color-scheme: dark) { :root { --bg:#17191b; --card:#202326; --ink:#eceded; --soft:#a5abb1; --line:#3a3f44; --accent:#7fbce6; --accent-ink:#10202c; --warn:#ffcf8f; --warn-bg:#3a2a12; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif; }
+main { max-width:760px; margin:0 auto; padding:24px 20px 64px; }
+header { display:flex; flex-wrap:wrap; gap:4px 20px; justify-content:space-between; align-items:baseline; }
+h1 { font-size:1rem; margin:0; }
+h2 { font-size:1.6rem; line-height:1.25; margin:4px 0 12px; overflow-wrap:anywhere; }
+h3 { font-size:.875rem; color:var(--soft); margin:20px 0 4px; }
+p { margin:0; overflow-wrap:anywhere; }
+.soft { color:var(--soft); font-size:.875rem; }
+#health { margin:12px 0 20px; padding:10px 14px; border:1px solid var(--line); border-radius:8px; }
+#health.late { background:var(--warn-bg); color:var(--warn); border-color:currentColor; }
+article { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:24px; }
+#hint { margin-top:20px; padding:12px 14px; border:1px dashed var(--line); border-radius:8px; }
+label { display:block; margin:20px 0 4px; font-size:.875rem; color:var(--soft); }
+input { width:100%; font:inherit; padding:9px 11px; border:1px solid var(--soft); border-radius:8px; background:var(--bg); color:var(--ink); }
+.actions { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-top:16px; }
+button { font:inherit; min-height:44px; padding:8px 12px; border:1px solid var(--soft); border-radius:8px; background:var(--card); color:var(--ink); cursor:pointer; }
+button.suggested { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); font-weight:600; }
+button:disabled { opacity:.5; cursor:default; }
+h2:focus { outline:none; }
+:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+kbd { font:inherit; font-size:.8rem; opacity:.75; }
+nav { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
+#message { min-height:1.5em; margin-top:14px; }
+#message.error { color:var(--warn); font-weight:600; }
+a { color:var(--accent); }
+summary { cursor:pointer; margin-top:20px; }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; font-size:.9375rem; margin:8px 0 0; }
+[hidden] { display:none !important; }
+@media (max-width:520px) { .actions { grid-template-columns:1fr 1fr; } article { padding:18px; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Funnel triage</h1><p class="soft" id="counts"></p></header>
+  <p id="health" class="soft">Loading…</p>
+  <article id="card" hidden>
+    <p class="soft" id="meta"></p>
+    <h2 id="title" tabindex="-1"></h2>
+    <p id="summary"></p>
+    <div id="stepBox"><h3>First step</h3><p id="step"></p></div>
+    <div id="sourceBox"><h3>Source</h3><p id="source"></p></div>
+    <p id="hint" hidden></p>
+    <details id="more"><summary>Read the note</summary><pre id="body"></pre></details>
+    <label for="reason">Reason, or when to revisit (optional)</label>
+    <input id="reason" autocomplete="off" maxlength="300">
+    <div class="actions">
+      <button data-decision="start">Start <kbd>S</kbd></button>
+      <button data-decision="keep">Keep <kbd>K</kbd></button>
+      <button data-decision="park">Park <kbd>P</kbd></button>
+      <button data-decision="kill">Kill <kbd>X</kbd></button>
+    </div>
+  </article>
+  <article id="empty" hidden><h2>Nothing left to triage</h2><p>Every open adventure has been decided in this session.</p></article>
+  <nav>
+    <button id="skip">Skip <kbd>→</kbd></button>
+    <button id="undo">Undo <kbd>U</kbd></button>
+    <button id="reload">Reload</button>
+  </nav>
+  <p id="message" role="status" aria-live="polite"></p>
+  <p class="soft">Start opens a T3 thread that does the first step only. Keep leaves the status alone.</p>
+</main>
+<script>
+const token = '__TOKEN__', $ = id => document.getElementById(id);
+let state = null, queue = [], total = 0, busy = false;
+
+async function api(path, body) {
+  const options = { headers: { 'X-Triage-Token': token } };
+  if (body) { options.method = 'POST'; options.body = JSON.stringify(body); options.headers['Content-Type'] = 'application/json'; }
+  let response;
+  try { response = await fetch(path, options); }
+  catch { throw new Error('The triage server is not running. Start it again, then reload this page.'); }
+  const value = await response.json();
+  if (!response.ok) throw new Error(value.error || 'Request failed');
+  return value;
+}
+function say(text, error = false) { $('message').textContent = text; $('message').className = error ? 'error' : ''; }
+function ago(hours) { return hours == null ? 'never' : hours < 1 ? 'under an hour ago' : hours < 48 ? Math.round(hours) + ' h ago' : Math.round(hours / 24) + ' days ago'; }
+
+function showHealth() {
+  const a = state.activity, late = a.late, waiting = Object.entries(state.domains).filter(([, d]) => d.waiting);
+  const failed = Object.values(state.domains).reduce((n, d) => n + d.failed, 0);
+  const parts = ['Pull ' + ago(a.hours_ago.pull), 'ingest ' + ago(a.hours_ago.ingest) + ' (' + a.ingest_days_last_7 + ' of the last 7 days)',
+    'waiting: ' + (waiting.map(([n, d]) => n + ' ' + d.waiting).join(', ') || 'none'), failed + ' failed'];
+  if (state.feeds.length) parts.push('feed problems: ' + state.feeds.map(f => f.domain).join(', '));
+  if (state.unreadable.length) parts.push('unreadable notes: ' + state.unreadable.join(', '));
+  $('health').textContent = (late.length ? 'Late: ' + late.join(' and ') + '. The Mac may have been asleep. ' : '') + parts.join(' · ');
+  $('health').className = late.length ? 'late' : 'soft';
+}
+function show(focus = true) {
+  const c = state.counts, item = queue[0];
+  $('counts').textContent = `${queue.length} of ${total} left · ready ${c.ready || 0} (cap ${state.ready_cap}) · shaped ${c.shaped || 0} · ideas ${c.idea || 0}`;
+  $('card').hidden = !item; $('empty').hidden = !!item; $('skip').disabled = queue.length < 2; $('undo').disabled = !state.can_undo;
+  if (!item) return;
+  $('meta').textContent = [item.status, item.payoff ? 'payoff ' + item.payoff + ' of 5' : 'no payoff set', item.cost ? 'cost ' + item.cost : 'no cost set', item.date].filter(Boolean).join(' · ');
+  $('title').textContent = item.title; $('summary').textContent = item.summary || 'No summary.';
+  $('stepBox').hidden = !item.first_step; $('step').textContent = item.first_step;
+  $('sourceBox').hidden = !item.source; $('source').replaceChildren();
+  if (/^https?:\/\/\S+$/.test(item.source)) {
+    const link = document.createElement('a'); link.href = item.source; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    link.textContent = item.source; $('source').append(link);
+  } else $('source').textContent = item.source;
+  $('hint').hidden = !item.suggestion;
+  if (item.suggestion) $('hint').textContent = 'Suggested: ' + item.suggestion.decision + '. ' + item.suggestion.reason;
+  document.querySelectorAll('[data-decision]').forEach(b => b.classList.toggle('suggested', b.dataset.decision === item.suggestion?.decision));
+  $('more').open = false; $('body').textContent = item.body; $('reason').value = '';
+  if (focus) $('title').focus();
+}
+async function load(focus) { state = await api('/api/state'); queue = state.items.slice(); total = queue.length; showHealth(); show(focus); }
+async function run(work) {
+  if (busy) return;
+  busy = true; document.querySelectorAll('button').forEach(b => b.disabled = true);
+  try { await work(); } catch (error) { say(error.message, true); }
+  busy = false; document.querySelectorAll('button').forEach(b => b.disabled = false);
+  if (state) { $('skip').disabled = queue.length < 2; $('undo').disabled = !state.can_undo; }
+}
+const decide = decision => run(async () => {
+  const item = queue[0]; if (!item) return;
+  if (decision === 'start') say('Opening a T3 thread…');
+  const result = await api('/api/decide', { file: item.file, hash: item.hash, decision, reason: $('reason').value });
+  queue.shift();
+  if (decision !== 'keep') state.counts[item.status]--;
+  if (decision !== 'start') state.can_undo = true;
+  say({ start: 'Started in T3: ', keep: 'Kept: ', park: 'Parked: ', kill: 'Killed: ' }[decision] + item.title);
+  if (result.warning) say(result.warning, true);
+  show();
+});
+const undo = () => run(async () => {
+  const { file } = await api('/api/undo', {});
+  const rest = queue.map(i => i.file), before = total;
+  state = await api('/api/state');
+  const byFile = new Map(state.items.map(i => [i.file, i]));
+  queue = [file, ...rest].map(f => byFile.get(f)).filter(Boolean); total = before;
+  showHealth(); show(); say('Undone.');
+});
+const skip = () => { if (!busy && queue.length > 1) { queue.push(queue.shift()); say(''); show(); } };
+document.querySelectorAll('[data-decision]').forEach(b => b.onclick = () => decide(b.dataset.decision));
+$('skip').onclick = skip; $('undo').onclick = undo; $('reload').onclick = () => run(async () => { await load(true); say(''); });
+document.addEventListener('keydown', e => {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.target.matches('input')) return;
+  const key = e.key.toLowerCase(), decision = { s: 'start', k: 'keep', p: 'park', x: 'kill' }[key];
+  if (decision) { e.preventDefault(); decide(decision); } else if (key === 'u') undo(); else if (e.key === 'ArrowRight') skip();
+});
+run(() => load(false));
+</script>
+</body>
+</html>

@@ -21,8 +21,10 @@ If T3 scheduled-task tools are unavailable, make no registration changes and giv
 | --- | --- | --- |
 | `[FUNNEL] pull morning` | 06:00 daily | Run deterministic pull for active domains. |
 | `[FUNNEL] pull evening` | 18:00 daily | Run deterministic pull for active domains. |
-| `[FUNNEL] daily` | 02:00 daily | Run health, bounded ingest and conditional Refinery; report to desk. |
-| `[FUNNEL] weekly` | Sunday 03:00 | Run lint, decay and bounded rescue. |
+| `[FUNNEL] daily` | 13:00 daily | Run health and bounded ingest; report to desk. |
+| `[FUNNEL] weekly` | Sunday 09:00 | Retry failures, then run Refinery, auto-park, lint, decay and bounded rescue. |
+
+Tasks do not start while the computer sleeps, so daily and weekly run at hours when a laptop is usually awake. One daily pass takes up to 24 items per domain; do not register extra daily passes.
 
 The proposed 07:00 shape task is excluded from registration until its separate design is approved.
 

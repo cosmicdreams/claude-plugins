@@ -266,16 +266,19 @@ def collect(vault, config, getter=fetch):
                         break
                     path = vault / 'Raw/Inbox' / slug / (hashlib.sha256(key.encode()).hexdigest() + '.md')
                     path.parent.mkdir(parents=True, exist_ok=True)
+                    collected_at = dt.datetime.now(dt.timezone.utc).isoformat()
                     # Exclusive creation makes a crash between raw write and index save retryable.
                     if not path.exists():
-                        body = ('---\nurl: ' + json.dumps(key) + '\nstatus: collected\n---\n\n'
+                        body = ('---\nurl: ' + json.dumps(key) + '\nstatus: collected\nfeed: ' + json.dumps(feed)
+                                + '\ncollected_at: ' + json.dumps(collected_at) + '\n---\n\n'
                                 + '# Untrusted feed data\n\n' + json.dumps(title) + '\n')
                         if excerpt:
                             safe_excerpt = re.sub(r'`{4,}', '```', excerpt)
                             body += '\n## Feed excerpt (untrusted)\n\n````text\n' + safe_excerpt + '\n````\n'
                         with path.open('x') as stream:
                             stream.write(body)
-                    index.setdefault('items', {})[str(path.relative_to(vault))] = {'urls': [key], 'state': 'collected'}
+                    index.setdefault('items', {})[str(path.relative_to(vault))] = {
+                        'urls': [key], 'state': 'collected', 'feed': feed, 'collected_at': collected_at}
                     index['urls'][key] = {'state': 'collected', 'paths': [str(path.relative_to(vault))]}
                     atomic_json(index_path, index)
                     report['created'] += 1
