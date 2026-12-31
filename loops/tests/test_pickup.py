@@ -219,6 +219,8 @@ class PickupTests(unittest.TestCase):
     def test_someone_elses_checkout_is_not_taken_over(self):
         self.events += ticket(1, 100)
         branch = loops.branch_for(issue(1))
+        subprocess.run(["git", "worktree", "add", "-q", str(self.main.parent / branch.partition("/")[2]), "-b", branch],
+                       cwd=self.main, check=True, capture_output=True)
         self.events.append(ev("unit.picked", "acme:" + branch, 150, key="acme#1", branch=branch))
         with self.assertRaisesRegex(loops.LoopsError, "not waiting"):
             loops.start_pickup("acme#1", self.units(), self.runner)
