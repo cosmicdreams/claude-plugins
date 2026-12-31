@@ -1,7 +1,7 @@
 // Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
 // All text from events goes in with textContent, never as HTML.
 import { RINGS, drawFrame, el, fitRings, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
-import { attentionQueue, heldChip, liveState, ringCounts, stepList } from "./attention.js";
+import { attentionQueue, detectorChip, heldChip, liveState, ringCounts, stepList, unplacedLine } from "./attention.js";
 import { findStop, historyMissing, laps, replayFrames, stopOutcome, unitState } from "./path.js";
 
 const $ = (id) => document.getElementById(id);
@@ -405,11 +405,13 @@ function drawDetectors() {
   const row = $("detectors");
   row.replaceChildren();
   for (const d of state.detectors || []) {
-    const title = d.enabled ? `${d.name}: ${d.signals} found, ${d.waiting} waiting in the outer loop` +
-      (d.last ? `, last ${ago(d.last)}` : ", nothing found yet") : `${d.name}: not switched on`;
-    row.append(h("span", { class: `chip detector${d.enabled ? "" : " off"}`, title },
-      h("span", { class: "dot" }), document.createTextNode(d.name + (d.enabled && d.waiting ? ` · ${d.waiting}` : ""))));
+    const chip = detectorChip(d, ago);
+    row.append(h("span", { class: `chip detector${d.enabled ? "" : " off"}${chip.bad ? " failed" : ""}`, title: chip.title || "" },
+      h("span", { class: "dot" }), document.createTextNode(chip.text)));
   }
+  const line = unplacedLine(state.unplaced);
+  $("unplaced").textContent = line;
+  $("unplaced").hidden = !line;
 }
 
 // ---------- attention: held chip, queue, trust ----------

@@ -163,5 +163,10 @@
       "parent": "claude-plugins",
       "branch": "^(feat|fix)/loops(?:$|[-/])"
     }
-  ]
+  ],
+  "detectors": {
+    "mac/sense-slack": "Slack",
+    "mac/sense-ddev": "DDEV logs",
+    "mac/sense-health": "Loop health"
+  }
 }

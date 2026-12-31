@@ -66,11 +66,14 @@ body.picked .rings { max-height: 38vh; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
 /* Detectors: one strip of chips under the outer ring, never a full-width band. */
-.detectors { position: absolute; right: 2%; bottom: 0; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 46%; max-height: 48px; overflow: hidden; }
+.detectors { position: absolute; right: 2%; bottom: 0; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 56%; max-height: 48px; overflow: hidden; }
 .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--soft); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; }
 .chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--outer); }
 .chip.off { opacity: .5; }
 .chip.off .dot { background: var(--off); }
+.chip.failed { border-color: var(--held); color: #ffd6d6; background: #3d1c1c; }
+.chip.failed .dot { background: var(--held); }
+.unplaced { position: absolute; left: 2%; bottom: 0; margin: 0; max-width: 46%; }
 /* The attention queue */
 .queue { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: calc(100vh - 200px); overflow: auto; }
 .unit-row { display: grid; grid-template-columns: 10px 1fr; gap: 8px; width: 100%; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 5px 6px; }

@@ -276,6 +276,33 @@ def only_branch_at(project, sha):
 REVIEW_VERDICTS = {"CHANGES_REQUESTED": (True, "changes requested"), "APPROVED": (False, "approved")}
 
 
+FAILED_CHECK = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
+
+
+def pr_checks(project, pr, subject, base, src):
+    """checks.updated for the PR's head commit once every check has finished, and a merge-conflict hold.
+    Each result is named by commit and outcome, so a re-import repeats nothing and a new result is new."""
+    sha, rollup = pr.get("headRefOid") or "", pr.get("statusCheckRollup") or []
+    events = []
+    names = lambda c: c.get("name") or c.get("context") or "check"
+    done = [c for c in rollup if c.get("status", "COMPLETED") == "COMPLETED" and c.get("state") not in ("PENDING", "EXPECTED")]
+    if sha and rollup and len(done) == len(rollup):
+        failing = sorted(names(c) for c in rollup if (c.get("conclusion") or c.get("state")) in FAILED_CHECK)
+        stamps = [c.get("completedAt") or c.get("startedAt") for c in rollup if c.get("completedAt") or c.get("startedAt")]
+        when = max((iso(t) for t in stamps), default=iso(pr["updatedAt"]))
+        detail = ("failing: " + ", ".join(failing)) if failing else "green"
+        events.append(make_event("checks.updated", subject, project["slug"],
+                                 dict(base, held=bool(failing), detail=detail[:200], sha=sha), src, when,
+                                 ident="checks|%s|%s|%s|%s" % (project["repo"], pr["number"], sha, detail)))
+    if sha and pr.get("mergeable") in ("CONFLICTING", "MERGEABLE"):
+        conflict = pr["mergeable"] == "CONFLICTING"
+        events.append(make_event("checks.updated", subject, project["slug"],
+                                 dict(base, held=conflict, detail="merge conflict" if conflict else "merges cleanly",
+                                      sha=sha, reason="merge conflict"), src, iso(pr["updatedAt"]),
+                                 ident="merge|%s|%s|%s|%s" % (project["repo"], pr["number"], sha, conflict)))
+    return events
+
+
 def iso(text):
     return dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
 
@@ -283,9 +310,9 @@ def iso(text):
 def import_github(project, since, runner=None, heads=None, local=None):
     if not project.get("repo"):
         return []
-    runner = runner or (lambda args: subprocess.run(args, capture_output=True, text=True, timeout=120).stdout)
+    runner = runner or (lambda args: run_text(args, timeout=120))
     fields = ("number,title,body,headRefName,state,createdAt,updatedAt,mergedAt,closedAt,reviewDecision,author,url,"
-              "isCrossRepository,reviews,headRefOid")
+              "isCrossRepository,reviews,headRefOid,statusCheckRollup,mergeable")
     raw = runner(["gh", "pr", "list", "--repo", project["repo"], "--state", "all", "--limit", "60", "--json", fields])
     prs = [pr for pr in json.loads(raw or "[]") if not pr.get("isCrossRepository")]
     # Keys a branch or title claims outright; a description may not take one of these from another PR.
@@ -331,6 +358,8 @@ def import_github(project, since, runner=None, heads=None, local=None):
                                           sha=(review.get("commit") or {}).get("oid") or ""),
                                      src, iso(review["submittedAt"]),
                                      ident="review|%s|%s|%s" % (project["repo"], pr["number"], review["id"])))
+        if pr["state"] == "OPEN":
+            events += pr_checks(project, pr, subject, base, src)
         if pr.get("mergedAt"):
             events.append(make_event("pr.merged", subject, project["slug"], base, src, iso(pr["mergedAt"])))
         elif pr["state"] == "CLOSED" and pr.get("closedAt"):
@@ -341,8 +370,12 @@ def import_github(project, since, runner=None, heads=None, local=None):
 # ---------- outer loop: signals (read only) ----------
 
 def run_text(argv, cwd=None, timeout=60):
+    """A command's output. A failed command raises: an adapter that cannot read its source must say so,
+    not report that it found nothing."""
     proc = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
-    return proc.stdout if proc.returncode == 0 else ""
+    if proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, argv[:3], proc.stdout, proc.stderr)
+    return proc.stdout
 
 
 def first_line(text, size=120):
@@ -574,6 +607,8 @@ def reduce(events, config, now=None):
                                           "title": None, "refs": {}, "history": [], "proof": None, "gate": None})
         held_branch = unit["refs"].get("branch")
         reason = EVIDENCE.get(etype)
+        if etype == "checks.updated" and data.get("reason") == "merge conflict":
+            reason = "merge conflict"  # cleared only by a clean merge check, not by green checks
         branch = data.get("branch") or held_branch
         head = heads.get((data.get("project"), branch)) if branch else None
         late = data.get("branch") and held_branch and data["branch"] != held_branch \
@@ -603,6 +638,8 @@ def reduce(events, config, now=None):
         unit.update(loop=loop, step=step, held=bool(holds), detail=data.get("detail", ""),
                     active=event.get("time"), last=etype)
         unit["key"] = data.get("key") or unit["key"]
+        if etype == "signal.received" and not unit.get("origin_source"):
+            unit["origin_source"] = event.get("source", "")  # the detector that found it, kept for its counts
         if data.get("title") and (etype.startswith("pr.") or not unit["title"]):
             unit["title"] = data["title"]
         for name in ("branch", "pr", "url"):
@@ -838,20 +875,44 @@ def cmd_emit(args):
     print(event["id"])
 
 
+def ran(source, found, errors):
+    """source.ran: one run of one source, so a quiet source and a broken one never look the same."""
+    return make_event("source.ran", "source:" + source, "loops",
+                      {"source": source, "found": found, "failed": bool(errors), "error": "; ".join(errors)[:300]},
+                      source)
+
+
+def run_sources(jobs):
+    """Run (source, job) pairs. One broken source must not hide the others; each gets its own source.ran."""
+    fresh, report = [], {}
+    for source, job in jobs:
+        row = report.setdefault(source, {"found": 0, "errors": []})
+        try:
+            found = job()
+            fresh += found
+            row["found"] += len(found)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            row["errors"].append(clean(getattr(exc, "stderr", "") or exc)[:200])
+    return fresh, [ran(source, r["found"], r["errors"]) for source, r in report.items()]
+
+
 def cmd_import(args):
     since = time.time() - args.days * 86400
     events = replay()
     known = {e.get("id") for e in events}
     heads = {(h["project"], h["branch"]): h for h in reduce(events, steps_config())["heads"]}
-    fresh = []
+    jobs = []
     for project in projects():
         if args.project and project["slug"] != slug(args.project):
             continue
-        for importer in (import_worktrees, import_receipts, import_github):
-            fresh.extend(e for e in importer(project, since, heads=heads) if e["id"] not in known)
-    for event in fresh:
+        for importer, source in ((import_worktrees, "mac/importer-worktrees"), (import_receipts, "mac/importer-testlab"),
+                                 (import_github, "mac/importer-github")):
+            jobs.append((source, lambda i=importer, p=project: i(p, since, heads=heads)))
+    found, runs = run_sources(jobs)
+    fresh = [e for e in found if e["id"] not in known]
+    for event in fresh + runs:
         publish(event)
-    print(json.dumps({"published": len(fresh)}))
+    print(json.dumps({"published": len(fresh), "failed": [r["data"]["source"] for r in runs if r["data"]["failed"]]}))
 
 
 def cmd_sense(args):
@@ -861,23 +922,19 @@ def cmd_sense(args):
     known_ids = {e.get("id") for e in replay()}
     mine = projects()
     names = {p["slug"] for p in mine} | {slug(k) for k in load_json(WORKSHOP, {}).get("project_map", {})}
-    jobs = [(lambda s=s: import_slack(s, since, names)) for s in sense.get("slack") or []]
+    jobs = [("mac/sense-slack", lambda s=s: import_slack(s, since, names)) for s in sense.get("slack") or []]
     if sense.get("ddev", True):
-        jobs.append(lambda: import_ddev(mine))
+        jobs.append(("mac/sense-ddev", lambda: import_ddev(mine)))
     if sense.get("health", True):
-        jobs += [(lambda p=p: import_health(p, since)) for p in mine]
-    fresh, failed = [], []
-    for job in jobs:
-        try:  # one broken source must not hide the others
-            fresh += job()
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-            failed.append(str(exc)[:200])
-    fresh = [e for e in fresh if e["id"] not in known_ids]
+        jobs += [("mac/sense-health", lambda p=p: import_health(p, since)) for p in mine]
+    found, runs = run_sources(jobs)
+    failed = [r["data"]["error"] for r in runs if r["data"]["failed"]]
+    fresh = [e for e in found if e["id"] not in known_ids]
     if args.dry_run:
         for event in fresh:
             print(clean(event["data"]["project"] + "  " + event["subject"] + "  " + event["data"]["title"])[:150])
         return
-    for event in fresh:
+    for event in fresh + runs:
         publish(event)
     print(json.dumps({"published": len(fresh), "failed": failed}))
 
@@ -887,7 +944,8 @@ def build_state(events=None):
     config = steps_config()
     events = replay() if events is None else events
     state = reduce(events, config)
-    state["detectors"] = detectors(events, config, state)
+    state["sources"] = sources(events, config)
+    state["detectors"] = detectors(events, config, state, state["sources"])
     state["steps"] = {loop: [{"id": s["id"], "name": s["name"], "hover": s.get("hover", []),
                               "stale_after": s.get("stale_after", 3600)} for s in steps]
                       for loop, steps in config["loops"].items()}
@@ -943,9 +1001,31 @@ def cmd_serve_gate(args):
 # ---------- detectors (outer loop sources) ----------
 
 DETECTORS = {"mac/sense-slack": "Slack", "mac/sense-ddev": "DDEV logs", "mac/sense-health": "Loop health"}
+SOURCE_TICKS = 3  # a source that has not run for this many of its intervals counts as failed
 
 
-def detectors(events, config, state):
+def sources(events, config, now=None):
+    """The latest source.ran per source: when it last ran, what it found, and whether it failed or stopped."""
+    latest = {}
+    for event in events:
+        if event.get("type") == "source.ran":
+            source = (event.get("data") or {}).get("source") or event.get("source", "")
+            if source not in latest or moment(event) >= moment(latest[source]):
+                latest[source] = event
+    every = int((config.get("sense") or {}).get("every_seconds", 300))
+    names = dict(DETECTORS, **(config.get("detectors") or {}))
+    now = now or time.time()
+    out = []
+    for source, event in sorted(latest.items()):
+        data = event.get("data") or {}
+        stopped = now - moment(event) > SOURCE_TICKS * every
+        out.append({"source": source, "name": names.get(source, source), "ran": event.get("time"),
+                    "found": data.get("found", 0), "failed": bool(data.get("failed")) or stopped,
+                    "error": data.get("error") or ("no run for %d minutes" % (SOURCE_TICKS * every // 60) if stopped else "")})
+    return out
+
+
+def detectors(events, config, state, health=()):
     """Each outer-loop source: what it found in the stream's window, and what is still waiting."""
     sense = config.get("sense") or {}
     found = {}
@@ -957,12 +1037,19 @@ def detectors(events, config, state):
                 row["last"] = event.get("time", "")
     on = {"mac/sense-slack": bool(sense.get("slack")), "mac/sense-ddev": sense.get("ddev", True) and bool(sense),
           "mac/sense-health": sense.get("health", True) and bool(sense)}
+    names = dict(DETECTORS, **(config.get("detectors") or {}))
+    runs = {h["source"]: h for h in health}
     out = []
-    for source in list(DETECTORS) + sorted(set(found) - set(DETECTORS)):
+    for source in list(names) + sorted(set(found) - set(names)):
         row = found.get(source, {"signals": 0, "last": ""})
-        waiting = sum(1 for u in state["units"] if u.get("loop") == "outer" and u.get("source") == source)
-        out.append({"source": source, "name": DETECTORS.get(source, source), "enabled": on.get(source, True),
-                    "signals": row["signals"], "last": row["last"] or None, "waiting": waiting})
+        waiting = sum(1 for u in state["units"] if u.get("loop") == "outer"
+                      and (u.get("origin_source") or u.get("source")) == source)
+        run = runs.get(source) or {}
+        out.append({"source": source, "name": names.get(source, source), "enabled": on.get(source, True),
+                    "signals": row["signals"], "last": row["last"] or None, "waiting": waiting,
+                    "dismissed": sum(1 for d in state.get("dismissed", []) if d == source),
+                    "ran": run.get("ran"), "found": run.get("found"), "failed": run.get("failed", False),
+                    "error": run.get("error", "")})
     return out
 
 

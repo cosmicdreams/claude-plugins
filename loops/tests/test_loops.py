@@ -490,6 +490,81 @@ class ImporterTests(unittest.TestCase):
             self.assertEqual([e for e in events if e["type"] == "head.observed"], [])
 
 
+class SourceHealthTests(unittest.TestCase):
+    """4.1: a quiet source and a broken one never look the same."""
+
+    def test_a_quiet_source_reads_zero_found(self):
+        _, runs = loops.run_sources([("mac/sense-health", lambda: [])])
+        self.assertEqual((runs[0]["data"]["found"], runs[0]["data"]["failed"]), (0, False))
+
+    def test_a_failing_gh_turns_the_source_red_not_zero_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "gh"
+            stub.write_text("#!/bin/sh\necho 'HTTP 401: Bad credentials' >&2\nexit 1\n")
+            stub.chmod(0o755)
+            with mock.patch.dict("os.environ", {"PATH": tmp + ":/usr/bin:/bin"}):
+                _, runs = loops.run_sources([("mac/importer-github", lambda: loops.import_github(PROJECT, 0))])
+        self.assertTrue(runs[0]["data"]["failed"])
+        self.assertIn("Bad credentials", runs[0]["data"]["error"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            loops.run_text(["/bin/sh", "-c", "exit 3"])
+
+    def test_a_source_stopped_for_three_ticks_is_red_and_never_unplaced(self):
+        old = loops.ran("mac/sense-slack", 2, [])
+        old["time"] = at(1000)
+        listed = loops.sources([old], CONFIG, now=1000 + 3 * 300 + 1)
+        self.assertTrue(listed[0]["failed"])
+        self.assertIn("no run for 15 minutes", listed[0]["error"])
+        self.assertFalse(loops.sources([old], CONFIG, now=1100)[0]["failed"])
+        self.assertEqual(loops.reduce([old], CONFIG)["unplaced"], {})
+
+    def test_waiting_counts_by_the_detector_that_found_it(self):
+        events = [loops.make_event("signal.received", "acme:sig-1", "acme", {"title": "x"}, "mac/sense-health", 100),
+                  loops.make_event("signal.diagnosed", "acme:sig-1", "acme", {"detail": "y"}, "workshop", 200)]
+        state = loops.reduce(events, CONFIG)
+        self.assertEqual(state["units"][0]["origin_source"], "mac/sense-health")
+        rows = {d["source"]: d for d in loops.detectors(events, dict(CONFIG, sense={"health": True}), state)}
+        self.assertEqual(rows["mac/sense-health"]["waiting"], 1)
+
+
+class ChecksTests(unittest.TestCase):
+    """4.4: CI results and merge conflicts hold a unit, for its current commit only."""
+
+    def pr(self, sha, rollup, mergeable="MERGEABLE"):
+        stamp = at(time.time() - 60)
+        return {"number": 9, "title": "ACME-9: x", "headRefName": "fix/a", "state": "OPEN", "createdAt": stamp,
+                "updatedAt": stamp, "mergedAt": None, "closedAt": None, "author": None, "url": "u",
+                "headRefOid": sha, "statusCheckRollup": rollup, "mergeable": mergeable}
+
+    def checks(self, pr):
+        return [e for e in loops.import_github(PROJECT, 0, runner=lambda a: json.dumps([pr])) if e["type"] == "checks.updated"]
+
+    def test_failing_checks_hold_and_green_on_the_current_head_clears(self):
+        red = self.checks(self.pr("B", [{"name": "phpunit", "status": "COMPLETED", "conclusion": "FAILURE",
+                                         "completedAt": at(time.time() - 50)}]))
+        self.assertEqual([(e["data"]["held"], e["data"]["detail"]) for e in red if not e["data"].get("reason")],
+                         [(True, "failing: phpunit")])
+        self.assertEqual(self.checks(self.pr("B", [{"name": "phpunit", "status": "IN_PROGRESS"}]))[0]["data"]["reason"],
+                         "merge conflict")  # nothing about checks until they finish
+        green_old = loops.make_event("checks.updated", "ACME-9", "acme", {"branch": "fix/a", "sha": "A", "held": False},
+                                     "x", time.time() - 10)
+        green_new = loops.make_event("checks.updated", "ACME-9", "acme", {"branch": "fix/a", "sha": "B", "held": False},
+                                     "x", time.time() - 5)
+        observed = loops.make_event("head.observed", "ACME-9", "acme",
+                                    {"branch": "fix/a", "sha": "B", "observed_at": at(time.time() - 55)}, "x",
+                                    time.time() - 55)
+        still = loops.reduce([observed] + red + [green_old], CONFIG)["units"][0]
+        self.assertEqual([h["reason"] for h in still["holds"]], ["checks"])
+        cleared = loops.reduce([observed] + red + [green_old, green_new], CONFIG)["units"][0]
+        self.assertFalse(cleared["held"])
+
+    def test_a_merge_conflict_is_its_own_hold(self):
+        events = self.checks(self.pr("B", [{"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS",
+                                            "completedAt": at(time.time() - 50)}], mergeable="CONFLICTING"))
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual([h["reason"] for h in unit["holds"]], ["merge conflict"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

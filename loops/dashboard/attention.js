@@ -64,3 +64,18 @@ export function liveState({ connected, generated, now = Date.now(), failed = [] 
   if (!(age <= STALE_LIMIT)) return { kind: "stale", text: "Stale · updated " + (Number.isFinite(age) ? `${Math.round(age / 60)} min ago` : "never"), trusted: false };
   return { kind: "live", text: "Live", trusted: true };
 }
+
+/** A detector chip's words: last run and what it found, or why it is red. */
+export function detectorChip(d, ago) {
+  if (d.failed) return { text: `${d.name} · failed`, bad: true, title: d.error || "the last run failed" };
+  if (!d.enabled) return { text: d.name + " · off", bad: false };
+  if (!d.ran) return { text: `${d.name} · not run yet`, bad: false };
+  return { text: `${d.name} · ${d.found ?? 0} found · ${ago(d.ran)}`, bad: false,
+           title: `${d.waiting || 0} waiting in the outer loop` + (d.dismissed ? `, ${d.dismissed} dismissed` : "") };
+}
+
+/** The quiet line naming event types no step claims, so nothing disappears silently. */
+export function unplacedLine(unplaced) {
+  const kinds = Object.entries(unplaced || {}).sort((a, b) => b[1] - a[1]);
+  return kinds.length ? "Not on any step: " + kinds.map(([k, n]) => `${k} (${n})`).join(", ") : "";
+}
