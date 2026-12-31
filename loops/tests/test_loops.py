@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -683,12 +684,33 @@ class SenseTests(unittest.TestCase):
         again = loops.import_ddev([{"workspace": "/w/acme", "slug": "acme"}], runner=runner)
         self.assertEqual(events[0]["id"], again[0]["id"])
 
+    def test_health_findings_expire_and_newer_runs_replace_them(self):
+        """A six-day-old finding was ticketed on 2026-12-24; nested nightly reports were never read."""
+        now = time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            def put(name, base, days, healthy=False):
+                folder = Path(tmp) / name
+                folder.mkdir(parents=True)
+                (folder / "report.json").write_text(json.dumps({"workspace": "/w/acme", "base": base, "healthy": healthy, "checks": []}))
+                os.utime(folder / "report.json", (now - days * 86400,) * 2)
+                return folder / "report.json"
+            old = put("old", "legacy", 6)
+            replaced = put("w/2026-01-01-a", "main", 2)
+            put("w/2026-01-02-b", "main", 1)
+            fixed = put("w/2026-01-01-c", "release", 2)
+            put("w/2026-01-02-d", "release", 1, healthy=True)
+            self.assertEqual(loops.outdated(old, tmp), "older than 3 days")
+            self.assertEqual(loops.outdated(replaced, tmp), "a newer run covers this branch")
+            self.assertEqual(loops.outdated(fixed, tmp), "a newer run covers this branch")
+            events = loops.import_health({"workspace": "/w/acme", "slug": "acme"}, 0, folder=tmp)
+        self.assertEqual([e["subject"] for e in events], ["health:2026-01-02-b"])
+
     def test_unhealthy_health_reports_for_the_project_become_signals(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name, ws, healthy in [("a", "/w/acme", False), ("b", "/w/acme", True), ("c", "/w/other", False)]:
                 (Path(tmp) / name).mkdir()
                 (Path(tmp) / name / "report.json").write_text(json.dumps({
-                    "workspace": ws, "base": "main", "healthy": healthy,
+                    "workspace": ws, "base": "main-" + name, "healthy": healthy,
                     "checks": [{"name": "lint", "statuses": ["PASS", "PASS"]},
                                {"name": "visual", "statuses": ["FAIL", "PASS"]}]}))
             events = loops.import_health({"workspace": "/w/acme", "slug": "acme"}, 0, folder=tmp)

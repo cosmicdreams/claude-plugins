@@ -448,16 +448,44 @@ def import_ddev(workspaces, runner=None):
     return events
 
 
-def import_health(project, since, folder=TESTLAB_HEALTH):
-    """Scheduled loop health runs that found failing, flaky or drifted checks."""
-    events = []
-    for report in sorted(Path(folder).glob("*/report.json")) if Path(folder).exists() else []:
-        when = report.stat().st_mtime
+FRESH_DAYS = 3  # an older health finding describes a branch that has moved on
+
+
+def health_reports(folder):
+    """(path, modified, data) for each readable health report. Nightly runs nest theirs under the workspace."""
+    found = []
+    for report in sorted(Path(folder).rglob("report.json")) if Path(folder).exists() else []:
         try:
             data = json.loads(report.read_text())
-        except ValueError:
+        except (OSError, ValueError):
             continue
+        if isinstance(data, dict):
+            found.append((report, report.stat().st_mtime, data))
+    return found
+
+
+def outdated(report, folder=None, now=None):
+    """Why a health finding is no longer news: too old, or a newer run covers the same branch. "" when it still is."""
+    report = Path(report)
+    reports = health_reports(folder or TESTLAB_HEALTH)
+    mine = next(((when, data) for path, when, data in reports if path == report), None)
+    if mine is None:
+        return ""
+    when, data = mine
+    if (now or time.time()) - when > FRESH_DAYS * 86400:
+        return "older than %d days" % FRESH_DAYS
+    same = [w for path, w, d in reports if path != report
+            and (d.get("workspace"), d.get("base")) == (data.get("workspace"), data.get("base"))]
+    return "a newer run covers this branch" if any(w > when for w in same) else ""
+
+
+def import_health(project, since, folder=TESTLAB_HEALTH):
+    """Scheduled loop health runs that found failing, flaky or drifted checks, while they are still news."""
+    events = []
+    for report, when, data in health_reports(folder):
         if when < since or data.get("healthy") is not False or data.get("workspace") != project["workspace"]:
+            continue
+        if outdated(report, folder):
             continue
         bad = [c["name"] for c in data.get("checks") or [] if any(s != "PASS" for s in c.get("statuses") or [])]
         events.append(make_event("signal.received", "health:" + report.parent.name, project["slug"],
@@ -926,8 +954,9 @@ def outer_step(action, subject, priority=None, runner=None, state=None):
         return {"subject": subject, "skipped": "not waiting in the outer loop"}
     failing = health_failures(unit["ref"])
     if action == "diagnose":
-        if not failing:
-            reason = "report gone" if failing is None else "every check passes now"
+        stale = outdated(Path(unit["ref"] or "/nonexistent") / "report.json")
+        if not failing or stale:
+            reason = "report gone" if failing is None else stale or "every check passes now"
             publish(make_event("signal.dismissed", subject, unit["project"], {"detail": reason}, OUTER_SOURCE))
             return {"subject": subject, "disposition": "dismiss", "detail": reason}
         detail = "%d checks not passing: %s" % (len(failing), ", ".join(failing))
