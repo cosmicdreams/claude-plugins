@@ -3,12 +3,12 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(Bash|mcp__.*__pull_request_create|pull_request_create)$",
+        "matcher": "^(Bash|mcp__.*__pull_request_(create|merge)|pull_request_(create|merge))$",
         "hooks": [
           {
             "type": "command",
             "command": "python3 -I \"${CLAUDE_PLUGIN_ROOT}/hooks/proof_gate.py\"",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       }

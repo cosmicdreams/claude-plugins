@@ -73,7 +73,7 @@ class BusGate(base.Gate):
             self.invoke(2)
             self.assertEqual(subprocess.run(self.command, input=json.dumps(
                 {"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": str(self.tree)}),
-                env=self.env, text=True, capture_output=True, timeout=10).returncode, 0)
+                env=self.env, text=True, capture_output=True, timeout=40).returncode, 0)
         finally:
             type(self).start_service()
 

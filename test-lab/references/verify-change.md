@@ -248,3 +248,13 @@ Standalone `gh pr create --help` and `gh pr create -h` work without proof. Addin
 The gate fails closed. A mention of the subcommand passes only as quoted data in one simple `echo`, `printf` or `git commit` command, as in a commit message or a log line. Output to a file with `>` or `>>` is allowed. A command that mentions it and also contains `$`, a backtick, `#`, a brace, a newline, a pipe, a list, a subshell, input redirection or another program, or that cannot be parsed, is treated as a request. Multi-line or heredoc commit messages that mention it are therefore refused; put the message in a file and use `git commit -F`.
 
 Run the offline integration tests with `python3 -B -m unittest discover -s test-lab/tests -p test_proof_gate.py -v`. These invoke the configured hook command under a temporary home in a disposable repository populated from the local checkout. No request is sent.
+
+### Merging, and a required check on GitHub
+
+An agent's merge in an enrolled workspace needs the same proof, for the exact commit GitHub would merge and its current target. This covers `gh pr merge` and the T3 merge tool; the raw API routes, `--admin` and `--auto` are refused. Give the number, `--repo OWNER/REPO` and `--match-head-commit <sha>` in one plain command, so GitHub refuses if the branch moves after the check. A merge command the gate cannot read is refused in any folder, because it may be for an enrolled repository. The gate stops mistakes, not someone hiding a command on purpose; only a required status on GitHub does that. A workspace that lists branches gates only those. A person merging on GitHub's website is not covered by a local hook.
+
+To cover that too, post the proof to the commit and require it in a branch rule:
+
+    python3 -I scripts/post_status.py --tree <checkout> --profile <profile> --base refs/remotes/origin/<target>
+
+It posts `test-lab/proof` only for a passing, current proof. Requiring it affects everyone who merges to that branch, so agree on it with the team first.

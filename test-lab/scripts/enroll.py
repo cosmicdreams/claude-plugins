@@ -64,11 +64,16 @@ def codex_hooks(workspace):
     path = workspace / ".codex/hooks.json"
     command = f"{sys.executable} -I {GATE}"
     wanted = {"description": "test-lab proof gate", "hooks": {"PreToolUse": [{
-        "matcher": "^(Bash|mcp__.*__pull_request_create|pull_request_create)$",
-        "hooks": [{"type": "command", "command": command, "timeout": 10}]}]}}
+        "matcher": "^(Bash|mcp__.*__pull_request_(create|merge)|pull_request_(create|merge))$",
+        "hooks": [{"type": "command", "command": command, "timeout": 30}]}]}}
     if path.exists():
-        if command in path.read_text():
+        entries = json.loads(path.read_text()).get("hooks", {}).get("PreToolUse", [])
+        if wanted["hooks"]["PreToolUse"][0] in entries:
             return "Codex hook already present: " + str(path)
+        if any("proof_gate.py" in str(hook.get("command")) for e in entries for hook in e.get("hooks", [])):
+            return (f"Codex: the proof gate entry in {path} is OUT OF DATE and may miss requests. Replace it "
+                    "with this one, then trust it in /hooks:\n"
+                    + json.dumps(wanted["hooks"]["PreToolUse"][0], indent=2))
         return (f"Codex: {path} already exists, so it was left alone. Add this PreToolUse entry "
                 "by hand, then trust it in /hooks:\n"
                 + json.dumps(wanted["hooks"]["PreToolUse"][0], indent=2))

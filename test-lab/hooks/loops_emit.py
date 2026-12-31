@@ -79,7 +79,7 @@ def gate_mode():
         return "local"
 
 
-def gate_request(project, payload, timeout=8):
+def gate_request(project, payload, timeout=20):
     """Ask the gate service; the parsed reply, or None when nothing answered. Never raises."""
     try:
         creds, exe = credentials(), nats_exe()

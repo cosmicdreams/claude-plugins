@@ -75,6 +75,15 @@ class Enroll(unittest.TestCase):
                         "https://example.com/site.git"], check=True)
         self.run_enroll("enroll", "--workspace", self.workspace, "--profile", self.profile, code=2)
 
+    def test_an_old_codex_hook_is_reported_not_called_present(self):
+        hooks = self.workspace / ".codex/hooks.json"
+        argv = ("enroll", "--workspace", self.workspace, "--profile", self.profile, "--codex")
+        self.run_enroll(*argv)
+        old = hooks.read_text().replace("(create|merge)", "create")
+        hooks.write_text(old)
+        self.assertIn("OUT OF DATE", self.run_enroll(*argv).stdout)
+        self.assertEqual(hooks.read_text(), old)
+
     def test_codex_hook_is_written_once_and_never_overwritten(self):
         self.run_enroll("enroll", "--workspace", self.workspace, "--profile", self.profile, "--codex")
         hooks = self.workspace / ".codex/hooks.json"
