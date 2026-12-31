@@ -264,8 +264,8 @@ class ObservedHeadTests(unittest.TestCase):
 
     def test_a_ticket_names_its_tracker_only_when_told(self):
         unit = unit_of([ev("signal.received", "acme:sig-1", 100, title="x"),
-                        ev("ticket.created", "acme:sig-1", 200, key="gap-1", tracker="Beads")])
-        self.assertEqual(unit["history"][-1]["tracker"], "Beads")
+                        ev("ticket.created", "acme:sig-1", 200, key="gap-1", tracker="Jira")])
+        self.assertEqual(unit["history"][-1]["tracker"], "Jira")
         self.assertNotIn("tracker", unit["history"][0])
 
     def test_the_stop_table_keeps_what_quick_check_sent(self):
@@ -599,43 +599,70 @@ class OuterPathTests(unittest.TestCase):
                                 {"title": "Loop health on main: 2 checks not passing", "ref": str(report)},
                                 "mac/sense-health", 100)
 
-    def run_path(self, tmp, failing):
-        workspace = Path(tmp) / "acme"
-        (workspace / ".beads").mkdir(parents=True)
+    def run_path(self, tmp, failing, project=None, answer="P1", steps=("diagnose", "draft", "create")):
         events, calls = [self.finding(tmp, failing)], []
-        def runner(argv, cwd):
-            calls.append((argv[:2], cwd))
-            return json.dumps({"id": "gap-1"}) if argv[1] == "create" else ""
-        project = dict(PROJECT, workspace=str(workspace))
-        with mock.patch.object(loops, "publish", events.append), mock.patch.object(loops, "projects", lambda: [project]), \
-                mock.patch.object(loops, "steps_config", lambda: CONFIG):
-            step = lambda action, subject, priority=None: loops.outer_step(
-                action, subject, priority, runner, loops.reduce(events, CONFIG))
-            out = [step("diagnose", "health:health-1")]
-            if out[0]["disposition"] == "ticket":
-                out.append(step("ticket", "health:health-1"))
-                out.append(step("prioritize", out[1]["key"], out[1]["priority"]))
+        def runner(argv):
+            calls.append(argv)
+            return "https://github.com/example/acme/issues/181\n" if argv[0] == "gh" else '{"data": {"key": "ACME-42"}}'
+        workshop = {"integrations": {"jira": {"servers": [{"site": "acme-site", "projects": ["ACME"]}]}}}
+        real = loops.load_json
+        with mock.patch.object(loops, "publish", events.append), mock.patch.object(loops, "steps_config", lambda: CONFIG), \
+                mock.patch.object(loops, "projects", lambda: [project or PROJECT]), \
+                mock.patch.object(loops, "STATE", Path(tmp) / "state"), \
+                mock.patch.object(loops, "load_json", lambda path, *d: workshop if path == loops.WORKSHOP else real(path, *d)):
+            out = [loops.outer_step(action, "health:health-1", answer, runner, loops.reduce(events, CONFIG)) for action in steps]
+            if out[0]["disposition"] == "ticket" and "draft" in steps:
+                out.append(Path(loops.approval_report([out[1]])).read_text())
         return events, calls, out
 
-    def test_a_finding_becomes_one_ticket_then_priority_then_inner_work(self):
+    def test_nothing_is_filed_before_a_yes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            events, calls, out = self.run_path(tmp, ["visual mobile", "unit"], steps=("diagnose", "draft"))
+            _, dismissed_calls, dismissed = self.run_path(tempfile.mkdtemp(dir=tmp), ["unit"], steps=("diagnose", "dismiss"))
+        self.assertEqual((calls, dismissed_calls, dismissed[1]["disposition"]), ([], [], "dismiss"))
+        self.assertEqual([e["type"] for e in events], ["signal.received", "signal.diagnosed"])
+        self.assertIn("Would go to Jira ACME (Bug) as P2.", out[-1])
+        self.assertIn("- visual mobile: failed 1 of 1 runs", out[-1])
+        self.assertNotIn(tmp, out[1]["body"])  # a client may read it: no folder on this machine
+
+    def test_an_approved_finding_is_filed_once_in_jira_then_becomes_inner_work(self):
         with tempfile.TemporaryDirectory() as tmp:
             events, calls, out = self.run_path(tmp, ["visual mobile", "unit"])
-        self.assertEqual([o.get("disposition") or o.get("priority") for o in out], ["ticket", "P2", "P2"])
-        self.assertEqual([c[0] for c in calls], [["bd", "create"], ["bd", "update"]])
-        events.append(loops.make_event("unit.picked", "gap-1", "acme", {"key": "gap-1", "branch": "fix/gap-1"}, "x",
-                                       time.time() + 10))
+            again = self.run_path(tempfile.mkdtemp(dir=tmp), ["unit"], steps=("diagnose", "create", "create"))
+        self.assertEqual((out[2]["key"], out[2]["priority"], out[2]["url"]), ("ACME-42", "P1", "https://acme-site.atlassian.net/browse/ACME-42"))
+        self.assertEqual((len(calls), calls[0][:5], len(again[1])), (1, ["twg", "--site", "acme-site", "jira", "workitem"], 1))
+        events.append(loops.make_event("unit.picked", "ACME-42", "acme", {"key": "ACME-42", "branch": "fix/acme-42"}, "x", time.time() + 10))
         state = loops.reduce(events, CONFIG)
         self.assertEqual(len(state["units"]), 1)
         unit = state["units"][0]
-        self.assertEqual((unit["unit"], unit["loop"], unit["origin_source"]), ("gap-1", "inner", "mac/sense-health"))
+        self.assertEqual((unit["unit"], unit["loop"], unit["origin_source"]), ("ACME-42", "inner", "mac/sense-health"))
         self.assertEqual([h["type"] for h in unit["history"]],
                          ["signal.received", "signal.diagnosed", "ticket.created", "unit.prioritized", "unit.picked"])
-        self.assertEqual(sum(1 for e in events if e["type"] == "ticket.created"), 1)
-        self.assertEqual(unit["history"][2]["tracker"], "Beads")
+        self.assertEqual(unit["history"][2]["tracker"], "Jira")
+
+    def test_tooling_goes_to_github_and_its_number_names_the_branch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            events, calls, out = self.run_path(tmp, ["unit"], dict(PROJECT, prefixes=[]))
+        self.assertEqual((calls[0][:5], out[2]["key"]), (["gh", "issue", "create", "--repo", "example/acme"], "acme#181"))
+        self.assertTrue(calls[0][-1].endswith("Priority: P1"))  # the approved one, where a person reads it
+        events.append(loops.make_event("unit.picked", "acme:fix/181-unit", "acme", {"branch": "fix/181-unit"}, "x", time.time() + 10))
+        self.assertEqual([(u["unit"], u["loop"]) for u in loops.reduce(events, CONFIG)["units"]], [("acme#181", "inner")])
+
+    def test_two_projects_with_the_same_report_name_get_their_own_tickets(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(loops, "STATE", Path(tmp)):
+            made = [loops.create_ticket({"project": p, "subject": "health:1", "title": "t", "body": "b",
+                                         "tracker": {"kind": "github", "repo": "example/" + p}},
+                                        lambda argv: "https://github.com/%s/issues/5" % argv[4])[0] for p in ("one", "two", "one")]
+        self.assertEqual(made, ["one#5", "two#5", "one#5"])
+
+    def test_a_finding_that_went_stale_while_the_question_waited_is_not_filed(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(loops, "outdated", side_effect=["", "older than 3 days"]):
+            events, calls, out = self.run_path(tmp, ["unit"], steps=("diagnose", "create"))
+        self.assertEqual((calls, out[1]["disposition"]), ([], "dismiss"))
 
     def test_a_dismissed_finding_leaves_and_counts_for_its_detector(self):
         with tempfile.TemporaryDirectory() as tmp:
-            events, calls, out = self.run_path(tmp, [])
+            events, calls, out = self.run_path(tmp, [], steps=("diagnose",))
         self.assertEqual((out[0]["disposition"], calls), ("dismiss", []))
         state = loops.reduce(events, CONFIG)
         self.assertEqual((state["units"], state["unplaced"], state["dismissed"]), ([], {}, ["mac/sense-health"]))
@@ -706,7 +733,7 @@ class SenseTests(unittest.TestCase):
             self.assertEqual(loops.outdated(replaced, tmp), "a newer run covers this branch")
             self.assertEqual(loops.outdated(fixed, tmp), "a newer run covers this branch")
             events = loops.import_health({"workspace": "/w/acme", "slug": "acme"}, 0, folder=tmp)
-        self.assertEqual([e["subject"] for e in events], ["health:2026-01-02-b"])
+        self.assertEqual([e["subject"] for e in events], ["health:acme:2026-01-02-b"])
 
     def test_unhealthy_health_reports_for_the_project_become_signals(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -717,7 +744,7 @@ class SenseTests(unittest.TestCase):
                     "checks": [{"name": "lint", "statuses": ["PASS", "PASS"]},
                                {"name": "visual", "statuses": ["FAIL", "PASS"]}]}))
             events = loops.import_health({"workspace": "/w/acme", "slug": "acme"}, 0, folder=tmp)
-        self.assertEqual([e["subject"] for e in events], ["health:a"])
+        self.assertEqual([e["subject"] for e in events], ["health:acme:a"])
         self.assertEqual(events[0]["data"]["detail"], "visual")
 
 

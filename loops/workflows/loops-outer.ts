@@ -1,73 +1,55 @@
-// The outer loop for Loop health findings, as a T3 Workflow: diagnose, file a Beads ticket, then ask Chris
-// to accept, change or skip the proposed priority. Only an accepted answer publishes unit.prioritized.
-// Code steps only; the one human step is `ask`. `loops.py install-workflows` fills in the paths below.
+// The outer loop's one human step: once a day, decide which findings become tickets. Drafts are written to one page
+// first; a ticket is filed in the project's official tracker only after a yes to that draft. Runs once a day and
+// ends within 20 hours, so runs never pile up behind a question.
 import { execFile } from "node:child_process";
 
-const { workflow, step, ask, store, title, tags, every, Tick } = T3;
+const { workflow, step, ask, title, tags, daily, Tick } = T3;
 const PYTHON = "__PYTHON__";
 const LOOPS = "__LOOPS__";
-const PER_RUN = 3; // findings handled per run, so one run never queues a pile of questions
+const PER_DAY = 4; // questions a day, five hours each at most
 
-const loops = (args: string[], timeoutMs = 120_000) =>
+const json = (args: string[]) =>
   Effect.tryPromise({
     try: () =>
-      new Promise<string>((resolve, reject) =>
-        execFile(PYTHON, ["-I", LOOPS, ...args], { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) =>
-          err ? reject(new Error(`loops.py ${args.join(" ")}: ${String(stderr || err.message).slice(0, 800)}`)) : resolve(stdout))),
+      new Promise<any>((resolve, reject) =>
+        execFile(PYTHON, ["-I", LOOPS, ...args], { timeout: 120_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) =>
+          err ? reject(new Error(`loops.py ${args.join(" ")}: ${String(stderr || err.message).slice(0, 800)}`))
+            : resolve(JSON.parse(stdout.trim().split("\n").pop() ?? "{}")))),
     catch: (e) => e as Error,
   });
-const json = (args: string[]) => Effect.map(loops(args), (o) => JSON.parse(o.trim().split("\n").pop() ?? "{}"));
 
-const Finding = Schema.Struct({ subject: Schema.String, need: Schema.String, project: Schema.String, key: Schema.String,
-                                title: Schema.String, ref: Schema.String, proposal: Schema.String });
+const Draft = Schema.Struct({ subject: Schema.String, project: Schema.String, title: Schema.String, body: Schema.String,
+                              where: Schema.String, priority: Schema.String });
+const Drafts = Schema.Struct({ report: Schema.String, drafts: Schema.Array(Draft) });
 const Result = Schema.Record(Schema.String, Schema.Unknown);
 const PRIORITIES = ["P0", "P1", "P2", "P3", "P4"];
-const DAY = 86_400_000;
-// A skipped (or unanswered) question waits a day before it is asked again.
-const skipped = (key: string) => store.entry(`loops-outer/skipped/${key}`, Schema.String);
 
 workflow(
   "loops-outer",
-  { version: 1, payload: Tick, triggers: [every("5 minutes")], concurrency: 1 },
+  { version: 2, payload: Tick, triggers: [daily("08:30")], concurrency: 1 },
   Effect.fn(function* () {
     yield* tags(["loops", "outer-loop"]);
-    const waiting = yield* step("list", { returns: Schema.Array(Finding) }, json(["outer", "list"]));
+    const { report, drafts } = yield* step("drafts", { returns: Drafts }, json(["outer", "drafts"]));
     const done: string[] = [];
-    for (const f of waiting.slice(0, PER_RUN)) {
-      let need = f.need, key = f.key, proposal = f.proposal;
-      if (need === "diagnose") {
-        const d = yield* step(`diagnose ${f.subject}`, { returns: Result }, json(["outer", "diagnose", f.subject]));
-        done.push(`${f.subject}: ${d.disposition}`);
-        if (d.disposition !== "ticket") continue;
-        need = "ticket";
-      }
-      if (need === "ticket") {
-        const t = yield* step(`ticket ${f.subject}`, { returns: Result }, json(["outer", "ticket", f.subject]));
-        key = String(t.key);
-        proposal = String(t.priority ?? proposal);
-        done.push(`${f.subject}: ticket ${key}`);
-      }
-      const resting = yield* step(`asked lately ${key}`, { returns: Schema.Boolean }, Effect.gen(function* () {
-        const last = yield* skipped(key).get;
-        return Option.isSome(last) && Date.now() - Date.parse(last.value) < DAY;
-      }));
-      if (resting) continue;
-      const answer = yield* ask(`priority ${key}`, {
-        kind: "priority",
-        title: `${key}: "${f.title}". Proposed priority ${proposal}. Accept it, pick another, or skip for now?`,
-        choices: [`accept ${proposal}`, ...PRIORITIES.filter((p) => p !== proposal), "skip"],
-        timeout: "1 day",
+    for (const [i, d] of drafts.slice(0, PER_DAY).entries()) {
+      const answer = yield* ask(`ticket ${d.subject}`, {
+        kind: "ticket",
+        title: `Ticket ${i + 1} of ${drafts.length} for ${d.project}: "${d.title}". File it in ${d.where} as ${d.priority}? `
+          + `The full text is in ${report}.`,
+        choices: [`file as ${d.priority}`, ...PRIORITIES.filter((p) => p !== d.priority).map((p) => `file as ${p}`), "not today", "dismiss"],
+        timeout: "5 hours",
       });
-      if (Option.isNone(answer) || answer.value.choice === "skip") {
-        yield* step(`skip ${key}`, { returns: Schema.Boolean }, Effect.as(skipped(key).set(new Date().toISOString()), true));
-        done.push(`${key}: priority skipped`);
-        continue;
+      const choice = Option.isNone(answer) ? "not today" : answer.value.choice;
+      if (choice.startsWith("file as ")) {
+        const made = yield* step(`file ${d.subject}`, { returns: Result },
+          json(["outer", "create", d.subject, "--priority", choice.slice("file as ".length)]));
+        done.push(made.key ? `${made.key} filed` : `${d.title}: no longer needed`);
+      } else if (choice === "dismiss") {
+        yield* step(`dismiss ${d.subject}`, { returns: Result }, json(["outer", "dismiss", d.subject]));
+        done.push(`${d.title}: dismissed`);
       }
-      const chosen = answer.value.choice.startsWith("accept ") ? proposal : answer.value.choice;
-      yield* step(`prioritize ${key}`, { returns: Result }, json(["outer", "prioritize", key, "--priority", chosen]));
-      done.push(`${key}: ${chosen}`);
     }
-    yield* title(waiting.length ? `Loops outer: ${done.join(" · ") || "nothing to do"}` : "Loops outer: nothing waiting");
-    return { waiting: waiting.length, done };
+    yield* title(drafts.length ? `Tickets: ${done.join(" · ") || "none filed"}` : "Tickets: nothing to decide");
+    return { waiting: drafts.length, done };
   }),
 );
