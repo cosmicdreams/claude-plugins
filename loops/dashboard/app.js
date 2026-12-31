@@ -1,6 +1,7 @@
 // Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
 // All text from events goes in with textContent, never as HTML.
 import { RINGS, drawFrame, el, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
+import { findStop, laps, replayFrames } from "./path.js";
 
 const $ = (id) => document.getElementById(id);
 const svg = $("rings");
@@ -8,7 +9,7 @@ const atoms = new Map();
 const HIDDEN_KEY = "loops.hidden";
 let state = null;
 let picked = null;
-let pickedStop = null;
+let pickedStop = null; // the id of an event in the picked stop, so new events cannot move the pick
 let replay = null;  // the running replay, if any
 let playing = null; // the stop the replay is at: { lap, stop }
 let hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) || "[]"));
@@ -164,6 +165,18 @@ function drawAtoms(units) {
       setTimeout(() => { if (g.classList.contains("gone")) { g.remove(); atoms.delete(id); } }, 500);
     }
   }
+  // A full step: the dots that did not fit are one "+N" marker in its last slot, never spilled into the next step.
+  let more = svg.querySelector("g.more");
+  if (!more) more = el("g", { class: "more" }, svg);
+  svg.appendChild(more);
+  more.replaceChildren();
+  for (const m of spots.more) {
+    const g = el("g", { class: "more-mark", transform: `translate(${m.x} ${m.y})` }, more);
+    el("circle", { r: m.dot * 1.35 }, g);
+    el("text", { "text-anchor": "middle", "dominant-baseline": "central" }, g).textContent = `+${m.count}`;
+    const names = m.units.map((id) => state.units.find((u) => u.unit === id)).map((u) => u?.key || u?.title || "").filter(Boolean);
+    el("title", {}, g).textContent = `${m.count} more at ${stepName(m.loop, m.step)}: ${names.slice(0, 12).join(", ")}${names.length > 12 ? " …" : ""}`;
+  }
 }
 
 function drawPills() {
@@ -244,11 +257,12 @@ function drawDetails() {
   const fact = (label, value) => { if (value) facts.append(h("dt", { text: label }), h("dd", {}, value)); };
   fact("Project", nameOf(u.project) + (projectOf(u.project)?.inner ? " · inner loop" : ""));
   fact("Step", `${u.loop === "inner" ? "Inner" : "Outer"} · ${stepName(u.loop, u.step)}`);
-  fact("Since", ago(u.since));
+  fact("At this step since", ago(u.since));
+  if (u.active && u.active !== u.since) fact("Last activity", ago(u.active));
   const pr = u.refs?.pr;
   const prUrl = safeUrl(u.refs?.url);
   if (pr) fact("Pull request", prUrl ? h("a", { href: prUrl, target: "_blank", rel: "noopener noreferrer", text: "#" + pr }) : "#" + pr);
-  fact("Branch", u.refs?.branch);
+  fact("Branch", u.refs?.branch && (u.attempt > 1 ? `${u.refs.branch} · attempt ${u.attempt}` : u.refs.branch));
   if (u.proof) fact("Ready proof", h("span", { class: statusClass(u.proof.status), text: `${u.proof.status || "finished"} · ${ago(u.proof.time)}` }));
   if (u.gate) fact("PR gate", h("span", { class: u.gate.allowed ? "status-pass" : "status-fail",
                                           text: (u.gate.allowed ? "allowed" : "refused" + (u.gate.detail ? ": " + u.gate.detail : "")) + " · " + ago(u.gate.time) }));
@@ -258,19 +272,6 @@ function drawDetails() {
 }
 
 // ---------- path: the picked unit's loops laid flat ----------
-
-/** Split history into laps (a new lap each time the work changes loop) and stops (runs of one step). */
-function laps(history) {
-  const out = [];
-  for (const e of history || []) {
-    let lap = out[out.length - 1];
-    if (!lap || lap.loop !== e.loop) out.push(lap = { loop: e.loop, stops: [] });
-    let stop = lap.stops[lap.stops.length - 1];
-    if (!stop || stop.step !== e.step) lap.stops.push(stop = { step: e.step, events: [] });
-    stop.events.push(e);
-  }
-  return out;
-}
 
 const clock = (t) => t ? new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
 
@@ -293,7 +294,9 @@ function station(kind, loop, step, extra = {}) {
     head.setAttribute("aria-pressed", String(Boolean(extra.on)));
     head.title = "Details for " + name;
   } else {
-    head.title = kind === "ahead" ? "Not reached yet" : "Not visited on this pass";
+    head.title = kind === "ahead" ? "Not reached yet" : "No event recorded for this step on this pass";
+    // Say why the station is empty: not reached yet, or passed with nothing recorded (skipped, or never reported).
+    head.querySelector(".station-label").append(h("span", { class: "station-why", text: kind === "ahead" ? "not reached" : "no event recorded" }));
   }
   box.append(head);
   return box;
@@ -309,7 +312,10 @@ function drawJourney() {
   box.replaceChildren();
   const all = laps(u.history);
   const seen = {};
-  if (pickedStop && !all[pickedStop.lap]?.stops[pickedStop.stop]) pickedStop = null;
+  if (u.dropped) box.append(h("p", { class: "history-cut", role: "note",
+    text: `History starts part-way: ${u.dropped} earlier event${u.dropped === 1 ? " was" : "s were"} not kept, so this path and its replay begin later than the work did.` }));
+  const at = findStop(all, pickedStop);
+  if (!at) pickedStop = null;
   all.forEach((lap, li) => {
     seen[lap.loop] = (seen[lap.loop] || 0) + 1;
     const count = (state.steps[lap.loop] || []).length;
@@ -325,11 +331,11 @@ function drawJourney() {
         for (let s = prev + 1; s < stop.step; s++) track.append(station("dim", lap.loop, s));
       }
       const here = last && si === lap.stops.length - 1;
-      const on = pickedStop?.lap === li && pickedStop?.stop === si;
+      const on = at?.lap === li && at?.stop === si;
       const held = stop.events.some((e) => e.held || e.type === "pr.refused") && (here ? u.held || stop.events.at(-1).type === "pr.refused" : true);
       const kind = ["done", here ? "here" : "", held ? "held" : "", si > 0 && stop.step <= prev ? "back" : "", on ? "on" : ""].filter(Boolean).join(" ");
       const st = station(kind + (playing?.lap === li && playing?.stop === si ? " playing" : ""), lap.loop, stop.step, { on, onclick: () => {
-        pickedStop = on ? null : { lap: li, stop: si };
+        pickedStop = on ? null : stop.events[0].id;
         drawJourney();
       } });
       if (si > 0 && stop.step <= prev) st.querySelector(".station-label").append(h("span", { class: "tag", text: "back" }));
@@ -352,18 +358,18 @@ function drawJourney() {
     row.append(track);
     box.append(row);
   });
-  drawStopMeta(u, all);
+  drawStopMeta(u, all, at);
 }
 
-function drawStopMeta(u, all) {
+function drawStopMeta(u, all, at) {
   const meta = $("stop-meta");
-  const lap = pickedStop && all[pickedStop.lap];
-  const stop = lap?.stops[pickedStop.stop];
+  const lap = at && all[at.lap];
+  const stop = lap?.stops[at.stop];
   if (!stop) { meta.hidden = true; return; }
   meta.hidden = false;
   meta.replaceChildren();
   const info = state.steps[lap.loop]?.[stop.step] || {};
-  const next = lap.stops[pickedStop.stop + 1] || all[pickedStop.lap + 1]?.stops[0];
+  const next = lap.stops[at.stop + 1] || all[at.lap + 1]?.stops[0];
   const entered = stop.events[0].time;
   const left = next ? next.events[0].time : null;
   meta.append(h("div", { class: "panel-head" },
@@ -409,7 +415,10 @@ function drawDetectors() {
 }
 
 function drawTicker(units) {
-  const top = (state.recent || []).find((e) => units.some((u) => u.unit === e.unit) || e.type === "signal.received");
+  // Only what the rings show: a hidden or unwatched project's signal stays out of the ticker too.
+  const shown = new Set(shownProjects().map((p) => p.slug).filter((s) => !hidden.has(s)));
+  const top = (state.recent || []).find((e) => units.some((u) => u.unit === e.unit) ||
+                                              (e.type === "signal.received" && shown.has(e.project)));
   const box = $("ticker");
   box.replaceChildren();
   if (top) box.append(eventLine(top));
@@ -499,39 +508,71 @@ function travel(ghost, from, to) {
   return tween(1300, (t) => place([x1 + (x2 - x1) * t, y1 + (y2 - y1) * t - 45 * Math.sin(Math.PI * t)]));
 }
 
+/** The caption under the path: which event this is, what it said, and how long after the one before. */
+function caption(frames, k) {
+  const box = $("replay-caption");
+  if (k == null) { box.hidden = true; box.textContent = ""; return; }
+  const f = frames[k], prev = frames[k - 1];
+  const bad = f.event.held || f.event.type === "pr.refused" || /fail/i.test(f.event.detail || "");
+  box.hidden = false;
+  box.className = "replay-caption" + (bad ? " bad" : "");
+  box.textContent = [`${k + 1} of ${frames.length}`, stepName(f.loop, f.step), describe(f.event), clock(f.event.time),
+                     prev ? "+" + (span(prev.event.time, f.event.time) || "0 min") : ""].filter(Boolean).join(" · ");
+}
+
+/** Show frame k at once (stepping while paused): the dot jumps, the station lights, the caption updates. */
+function showFrame(k) {
+  const r = replay;
+  const f = r.frames[k];
+  const count = (state.steps[f.loop] || []).length;
+  r.ghost.setAttribute("transform", `translate(${ringPoint(f.loop, stepAngle(f.loop, f.step, count)).join(" ")})`);
+  r.ghost.setAttribute("opacity", 1);
+  r.ghost.classList.toggle("bad", Boolean(f.event.held || f.event.type === "pr.refused" || /fail/i.test(f.event.detail || "")));
+  r.at = k;
+  showPlaying(f);
+  caption(r.frames, k);
+}
+
+/** Wait between frames; a pause holds here until resumed, and stepping moves the frame meanwhile. */
+async function hold(run, ms) {
+  await sleep(ms);
+  while (replay === run && run.paused) await new Promise((wake) => { run.wake = wake; });
+}
+
 async function playPath() {
   const u = picked && state.units.find((x) => x.unit === picked);
   if (!u) return;
   stopReplay();
-  const seq = [];
-  laps(u.history).forEach((lap, li) => lap.stops.forEach((stop, si) => seq.push({ lap: li, stop: si, loop: lap.loop, step: stop.step })));
+  const frames = replayFrames(u.history);
+  if (!frames.length) return;
   const color = projectColor(u.project);
   const ghost = el("g", { class: "ghost", opacity: 0 });
   el("circle", { r: 16, fill: color, opacity: 0.3 }, ghost);
-  el("circle", { r: 9, fill: color, stroke: "#fff", "stroke-width": 2 }, ghost);
+  el("circle", { class: "ghost-core", r: 9, fill: color, stroke: "#fff", "stroke-width": 2 }, ghost);
   svg.appendChild(ghost);
-  const run = replay = { ghost };
+  const run = replay = { ghost, frames, at: -1, paused: false, wake: null };
   svg.classList.add("replaying");
   setReplayButton(true);
-  let from = null;
-  for (const stop of seq) {
+  while (replay === run && run.at < frames.length - 1) {
+    const k = run.at + 1, f = frames[k], from = run.at >= 0 ? frames[run.at] : null;
+    if (f.moved) await travel(ghost, from, f); // only a change of step moves the dot; more events at one step do not
     if (replay !== run) return;
-    await travel(ghost, from, stop);
-    if (replay !== run) return;
-    showPlaying(stop);
-    from = stop;
-    await sleep(still.matches ? 900 : 650);
+    showFrame(k);
+    await hold(run, still.matches ? 1100 : f.moved ? 700 : 900);
   }
-  await sleep(1200);
+  await hold(run, 1200);
   if (replay === run) stopReplay();
 }
 
 function stopReplay() {
   if (!replay) return;
-  replay.ghost.remove();
+  const run = replay;
   replay = null;
+  run.ghost.remove();
+  if (run.wake) run.wake();
   svg.classList.remove("replaying");
   showPlaying(null);
+  caption(null);
   setReplayButton(false);
 }
 
@@ -539,9 +580,29 @@ function setReplayButton(on) {
   const button = $("replay");
   button.textContent = on ? "■ Stop" : "▶ Replay";
   button.setAttribute("aria-pressed", String(on));
+  for (const id of ["replay-pause", "replay-back", "replay-next"]) $(id).hidden = !on;
+  setPauseButton();
+}
+
+function setPauseButton() {
+  const paused = Boolean(replay?.paused);
+  $("replay-pause").textContent = paused ? "▶ Resume" : "❚❚ Pause";
+  $("replay-pause").setAttribute("aria-pressed", String(paused));
+  $("replay-back").disabled = !paused || !(replay?.at > 0);
+  $("replay-next").disabled = !paused || !(replay && replay.at < replay.frames.length - 1);
 }
 
 $("replay").addEventListener("click", () => (replay ? stopReplay() : playPath()));
+$("replay-pause").addEventListener("click", () => {
+  if (!replay) return;
+  replay.paused = !replay.paused;
+  if (!replay.paused && replay.wake) replay.wake();
+  setPauseButton();
+});
+$("replay-back").addEventListener("click", () => { if (replay?.paused && replay.at > 0) { showFrame(replay.at - 1); setPauseButton(); } });
+$("replay-next").addEventListener("click", () => {
+  if (replay?.paused && replay.at < replay.frames.length - 1) { showFrame(replay.at + 1); setPauseButton(); }
+});
 
 // ---------- settings (display only) ----------
 

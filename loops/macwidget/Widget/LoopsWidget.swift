@@ -72,17 +72,47 @@ struct LoopsView: View {
         }
     }
 
+    /// Shown projects and their units, the same at every size: those switched on in the dashboard's settings,
+    /// else the inner-loop projects and any with work.
+    func visible(_ s: Snapshot) -> (projects: [Snapshot.Project], units: [Snapshot.Unit]) {
+        let shown = s.projects.filter { p in entry.watch?.contains(p.slug) ?? (p.inner || s.units.contains { $0.project == p.slug }) }
+        let slugs = Set(shown.map(\.slug))
+        return (shown, s.units.filter { slugs.contains($0.project ?? "") || ($0.project == "inbox" && entry.watch == nil) })
+    }
+
+    /// How old the picture is. Over 15 minutes it turns amber: the Loops app may have stopped feeding it.
+    func age(_ s: Snapshot) -> some View {
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let when = s.written.flatMap { ISO8601DateFormatter().date(from: $0) ?? fractional.date(from: $0) }
+        return Group {
+            if let when {
+                (Text("updated ") + Text(when, style: .relative) + Text(" ago"))
+                    .foregroundColor(Date.now.timeIntervalSince(when) > 900 ? Look.warn : Look.mute)
+            } else {
+                Text("update time unknown").foregroundColor(Look.warn)
+            }
+        }
+        .font(.system(size: 10))
+    }
+
     /// Smaller sizes: the rings alone (large, medium) or the counts (small). Extra Large is the full face.
     func compact(_ s: Snapshot) -> some View {
-        let held = s.units.filter(\.held).count
+        let units = visible(s).units
+        let held = units.filter(\.held).count
         return VStack(alignment: .leading, spacing: 6) {
-            Text("Loops").font(.system(size: 13, weight: .semibold)).foregroundColor(Look.ink)
+            HStack {
+                Text("Loops").font(.system(size: 13, weight: .semibold)).foregroundColor(Look.ink)
+                Spacer(minLength: 0)
+                if family != .systemSmall { age(s) }
+            }
             if family == .systemSmall {
-                Text("\(s.units.count) units").font(.title3.bold()).foregroundColor(Look.ink)
+                Text("\(units.count) units").font(.title3.bold()).foregroundColor(Look.ink)
                 Text("\(held) held").foregroundColor(held > 0 ? Look.held : Look.soft)
                 Spacer(minLength: 0)
+                age(s)
             } else {
-                RingsView(snap: s, units: s.units)
+                RingsView(snap: s, units: units)
             }
         }
         .containerBackground(Look.bg, for: .widget)
@@ -90,10 +120,8 @@ struct LoopsView: View {
     }
 
     func face(_ s: Snapshot) -> some View {
-        // Shown projects: those switched on in the dashboard's settings, else the inner-loop projects and any with work.
-        let shown = s.projects.filter { p in entry.watch?.contains(p.slug) ?? (p.inner || s.units.contains { $0.project == p.slug }) }
+        let (shown, units) = visible(s)
         let slugs = Set(shown.map(\.slug))
-        let units = s.units.filter { slugs.contains($0.project ?? "") || ($0.project == "inbox" && entry.watch == nil) }
         let news = feed(s).filter { slugs.contains($0.project ?? "") }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
@@ -104,6 +132,7 @@ struct LoopsView: View {
                         .background(Capsule().fill(Look.panel))
                 }
                 Spacer(minLength: 0)
+                age(s)
             }
             HStack(alignment: .top, spacing: 14) {
                 VStack(spacing: 8) {

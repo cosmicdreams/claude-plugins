@@ -168,3 +168,12 @@ input[type=text], input[type=url] { font: inherit; color: var(--ink); background
 .error { color: var(--held); }
 
 @media (max-width: 1000px) { .layout { grid-template-columns: 1fr; } }
+
+.station-why { font-size: 11px; color: var(--mute); font-style: italic; }
+.history-cut { margin: 0 0 10px; padding: 6px 10px; border-left: 3px solid var(--warn); background: var(--warn-bg); color: var(--ink); font-size: 13px; }
+.more-mark circle { fill: var(--panel); stroke: var(--soft); stroke-width: 1.5; }
+.more-mark text { fill: var(--ink); font-size: 10px; font-weight: 600; pointer-events: none; }
+.replay:disabled { opacity: .4; cursor: default; }
+.replay-caption { margin: 0 0 10px; padding: 6px 10px; border-left: 3px solid var(--inner); background: var(--line); color: var(--ink); font-size: 13px; }
+.replay-caption.bad { border-left-color: var(--held); }
+.ghost.bad .ghost-core { stroke: var(--held); stroke-width: 3; }

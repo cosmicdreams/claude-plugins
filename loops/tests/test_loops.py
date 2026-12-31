@@ -69,6 +69,72 @@ class ReduceTests(unittest.TestCase):
         units = {u["unit"]: u["project"] for u in loops.reduce(events, config)["units"]}
         self.assertEqual(units, {"loops:fix/loops-a": "loops", "acme:fix/other": "acme", "acme:fix/loopsy": "acme"})
 
+    def test_a_signal_its_ticket_and_the_inner_work_are_one_unit(self):
+        events = [ev("signal.received", "acme:sig-1", 100, title="Search is slow"),
+                  ev("ticket.created", "acme:sig-1", 200, key="ACME-42"),
+                  ev("unit.picked", "ACME-42", 300, key="ACME-42", branch="fix/acme-42", signal="acme:sig-1"),
+                  ev("quick.checked", "acme:fix/acme-42", 400, branch="fix/acme-42")]
+        state = loops.reduce(events, CONFIG)
+        self.assertEqual([u["unit"] for u in state["units"]], ["ACME-42"])
+        unit = state["units"][0]
+        self.assertEqual([h["loop"] for h in unit["history"]], ["outer", "outer", "inner", "inner"])
+        self.assertEqual(unit["title"], "Search is slow")
+        self.assertEqual({r["unit"] for r in state["recent"]}, {"ACME-42"})
+
+    def test_a_new_branch_for_the_same_key_starts_without_the_old_pr_gate_or_proof(self):
+        events = [ev("unit.picked", "ACME-42", 100, key="ACME-42", branch="fix/search"),
+                  ev("pr.opened", "ACME-42", 200, key="ACME-42", branch="fix/search", pr=512, url="https://x/512"),
+                  ev("pr.allowed", "acme:fix/search", 150, branch="fix/search"),
+                  ev("proof.finished", "acme:fix/search", 140, branch="fix/search", status="PASS"),
+                  ev("unit.picked", "ACME-42", 300, key="ACME-42", branch="fix/mobile"),
+                  ev("proof.finished", "acme:fix/mobile", 400, branch="fix/mobile", status="FAIL", held=True)]
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual(unit["refs"], {"branch": "fix/mobile"})
+        self.assertIsNone(unit["gate"])
+        self.assertEqual(unit["proof"]["status"], "FAIL")
+        self.assertEqual(unit["attempt"], 2)
+        self.assertEqual([h["branch"] for h in unit["history"]][-2:], ["fix/mobile", "fix/mobile"])
+
+    def test_after_a_merge_a_new_branch_for_the_ticket_is_a_new_pass(self):
+        events = [ev("unit.picked", "ACME-42", 100, key="ACME-42", branch="fix/search"),
+                  ev("pr.merged", "ACME-42", 200, key="ACME-42", branch="fix/search", pr=512),
+                  ev("proof.finished", "acme:fix/search", 250, branch="fix/search", status="PASS"),
+                  ev("unit.picked", "ACME-42", 300, key="ACME-42", branch="fix/mobile"),
+                  ev("proof.finished", "acme:fix/mobile", 400, branch="fix/mobile", status="FAIL", held=True)]
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual((unit["last"], unit["held"], unit["attempt"]), ("proof.finished", True, 2))
+        self.assertEqual([h["type"] for h in unit["history"]],
+                         ["unit.picked", "pr.merged", "unit.picked", "proof.finished"])
+
+    def test_times_compare_as_times_not_text(self):
+        events = [ev("proof.finished", "acme:fix/a", 1000, branch="fix/a", status="FAIL", held=True),
+                  ev("proof.finished", "acme:fix/a", 1000.5, branch="fix/a", status="PASS")]
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual((unit["held"], unit["proof"]["status"]), (False, "PASS"))
+
+    def test_more_activity_at_a_step_keeps_when_the_unit_entered_it(self):
+        events = [ev("unit.picked", "acme:fix/a", 100, branch="fix/a"),
+                  ev("quick.checked", "acme:fix/a", 200, branch="fix/a"),
+                  ev("quick.checked", "acme:fix/a", 800, branch="fix/a")]
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual((unit["since"], unit["active"]), (events[1]["time"], events[2]["time"]))
+
+    def test_recent_shows_only_what_the_rings_accepted(self):
+        events = [ev("pr.merged", "ACME-1", 100, key="ACME-1", branch="fix/a"),
+                  ev("proof.finished", "acme:fix/a", 200, branch="fix/a", status="FAIL", held=True)]
+        state = loops.reduce(events, CONFIG, now=300)
+        self.assertEqual([r["type"] for r in state["recent"]], ["pr.merged"])
+
+    def test_history_keeps_sixty_events_and_counts_the_ones_it_dropped(self):
+        events = [ev("quick.checked", "acme:fix/a", 100 + i, branch="fix/a", detail=str(i)) for i in range(61)]
+        unit = loops.reduce(events, CONFIG)["units"][0]
+        self.assertEqual((len(unit["history"]), unit["dropped"], unit["history"][0]["detail"]), (60, 1, "1"))
+
+    def test_work_from_an_unlisted_project_still_gets_a_project_row(self):
+        rows = loops.listed_projects({"acme": "ACME"}, {"acme"}, set(), [{"project": "inbox"}, {"project": "acme"}])
+        self.assertEqual([(r["slug"], r["name"], r["inner"]) for r in rows],
+                         [("acme", "ACME", True), ("inbox", "inbox", False)])
+
     def test_held_closed_and_unplaced(self):
         events = [ev("proof.finished", "ACME-2", 100, held=True, detail="visual failed"),
                   ev("pr.opened", "acme:feature/gone", 100), ev("unit.closed", "acme:feature/gone", 200),

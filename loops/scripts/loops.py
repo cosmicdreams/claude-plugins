@@ -384,6 +384,15 @@ def placement(config):
 
 
 MERGED_DAYS = 3
+HISTORY = 60
+
+
+def moment(event):
+    """An event's time as seconds, so 00:16:40.5Z sorts after 00:16:40Z (as text it does not)."""
+    try:
+        return iso(str(event.get("time") or "")).timestamp()
+    except ValueError:
+        return 0.0
 
 
 def carve(events, config):
@@ -410,14 +419,32 @@ def reduce(events, config, now=None):
     # Hooks know the branch, not the Jira key: send their events to the unit the key names.
     canon = {(d.get("project"), d.get("branch")): d["key"]
              for d in ((e.get("data") or {}) for e in events) if d.get("key") and d.get("branch")}
-    for event in sorted(events, key=lambda e: (e.get("time", ""), e.get("id", ""))):
+    # A signal becomes the ticket it was filed as, and the inner work that names it continues that unit.
+    for event in events:
+        data = event.get("data") or {}
+        if data.get("key"):
+            if data.get("signal"):
+                canon[(data.get("project"), "signal:" + data["signal"])] = data["key"]
+            if event.get("type") in ("ticket.created", "unit.linked", "unit.prioritized"):
+                canon[(data.get("project"), "signal:" + str(event.get("subject")))] = data["key"]
+
+    def resolve(event):
+        data = event.get("data") or {}
+        project, subject = data.get("project"), event.get("subject")
+        return (canon.get((project, data.get("branch"))) if data.get("branch") else None) \
+            or canon.get((project, "signal:" + str(subject))) or subject
+
+    accepted = []  # what the rings used, so Recent never disagrees with them
+    for event in sorted(events, key=lambda e: (moment(e), e.get("id", ""))):
         etype, subject, data = event.get("type"), event.get("subject"), event.get("data") or {}
         # The same happening can arrive twice under two names (a re-import that found the Jira key).
         same = (event.get("source"), etype, event.get("time"), data.get("project"), data.get("branch") or subject)
         if event.get("id") in seen or same in seen:
             continue
         seen.update((event.get("id"), same))
-        subject = canon.get((data.get("project"), data.get("branch")), subject)
+        subject = resolve(event)
+        if etype == "unit.closed" or etype not in where:
+            accepted.append((event, subject))
         if etype == "unit.closed":
             held_branch = units.get(subject, {}).get("refs", {}).get("branch")
             if not held_branch or held_branch == data.get("branch"):
@@ -427,12 +454,21 @@ def reduce(events, config, now=None):
             unplaced[etype] = unplaced.get(etype, 0) + 1
             continue
         loop, step = where[etype]
-        if units.get(subject, {}).get("last") == "pr.merged" and etype != "pr.merged":
+        before = units.get(subject, {})
+        if before.get("last") == "pr.merged" and etype != "pr.merged" and \
+                (not data.get("branch") or data["branch"] == before["refs"].get("branch")):
             continue  # merged work is finished; a later proof of the same branch does not reopen it
-        unit = units.setdefault(subject, {"unit": subject, "project": data.get("project"), "key": None,
+        accepted.append((event, subject))
+        unit = units.setdefault(subject, {"unit": subject, "project": data.get("project"), "key": None, "attempt": 1, "dropped": 0,
                                           "title": None, "refs": {}, "history": [], "proof": None, "gate": None})
+        held_branch = unit["refs"].get("branch")
+        if data.get("branch") and held_branch and data["branch"] != held_branch:
+            # Another branch for the same ticket is a new attempt: the old branch's PR, gate and proof are not its.
+            unit.update(refs={}, proof=None, gate=None, since=None, attempt=unit["attempt"] + 1)
+        if (unit.get("loop"), unit.get("step")) != (loop, step) or not unit.get("since"):
+            unit["since"] = event.get("time")  # when it entered this step; more work here does not reset it
         unit.update(loop=loop, step=step, held=bool(data.get("held")), detail=data.get("detail", ""),
-                    since=event.get("time"), last=etype)
+                    active=event.get("time"), last=etype)
         unit["key"] = data.get("key") or unit["key"]
         if data.get("title") and (etype.startswith("pr.") or not unit["title"]):
             unit["title"] = data["title"]
@@ -440,20 +476,23 @@ def reduce(events, config, now=None):
             if data.get(name):
                 unit["refs"][name] = data[name]
         unit["source"] = event.get("source", "")
-        unit["history"] = (unit["history"] + [{"time": event.get("time"), "type": etype, "step": step, "loop": loop,
+        unit["history"] = unit["history"] + [{"id": event.get("id"), "time": event.get("time"), "type": etype, "step": step, "loop": loop,
                                                "detail": data.get("detail") or data.get("status") or "",
                                                "source": event.get("source", ""), "held": bool(data.get("held")),
                                                "ref": clean(data.get("ref") or "")[:300],
-                                               "url": data.get("url") or ""}])[-60:]
+                                               "branch": unit["refs"].get("branch", ""),
+                                               "url": data.get("url") or ""}]
+        if len(unit["history"]) > HISTORY:  # keep the newest, and say how many were let go
+            unit["dropped"] += len(unit["history"]) - HISTORY
+            unit["history"] = unit["history"][-HISTORY:]
         if etype == "proof.finished":
             unit["proof"] = {"time": event.get("time"), "status": data.get("status") or data.get("detail") or "",
                              "held": bool(data.get("held"))}
         if etype in ("pr.allowed", "pr.refused"):
             unit["gate"] = {"time": event.get("time"), "allowed": etype == "pr.allowed", "detail": data.get("detail", "")}
     recent, once = [], set()
-    for event in sorted(events, key=lambda e: (e.get("time", ""), e.get("id", "")))[-200:]:
+    for event, subject in accepted[-200:]:
         data = event.get("data") or {}
-        subject = canon.get((data.get("project"), data.get("branch")), event.get("subject"))
         same = (event.get("source"), event.get("type"), event.get("time"), data.get("project"),
                 data.get("branch") or subject)
         if same in once:
@@ -678,9 +717,16 @@ def build_state(events=None):
     for sub in config.get("subprojects") or []:
         names[slug(sub["slug"])] = sub.get("name") or sub["slug"]
         enrolled.add(slug(sub["slug"]))
-    state["projects"] = [{"slug": k, "name": v, "inner": k in enrolled, "jira": k in jira}
-                         for k, v in sorted(names.items())]
+    state["projects"] = listed_projects(names, enrolled, jira, state["units"])
     return state, config
+
+
+def listed_projects(names, enrolled, jira, units):
+    """Every project a view may show. Work from a project nobody listed (a signal for `inbox`) still gets a row."""
+    names = dict(names)
+    for unit in units:
+        names.setdefault(unit.get("project") or "unknown", unit.get("project") or "unknown")
+    return [{"slug": k, "name": v, "inner": k in enrolled, "jira": k in jira} for k, v in sorted(names.items())]
 
 
 def cmd_status(args):
@@ -725,7 +771,8 @@ def detectors(events, config, state):
         if event.get("type") == "signal.received":
             row = found.setdefault(event.get("source", ""), {"signals": 0, "last": ""})
             row["signals"] += 1
-            row["last"] = max(row["last"], event.get("time", ""))
+            if not row["last"] or moment(event) > moment({"time": row["last"]}):
+                row["last"] = event.get("time", "")
     on = {"mac/sense-slack": bool(sense.get("slack")), "mac/sense-ddev": sense.get("ddev", True) and bool(sense),
           "mac/sense-health": sense.get("health", True) and bool(sense)}
     out = []
@@ -745,6 +792,7 @@ WIDGET_SETTINGS = CONFIG / "widget.json"
 DASH_LABEL = "com.cosmicdreams.loops.dashboard"
 DASH_FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
               "/rings.js": ("rings.js", "text/javascript; charset=utf-8"),
+              "/path.js": ("path.js", "text/javascript; charset=utf-8"),
               "/style.css": ("style.css", "text/css; charset=utf-8")}
 JIRA_URL = re.compile(r"^https://([A-Za-z0-9.-]+)(?:[/?#].*)?$")
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "

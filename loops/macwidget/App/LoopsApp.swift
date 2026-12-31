@@ -86,6 +86,7 @@ final class Feeder: ObservableObject {
         }
         let base = Feeder.jiraBase(jira); if !base.isEmpty { obj["jira_base"] = base }
         obj["watch"] = Array(shown).sorted()
+        obj["written"] = ISO8601DateFormatter().string(from: .now) // the widget shows how old its picture is
         let units = (obj["units"] as? [[String: Any]]) ?? []
         self.units = units.count
         held = units.filter { ($0["held"] as? Bool) == true }.count

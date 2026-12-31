@@ -77,28 +77,50 @@ export function drawFrame(svg, steps, counts) {
   return frame;
 }
 
-/** Where each unit rests: against the end of its step, two lanes, oldest first. */
+/** Where each unit rests: against the end of its step, two lanes, oldest first.
+ *  A step holds only as many dots as fit inside it; the rest become one "+N" marker in the last slot (`more`). */
 export function placements(units, steps) {
   const out = new Map();
+  out.more = [];
   for (const g of RINGS) {
     const n = Math.max((steps[g.loop] || []).length, 1), span = 360 / n;
     const dot = Math.max(7, g.w * 0.17);
     const gap = ((dot * 2.3) / g.r) * 57.3;
+    const dotDeg = (dot / g.r) * 57.3;
+    const room = Math.max(1, Math.floor((span - 5 - gap * 1.25 - dotDeg) / gap) + 1) * 2;
     const byStep = new Map();
     for (const u of units.filter((u) => u.loop === g.loop)) {
       if (!byStep.has(u.step)) byStep.set(u.step, []);
       byStep.get(u.step).push(u);
     }
     for (const [step, list] of byStep) {
-      list.sort((a, b) => String(a.since || "").localeCompare(String(b.since || "")));
-      list.forEach((u, i) => {
+      list.sort((a, b) => (Date.parse(a.since) || 0) - (Date.parse(b.since) || 0));
+      const slot = (i) => {
         const lane = i % 2, col = Math.floor(i / 2);
         const deg = g.start + (step + 1) * span - 3 - gap * 0.75 - col * gap - (lane * gap) / 2;
-        const radius = g.r + (lane ? -g.w / 4.4 : g.w / 4.4);
-        const [x, y] = at(g, radius, deg);
-        out.set(u.unit, { x, y, dot });
+        return { deg, xy: at(g, g.r + (lane ? -g.w / 4.4 : g.w / 4.4), deg) };
+      };
+      const fits = list.length > room ? room - 1 : list.length;
+      // Who goes behind the marker: the newest un-held units first. Held work needs attention, so it keeps its dot.
+      const hide = list.length - fits;
+      const extra = new Set(hide ? [...list.filter((u) => u.held), ...list.filter((u) => !u.held)].slice(-hide) : []);
+      const kept = list.filter((u) => !extra.has(u)), hid = list.filter((u) => extra.has(u));
+      kept.forEach((u, i) => {
+        const { deg, xy: [x, y] } = slot(i);
+        out.set(u.unit, { x, y, dot, deg });
       });
+      if (hid.length) {
+        const { deg, xy: [x, y] } = slot(fits);
+        out.more.push({ loop: g.loop, step, x, y, dot, deg, count: hid.length, units: hid.map((u) => u.unit) });
+      }
     }
   }
   return out;
+}
+
+/** The angle range a step's sector covers, for checks. */
+export function sectorRange(loop, step, count) {
+  const g = RINGS.find((r) => r.loop === loop);
+  const span = 360 / Math.max(count, 1);
+  return [g.start + step * span, g.start + (step + 1) * span];
 }

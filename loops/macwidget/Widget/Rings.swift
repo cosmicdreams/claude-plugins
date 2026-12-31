@@ -11,25 +11,54 @@ func geometry(_ size: CGSize) -> [RingGeo] {
             RingGeo(loop: "outer", c: CGPoint(x: size.width * 0.73, y: size.height / 2), R: r, W: r * 0.23, hue: Look.outer, start: 270)]
 }
 
-/// Where each unit rests: against the end of its step, two lanes, oldest first.
-func placements(_ units: [Snapshot.Unit], _ snap: Snapshot, _ size: CGSize) -> [(Snapshot.Unit, CGPoint, CGFloat)] {
+/// Seconds since 1970 for an event time, with or without fractions, so order follows time and not text.
+func seconds(_ text: String?) -> Double {
+    guard let text else { return 0 }
+    let plain = ISO8601DateFormatter()
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return (fractional.date(from: text) ?? plain.date(from: text))?.timeIntervalSince1970 ?? 0
+}
+
+/// One "+N" marker: the units at a full step that did not fit.
+struct More { let id: String; let at: CGPoint; let dot: CGFloat; let count: Int }
+
+/// Where each unit rests: against the end of its step, two lanes, oldest first. A step holds only as many dots as
+/// fit inside it; the rest become one "+N" marker in its last slot. Same rule as the dashboard's rings.js.
+func layout(_ units: [Snapshot.Unit], _ snap: Snapshot, _ size: CGSize) -> (spots: [(Snapshot.Unit, CGPoint, CGFloat)], more: [More]) {
     var out: [(Snapshot.Unit, CGPoint, CGFloat)] = []
+    var more: [More] = []
     for g in geometry(size) {
         let n = max(snap.steps[g.loop]?.count ?? 1, 1), span = 360.0 / Double(n)
         let dot: CGFloat = max(5, g.W * 0.2)
+        let gap = Double(dot * 2.2 / g.R) * 57.3
+        let dotDeg = Double(dot / g.R) * 57.3
+        let room = max(1, Int(((span - 4 - gap * 1.25 - dotDeg) / gap).rounded(.down)) + 1) * 2
         let groups = Dictionary(grouping: units.filter { $0.loop == g.loop }, by: { $0.step })
         for (step, list) in groups {
-            let gap = Double(dot * 2.2 / g.R) * 57.3
-            for (i, u) in list.sorted(by: { ($0.since ?? "") < ($1.since ?? "") }).enumerated() {
+            func slot(_ i: Int) -> CGPoint {
                 let lane = i % 2, col = i / 2
                 let ang = g.start + Double(step + 1) * span - 2 - gap * 0.75 - Double(col) * gap - Double(lane) * gap / 2
                 let rr = g.R + (lane == 1 ? -g.W / 4.5 : g.W / 4.5)
                 let t = (ang - 90) * .pi / 180
-                out.append((u, CGPoint(x: g.c.x + rr * cos(t), y: g.c.y + rr * sin(t)), dot))
+                return CGPoint(x: g.c.x + rr * cos(t), y: g.c.y + rr * sin(t))
+            }
+            let sorted = list.sorted { seconds($0.since) < seconds($1.since) }
+            let fits = sorted.count > room ? room - 1 : sorted.count
+            // Who goes behind the marker: the newest un-held units first. Held work keeps its dot.
+            let order = sorted.filter { $0.held } + sorted.filter { !$0.held }
+            let hidden = Set(order.suffix(sorted.count - fits).map(\.unit))
+            for (i, u) in sorted.filter({ !hidden.contains($0.unit) }).enumerated() { out.append((u, slot(i), dot)) }
+            if !hidden.isEmpty {
+                more.append(More(id: "\(g.loop)-\(step)", at: slot(fits), dot: dot, count: hidden.count))
             }
         }
     }
-    return out
+    return (out, more)
+}
+
+func placements(_ units: [Snapshot.Unit], _ snap: Snapshot, _ size: CGSize) -> [(Snapshot.Unit, CGPoint, CGFloat)] {
+    layout(units, snap, size).spots
 }
 
 struct RingsView: View {
@@ -57,9 +86,16 @@ struct RingsView: View {
                     }
                 }
                 .allowsHitTesting(false)
-                ForEach(placements(units, snap, geo.size), id: \.0.unit) { u, pt, dot in
+                let placed = layout(units, snap, geo.size)
+                ForEach(placed.spots, id: \.0.unit) { u, pt, dot in
                     Atom(unit: u, dot: dot, jira: snap.projects.first { $0.slug == u.project }?.jira ?? false)
                         .position(pt)
+                }
+                ForEach(placed.more, id: \.id) { m in
+                    Text("+\(m.count)").font(.system(size: max(8, m.dot * 1.1), weight: .semibold)).foregroundColor(Look.ink)
+                        .frame(width: m.dot * 2.8, height: m.dot * 2.8)
+                        .background(Circle().fill(Look.bg).overlay(Circle().stroke(Look.ink.opacity(0.6), lineWidth: 1)))
+                        .position(m.at)
                 }
             }
         }
