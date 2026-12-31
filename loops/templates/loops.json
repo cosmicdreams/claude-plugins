@@ -170,11 +170,8 @@
       "P1",
       "P2"
     ],
-    "allowance": {
-      "command": [],
-      "pool": "codex",
-      "left": 10
-    },
+    "left": 10,
+    "models": [],
     "projects": {}
   },
   "subprojects": [

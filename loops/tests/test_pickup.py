@@ -14,7 +14,13 @@ import loops  # noqa: E402
 import ticket_gate  # noqa: E402
 
 TEMPLATE = json.loads((Path(loops.PLUGIN) / "templates/loops.json").read_text())
-PLENTY = json.dumps([{"pool": "codex", "windows": [{"remaining_pct": 42, "stale": False}]}])
+
+
+def usage(first=42, second=80, age=60):
+    at = dt.datetime.fromtimestamp(loops.time.time() - age, dt.timezone.utc).isoformat()
+    account = lambda name, left: {"id": "env:" + name, "limits": {"checkedAt": at, "windows": [
+        {"kind": "weekly", "remainingPercent": left}, {"kind": "monthly", "remainingPercent": 0}]}}
+    return json.dumps({"accounts": [account("one", first), account("two", second), {"id": "env:three", "limits": None}]})
 
 
 def ev(etype, subject, when, source="test", **data):
@@ -50,20 +56,27 @@ class PickupTests(unittest.TestCase):
         self.policy = self.tmp / "projects.json"
         self.policy.write_text(json.dumps({str(self.tmp / "acme"): {"repo": "example/acme", "branches": {}}}))
         self.config = dict(TEMPLATE, pickup={
-            "allowance": {"command": ["allowance"], "pool": "codex", "left": 10},
+            "left": 10, "models": [{"instance": "one", "model": "m1", "options": {"effort": "medium"}},
+                                   {"instance": "two", "model": "m2"}],
             "projects": {"acme": {"t3_project": "p1", "base": "main", "profile": str(profile), "proof": "prove it",
                                   "sha256": hashlib.sha256(b"{}").hexdigest()}}})
-        self.issues, self.allowance, self.events = {}, PLENTY, []
-        for name, value in (("steps_config", lambda: self.config), ("publish", self.events.append), ("TESTLAB_PROJECTS", self.policy),
+        self.issues, self.usage, self.events = {}, usage(), []
+        for name, value in (("STATE", self.tmp), ("steps_config", lambda: self.config), ("publish", self.events.append), ("TESTLAB_PROJECTS", self.policy),
                             ("WORKSHOP", self.tmp / "none.json")):
             patch = mock.patch.object(loops, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+        for number, priority in ((1, "P2"), (2, "P2"), (3, "P2"), (4, "P1")):
+            self.approve(number, priority)
 
     def runner(self, argv):
         if argv[0] == "gh":
             return json.dumps(self.issues.get(argv[3]) or issue(int(argv[3])))
-        return self.allowance if argv[0] == "allowance" else subprocess.run(argv, check=True, capture_output=True, text=True).stdout
+        return self.usage if argv[1:] == ["usage", "limits"] else subprocess.run(argv, check=True, capture_output=True, text=True).stdout
+
+    def approve(self, number, priority="P2", **more):
+        said = issue(number, **more)
+        loops.approve_ticket("acme#%d" % number, said["title"], said["body"], priority)
 
     def units(self):
         return loops.reduce(self.events, self.config)["units"]
@@ -72,6 +85,7 @@ class PickupTests(unittest.TestCase):
         return [n["unit"] for n in loops.next_pickups(self.units(), self.runner)]
 
     def test_the_most_urgent_then_the_oldest_goes_first_and_low_priorities_wait_for_a_person(self):
+        self.approve(1, "P3")
         self.events += ticket(3, 300) + ticket(2, 200) + ticket(1, 100, "P3")
         self.assertEqual(self.next(), ["acme#2"])
         self.events += ticket(4, 400, "P1")
@@ -112,16 +126,52 @@ class PickupTests(unittest.TestCase):
 
     def test_nothing_starts_without_a_known_allowance_or_in_an_unlisted_project(self):
         self.events += ticket(1, 100)
-        for said in ("[]", "no", PLENTY.replace("42", "9"), PLENTY.replace("false", "true")):
-            self.allowance = said
+        for said in ("[]", "no", usage(9, 0), usage(age=4 * 3600), usage().replace("env:one", "x").replace("env:two", "y")):
+            self.usage = said
             self.assertEqual(self.next(), [], said)
             with self.assertRaisesRegex(loops.LoopsError, "allowance"):
                 loops.start_pickup("acme#1", self.units(), self.runner)
-        self.allowance = PLENTY
+        self.usage = usage()
         self.config["pickup"]["projects"] = {}
         self.assertEqual(self.next(), [])
         with self.assertRaisesRegex(loops.LoopsError, "not listed"):
             loops.start_pickup("acme#1", self.units(), self.runner)
+
+    def test_the_first_model_with_room_does_the_work(self):
+        self.assertEqual(loops.model_with_room(self.config["pickup"], self.runner),
+                         {"instanceId": "one", "model": "m1", "options": [{"id": "effort", "value": "medium"}]})
+        self.usage = usage(first=0)
+        self.assertEqual(loops.model_with_room(self.config["pickup"], self.runner)["model"], "m2")
+
+    def test_work_that_goes_quiet_is_said_and_can_be_let_go(self):
+        self.events += ticket(1, 100) + ticket(2, 200)
+        loops.start_pickup("acme#1", self.units(), self.runner)
+        later = loops.time.time() + 5 * 3600
+        self.assertEqual(loops.stuck_pickups(self.units()), [])
+        self.assertEqual([s["name"] for s in loops.stuck_pickups(self.units(), later)], ["acme#1"])
+        with mock.patch.object(loops, "build_state", lambda: ({"units": self.units()}, self.config)), mock.patch("builtins.print"):
+            loops.main(["pickup", "acme#1", "--drop"])
+        self.assertEqual(self.next(), ["acme#2"])
+
+    def test_only_text_a_person_approved_is_started(self):
+        self.events += ticket(1, 100) + ticket(9, 90)  # 9 has the events and no yes
+        self.assertEqual(self.next(), ["acme#1"])
+        self.assertEqual([a["name"] for a in loops.unapproved(self.units())], ["acme#9"])
+        self.issues["1"] = issue(1, body="Fix it.\r\n\r\nDone when: it stays gone.\r\n")  # as GitHub may return it
+        self.assertEqual(self.next(), ["acme#1"])
+        self.issues["1"] = issue(1, body="Do something else.")
+        with self.assertRaisesRegex(loops.LoopsError, "nobody approved"):
+            loops.start_pickup("acme#1", self.units(), self.runner)
+        self.assertEqual(self.next(), [])
+        self.assertEqual(len(loops.unapproved(self.units())), 2)
+
+    def test_an_event_cannot_raise_the_approved_priority_or_pose_as_a_decision(self):
+        self.approve(1, "P3")
+        self.events += ticket(1, 100, "P0")
+        self.assertEqual(self.next(), [])
+        for etype in ("ticket.created", "unit.prioritized"):
+            with self.assertRaisesRegex(loops.LoopsError, "records a decision"):
+                loops.cmd_emit(mock.Mock(type=etype))
 
     def test_changed_checks_are_not_used_until_approved_again(self):
         self.events += ticket(1, 100)

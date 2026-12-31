@@ -39,13 +39,17 @@ const startRework = (b: typeof Back.Type) =>
   });
 // The next prioritized ticket in each project that asked for it: one loops-pickup run each, never waited for.
 const Next = Schema.Struct({ unit: Schema.String, title: Schema.String, key: Schema.String });
+// Reminding and picking up answer with what went wrong instead of failing: the import before them has done its work.
+const Extra = Schema.Struct({ next: Schema.Array(Next), error: Schema.String });
+const extra = (command: string, args: string[]) =>
+  Effect.promise(() => new Promise<typeof Extra.Type>((resolve) =>
+    execFile(command, args, { timeout: 180_000 }, (err, stdout, stderr) => {
+      const said = String(stdout).trim().split("\n").pop() ?? "";
+      resolve({ next: !err && said.startsWith("[") ? JSON.parse(said) : [],
+                error: err ? String(stderr || stdout || err.message).trim().slice(0, 300) : "" });
+    })));
 const startPickup = (n: typeof Next.Type) =>
-  Effect.tryPromise({
-    try: () => new Promise<boolean>((resolve, reject) =>
-      execFile(T3_CLI, ["workflow", "start", "loops-pickup", "--key", n.key, "--input", JSON.stringify(n)], { timeout: 60_000 },
-        (err, _out, stderr) => (err ? reject(new Error(String(stderr || err.message).slice(0, 500))) : resolve(true)))),
-    catch: (e) => e as Error,
-  });
+  extra(T3_CLI, ["workflow", "start", "loops-pickup", "--key", n.key, "--input", JSON.stringify(n)]);
 const lastJson = (out: string) => JSON.parse(out.trim().split("\n").pop() ?? "{}");
 const Published = Schema.Struct({ published: Schema.Number, failed: Schema.Array(Schema.String) });
 
@@ -62,12 +66,14 @@ workflow(
       yield* step(`ask about ${b.key}`, { returns: Schema.Boolean }, startRework(b));
     }
     // T3 shows a workflow's question only on its Workflows page, so say each one until it is answered.
-    yield* step("remind", { returns: Schema.Unknown }, Effect.map(loops(["remind"]), lastJson));
-    const next = yield* step("pick up", { returns: Schema.Array(Next) }, Effect.map(loops(["pickup"]), lastJson));
-    for (const n of next) {
-      yield* step(`start ${n.key}`, { returns: Schema.Boolean }, startPickup(n));
+    const said = yield* step("remind", { returns: Extra }, extra(PYTHON, ["-I", LOOPS, "remind"]));
+    const pick = yield* step("pick up", { returns: Extra }, extra(PYTHON, ["-I", LOOPS, "pickup"]));
+    const wrong = [...out.failed, ...(said.error ? ["remind"] : []), ...(pick.error ? ["pick up"] : [])];
+    for (const n of pick.next) {
+      const started = yield* step(`start ${n.key}`, { returns: Extra }, startPickup(n));
+      if (started.error) wrong.push(`start ${n.unit}`);
     }
-    const failed = out.failed.length ? ` · failed: ${out.failed.join(", ")}` : "";
+    const failed = wrong.length ? ` · failed: ${wrong.join(", ")}` : "";
     yield* title(`Loops import: ${out.published} new event${out.published === 1 ? "" : "s"} · ${after.units} units (${after.held} held)${failed}`);
     return { published: out.published, before, after };
   }),
