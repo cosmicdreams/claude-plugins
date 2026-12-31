@@ -1664,7 +1664,7 @@ def ticket_now(repo, key, runner):
     why = "it is closed" if issue["state"] != "OPEN" else "it is blocked" if "blocked" in labels \
         else "a pull request already answers it" if issue.get("closedByPullRequestsReferences") \
         else "someone has it" if issue.get("assignees") \
-        else "nobody approved its text as it is now; read it, then: loops.py pickup %s --approve" % key if changed_since_yes(key, issue) else ""
+        else "nobody approved its text as it is now; to read and approve it: loops.py pickup %s --approve" % key if changed_since_yes(key, issue) else ""
     return issue, why
 
 
@@ -1768,7 +1768,7 @@ def unapproved(units):
     """Tickets waiting in projects that start work on their own, whose text no person said yes to."""
     config = steps_config().get("pickup") or {}
     return [{"runId": "approve", "name": u["unit"], "kind": "approve", "request": {
-                "title": "%s waits for your yes to its text. Read it, then: loops.py pickup %s --approve" % (u["unit"], u["unit"])}}
+                "title": "%s waits for your yes to its text. To read it: loops.py pickup %s --approve" % (u["unit"], u["unit"])}}
             for u in units if u["project"] in (config.get("projects") or {}) and u["last"] == "unit.prioritized"
             and u.get("priority") in (config.get("priorities") or PICKUP_PRIORITIES)
             and "#" in str(u.get("key")) and not approved_priority(u["key"])]
@@ -1781,8 +1781,13 @@ def cmd_pickup(args):
         require(unit, "%s is not waiting at Prioritize" % args.ref)
         home = next(p for p in projects() if p["slug"] == unit["project"])
         issue = json.loads(run_text(["gh", "issue", "view", args.ref.rpartition("#")[2], "--repo", home["repo"], "--json", "title,body"], timeout=60))
-        approve_ticket(args.ref, issue["title"], issue["body"], unit["priority"])
-        print(json.dumps({"approved": args.ref, "priority": unit["priority"], "title": clean(issue["title"]), "body": clean(issue["body"])}))
+        seen = hashlib.sha256((ticket_digest(issue["title"], issue["body"]) + unit["priority"]).encode()).hexdigest()[:16]
+        if args.digest == seen:  # exactly what was shown, as with `outer create`
+            approve_ticket(args.ref, issue["title"], issue["body"], unit["priority"])
+            print(json.dumps({"approved": args.ref, "priority": unit["priority"]}))
+            return
+        print("%s at %s\n\n%s\n\n%s\n\nTo say yes to this text: loops.py pickup %s --approve --digest %s" % (
+            args.ref, unit["priority"], clean(issue["title"]), "\n".join(clean(n) for n in str(issue["body"]).splitlines()), args.ref, seen))
         return
     if args.drop:
         unit = next((u for u in state["units"] if u.get("key") == args.ref and u.get("by_loops")), None)
@@ -2177,7 +2182,8 @@ def main(argv=None):
     back.add_argument("ref", nargs="?")
     pick = sub.add_parser("pickup", help="the ticket to start next in each listed project; with a ticket key, start it")
     pick.add_argument("ref", nargs="?")
-    pick.add_argument("--approve", action="store_true", help="say yes to the ticket's text as it is now, so Loops may start it")
+    pick.add_argument("--approve", action="store_true", help="show the ticket's text; with the digest it prints, say yes to that text")
+    pick.add_argument("--digest")
     pick.add_argument("--drop", action="store_true", help="let go of a ticket Loops started; its branch and checkout stay")
     sub.add_parser("remind", help="a notification for each question waiting on you")
     say = sub.add_parser("notify", help="one macOS notification")

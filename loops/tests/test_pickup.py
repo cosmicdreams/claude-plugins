@@ -165,6 +165,25 @@ class PickupTests(unittest.TestCase):
         self.assertEqual(self.next(), [])
         self.assertEqual(len(loops.unapproved(self.units())), 2)
 
+    def test_a_yes_covers_only_the_text_that_was_shown(self):
+        self.events += ticket(9, 90)
+        text = {"title": "T", "body": "One."}
+        def run(*more):
+            with mock.patch.object(loops, "build_state", lambda: ({"units": self.units()}, self.config)), \
+                    mock.patch.object(loops, "run_text", lambda *a, **k: json.dumps(text)), mock.patch("builtins.print") as said:
+                loops.main(["pickup", "acme#9", "--approve", *more])
+            return said.call_args[0][0]
+        shown = run()
+        self.assertIn("One.", shown)
+        self.assertIsNone(loops.approved_priority("acme#9"))
+        digest = shown.split()[-1]
+        text["body"] = "Two."
+        run("--digest", digest)
+        self.assertIsNone(loops.approved_priority("acme#9"))
+        text["body"] = "One."
+        run("--digest", digest)
+        self.assertEqual(loops.approved_priority("acme#9"), "P2")
+
     def test_an_event_cannot_raise_the_approved_priority_or_pose_as_a_decision(self):
         self.approve(1, "P3")
         self.events += ticket(1, 100, "P0")
