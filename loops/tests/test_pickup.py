@@ -71,7 +71,7 @@ class PickupTests(unittest.TestCase):
 
     def runner(self, argv):
         if argv[:3] == ["gh", "pr", "list"]:
-            return json.dumps([{"state": n} for n in self.pulls.get(argv[argv.index("--head") + 1], [])])
+            return json.dumps([{"state": n.strip("*"), "isCrossRepository": n[0] == "*"} for n in self.pulls.get(argv[argv.index("--head") + 1], [])])
         if argv[0] == "gh" and self.issues.get(argv[3]) == "gone":
             raise subprocess.CalledProcessError(1, argv)
         if argv[0] == "gh":
@@ -232,6 +232,8 @@ class PickupTests(unittest.TestCase):
         self.assertEqual(self.next(), [])
         self.events.pop()
         self.pulls[made["branch"]] = ["OPEN"]
+        self.assertEqual(self.next(), [])
+        self.pulls[made["branch"]] = ["*CLOSED"]  # from a fork
         self.assertEqual(self.next(), [])
         self.pulls[made["branch"]] = ["MERGED"]  # no pr.merged event ever came
         self.assertEqual(self.next(), ["acme#2"])

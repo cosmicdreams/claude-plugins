@@ -1652,7 +1652,9 @@ def finished(unit, repo, runner):
     """Whether GitHub has this work's pull request as merged or closed. Asked there, because the importer looks back two
     days only, and a merge it missed would hold the project for good."""
     branch = unit["refs"].get("branch")
-    found = json.loads(runner(["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all", "--json", "state"])) if branch else []
+    found = json.loads(runner(["gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
+                               "--json", "state,isCrossRepository"])) if branch else []
+    found = [p for p in found if not p["isCrossRepository"]]  # a stranger's fork can use the same branch name
     return bool(found) and all(p["state"] != "OPEN" for p in found)
 
 
