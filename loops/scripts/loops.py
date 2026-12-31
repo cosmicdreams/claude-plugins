@@ -566,6 +566,7 @@ def reduce(events, config, now=None):
             or canon.get((project, "signal:" + str(subject))) or subject
 
     accepted = []  # what the rings used, so Recent never disagrees with them
+    dismissed = []  # the detector of each signal a diagnosis dismissed
     heads = {}  # (project, branch) -> the latest head observation, by when the tree was read (Rule 2.1)
     for event in sorted(events, key=lambda e: (moment(e), e.get("id", ""))):
         etype, subject, data = event.get("type"), event.get("subject"), event.get("data") or {}
@@ -587,12 +588,14 @@ def reduce(events, config, now=None):
                             observed_at=data.get("observed_at") or event.get("time"))
         if etype in UNSTEPPED:
             continue
-        if etype == "unit.closed" or etype not in where:
+        if etype in ("unit.closed", "signal.dismissed") or etype not in where:
             accepted.append((event, subject))
-        if etype == "unit.closed":
+        if etype in ("unit.closed", "signal.dismissed"):
             held_branch = units.get(subject, {}).get("refs", {}).get("branch")
             if not held_branch or held_branch == data.get("branch"):
-                units.pop(subject, None)  # only a close of the same branch ends the unit
+                gone = units.pop(subject, None)  # only a close of the same branch ends the unit
+                if gone and etype == "signal.dismissed":
+                    dismissed.append(gone.get("origin_source") or gone.get("source") or "")
             continue
         if etype not in where:
             unplaced[etype] = unplaced.get(etype, 0) + 1
@@ -690,7 +693,7 @@ def reduce(events, config, now=None):
             shown.add(row["unit"])
             latest.append(row)
     return {"units": sorted(units.values(), key=lambda u: (u["loop"], u["step"], u["since"])), "unplaced": unplaced,
-            "recent": recent[::-1][:40], "latest": latest[:40],
+            "recent": recent[::-1][:40], "latest": latest[:40], "dismissed": dismissed,
             "heads": [{"project": h["parent"], "branch": h["branch"], "sha": h["sha"], "seen": h["seen"]}
                       for h in heads.values()]}
 
@@ -875,6 +878,87 @@ def cmd_emit(args):
     print(event["id"])
 
 
+# ---------- outer loop: one path for Loop health findings (diagnose, ticket, prioritize) ----------
+
+OUTER_SOURCE = "mac/outer"
+
+
+def outer_units(state):
+    """Loop health findings still in the outer loop, with what each needs next."""
+    names = [s["id"] for s in steps_config()["loops"]["outer"]]
+    out = []
+    for unit in state["units"]:
+        if unit.get("loop") != "outer" or unit.get("origin_source") != "mac/sense-health":
+            continue
+        step = names[unit["step"]] if unit["step"] < len(names) else ""
+        need = {"sense": "diagnose", "diagnose": "ticket", "ticket": "prioritize"}.get(step)
+        if need:
+            ref = next((h.get("ref") for h in unit["history"] if h["type"] == "signal.received"), "")
+            out.append({"subject": unit["unit"], "need": need, "project": unit["project"], "key": unit.get("key") or "",
+                        "title": unit.get("title") or unit["unit"], "ref": ref,
+                        "proposal": propose_priority(health_failures(ref) or [])})
+    return out
+
+
+def health_failures(ref):
+    report = Path(ref or "/nonexistent") / "report.json"
+    data = load_json(report, {}) if report.exists() else None
+    if data is None:
+        return None
+    return [c["name"] for c in data.get("checks") or [] if any(s != "PASS" for s in c.get("statuses") or [])]
+
+
+def propose_priority(failing):
+    return "P1" if len(failing) >= 3 else "P2"
+
+
+def outer_step(action, subject, priority=None, runner=None, state=None):
+    """One outer-loop step for one finding. Returns what happened; publishes the event that records it."""
+    runner = runner or (lambda argv, cwd: run_text(argv, cwd=cwd, timeout=60))
+    state = state or reduce(replay(), steps_config())
+    unit = next((u for u in outer_units(state) if u["subject"] == subject), None)
+    if unit is None:
+        return {"subject": subject, "skipped": "not waiting in the outer loop"}
+    failing = health_failures(unit["ref"])
+    if action == "diagnose":
+        if not failing:
+            reason = "report gone" if failing is None else "every check passes now"
+            publish(make_event("signal.dismissed", subject, unit["project"], {"detail": reason}, OUTER_SOURCE))
+            return {"subject": subject, "disposition": "dismiss", "detail": reason}
+        detail = "%d checks not passing: %s" % (len(failing), ", ".join(failing))
+        publish(make_event("signal.diagnosed", subject, unit["project"],
+                           {"disposition": "ticket", "detail": detail[:300]}, OUTER_SOURCE))
+        return {"subject": subject, "disposition": "ticket", "detail": detail, "priority": propose_priority(failing)}
+    if action == "ticket":
+        workspace = next((p["workspace"] for p in projects() if p["slug"] == unit["project"]), None)
+        require(workspace and (Path(workspace) / ".beads").exists(), "no Beads database for " + unit["project"])
+        description = "Loop health finding %s.\n\nChecks not passing: %s" % (subject, ", ".join(failing or []))
+        out = runner(["bd", "create", "--title", unit["title"][:200], "--description", description,
+                      "--labels", "loops-outer", "--json"], workspace)
+        key = json.loads(out).get("id")
+        require(key, "bd create returned no id")
+        publish(make_event("ticket.created", subject, unit["project"],
+                           {"key": key, "tracker": "Beads", "signal": subject, "title": unit["title"],
+                            "detail": "created " + key}, OUTER_SOURCE))
+        return {"subject": subject, "key": key, "priority": propose_priority(failing or [])}
+    if action == "prioritize":
+        require(re.fullmatch(r"P[0-4]", priority or ""), "priority must be P0 to P4")
+        workspace = next((p["workspace"] for p in projects() if p["slug"] == unit["project"]), None)
+        if workspace and unit["key"] and (Path(workspace) / ".beads").exists():
+            runner(["bd", "update", unit["key"], "--priority", priority], workspace)
+        publish(make_event("unit.prioritized", subject, unit["project"],
+                           {"key": unit["key"], "detail": priority, "priority": priority}, OUTER_SOURCE))
+        return {"subject": subject, "key": unit["key"], "priority": priority}
+    raise LoopsError("unknown outer step " + action)
+
+
+def cmd_outer(args):
+    if args.action == "list":
+        print(json.dumps(outer_units(reduce(replay(), steps_config()))))
+    else:
+        print(json.dumps(outer_step(args.action, args.subject, args.priority)))
+
+
 def ran(source, found, errors):
     """source.ran: one run of one source, so a quiet source and a broken one never look the same."""
     return make_event("source.ran", "source:" + source, "loops",
@@ -947,7 +1031,8 @@ def build_state(events=None):
     state["sources"] = sources(events, config)
     state["detectors"] = detectors(events, config, state, state["sources"])
     state["steps"] = {loop: [{"id": s["id"], "name": s["name"], "hover": s.get("hover", []),
-                              "stale_after": s.get("stale_after", 3600)} for s in steps]
+                              "stale_after": s.get("stale_after", 3600), "enters_on": s.get("enters_on", [])}
+                             for s in steps]
                       for loop, steps in config["loops"].items()}
     enrolled = {p["slug"] for p in projects()}
     names = dict({slug(k): k for k in load_json(WORKSHOP, {}).get("project_map", {})},
@@ -1321,12 +1406,16 @@ def main(argv=None):
     dash = sub.add_parser("dashboard")
     dash.add_argument("--port", type=int, default=DASH_PORT)
     dash.add_argument("--url", action="store_true", help="print the address to open, with its token")
+    outer = sub.add_parser("outer")
+    outer.add_argument("action", choices=["list", "diagnose", "ticket", "prioritize"])
+    outer.add_argument("subject", nargs="?")
+    outer.add_argument("--priority")
     sense = sub.add_parser("sense")
     sense.add_argument("--days", type=int, default=2)
     sense.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
-        {"setup": setup, "install-workflows": install_workflows, "emit": cmd_emit, "import": cmd_import,
+        {"setup": setup, "install-workflows": install_workflows, "outer": cmd_outer, "emit": cmd_emit, "import": cmd_import,
          "status": cmd_status, "serve-gate": cmd_serve_gate, "sense": cmd_sense, "watch": cmd_watch,
          "dashboard": cmd_dashboard}[args.cmd](args)
     except LoopsError as exc:

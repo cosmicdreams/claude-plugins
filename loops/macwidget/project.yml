@@ -21,6 +21,8 @@ targets:
       properties:
         LSUIElement: false
         CFBundleDisplayName: Loops
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleURLTypes:
           - CFBundleURLName: com.cosmicdreams.loops.open
             CFBundleURLSchemes: [loops]
@@ -38,6 +40,8 @@ targets:
       path: Widget/Info.plist
       properties:
         CFBundleDisplayName: Loops
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
