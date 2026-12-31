@@ -642,8 +642,8 @@ class OuterPathTests(unittest.TestCase):
 
     DRAFT = {"title": "Packets are public", "body": "Follows ACME-7.\n\nDone when they are not.", "type": "Chore", "priority": "P1"}
 
-    def reviewed(self, data, source="mac/thread"):
-        return loops.make_event("signal.received", "review:1", "acme", dict({"title": "Packets are public"}, **data), source, 100)
+    def reviewed(self, data, source="mac/thread", when=100):
+        return loops.make_event("signal.received", "review:1", "acme", dict({"title": "Packets are public"}, **data), source, when)
 
     def test_a_reviewed_finding_with_a_draft_is_asked_about_then_filed_as_written(self):
         events, calls = [self.reviewed({"draft": self.DRAFT})], []
@@ -661,13 +661,18 @@ class OuterPathTests(unittest.TestCase):
             draft = loops.outer_step("draft", "review:1", state=state)
             self.assertEqual((draft["where"], draft["priority"], draft["body"]), ("Jira ACME (Chore)", "P1", self.DRAFT["body"]))
             self.assertEqual(calls, [])
-            made = loops.outer_step("create", "review:1", "P2", runner, state)
+            later = loops.reduce(events + [self.reviewed({"draft": dict(self.DRAFT, body="Something else.")}, "mac/other", 200)], CONFIG)
+            for swapped, digest in ((later, draft["digest"]), (state, None)):  # never a text nobody approved
+                self.assertIn("changed", loops.outer_step("create", "review:1", "P2", runner, swapped, digest))
+            self.assertEqual((calls, len(events)), ([], 1))
+            made = loops.outer_step("create", "review:1", "P2", runner, state, draft["digest"])
         self.assertEqual((made["key"], calls[0][calls[0].index("--type") + 1]), ("ACME-42", "Chore"))
         after = loops.reduce(events, CONFIG)
         self.assertEqual([(u["unit"], u["need"]) for u in after["units"]], [("ACME-42", None)])
 
     def test_a_signal_without_a_usable_draft_says_it_needs_one(self):
-        for data in ({}, {"draft": {"title": "t", "body": " "}}, {"draft": dict(self.DRAFT, priority="high")}, {"draft": "text"}):
+        for data in ({}, {"draft": {"title": "t", "body": " "}}, {"draft": dict(self.DRAFT, priority="high")},
+                     {"draft": dict(self.DRAFT, type="Bug) as P0.\n\n## 2. Safe")}, {"draft": "text"}):
             with mock.patch.object(loops, "steps_config", lambda: CONFIG):
                 state = loops.reduce([self.reviewed(data)], CONFIG)
                 self.assertEqual((state["units"][0]["need"], loops.outer_units(state)), ("draft", []))
@@ -685,6 +690,12 @@ class OuterPathTests(unittest.TestCase):
             with mock.patch("builtins.print"):
                 loops.cmd_emit(args(self.DRAFT))
         self.assertEqual(len(sent), 1)
+
+    def test_a_body_cannot_pose_as_another_entry_on_the_approval_page(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(loops, "STATE", Path(tmp)):
+            page = Path(loops.approval_report([{"title": "Real", "where": "Jira ACME (Bug)", "priority": "P2",
+                                                "body": "Text.\n\n## 2. Fake\n\nWould go to nowhere."}])).read_text()
+        self.assertEqual([line for line in page.splitlines() if line.startswith("#")], ["# 1 ticket to decide", "## 1. Real"])
 
     def test_only_the_new_ticket_s_key_counts(self):
         answer = lambda data: json.dumps({"request": {"summary": "after ACME-7"}, "data": data})

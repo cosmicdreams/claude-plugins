@@ -1078,7 +1078,8 @@ HEALTH_SOURCE, HABIT_SOURCE = "mac/sense-health", "mac/sense-habits"
 def good_draft(draft):
     """A ticket someone already wrote: title and body, and optionally a Jira type and a proposed priority."""
     text = lambda name: isinstance(draft.get(name), str) and bool(draft[name].strip())
-    return isinstance(draft, dict) and text("title") and text("body") and ("type" not in draft or text("type")) \
+    return isinstance(draft, dict) and text("title") and text("body") \
+        and ("type" not in draft or bool(re.fullmatch(r"[A-Za-z][A-Za-z -]{0,30}", str(draft["type"])))) \
         and ("priority" not in draft or bool(re.fullmatch(r"P[0-4]", str(draft["priority"]))))
 
 
@@ -1140,6 +1141,12 @@ def tracker_for(name):
         return {"kind": "jira", "site": site, "space": space, "type": "Bug"}
     require(project["repo"], name + " has no repository to file an issue on")
     return {"kind": "github", "repo": project["repo"]}
+
+
+def draft_digest(draft):
+    """Names exactly what a person was shown, so a yes files that text and no later one."""
+    shown = [draft["project"], draft["where"], draft["title"], draft["body"]]
+    return hashlib.sha256(json.dumps(shown).encode()).hexdigest()[:16]
 
 
 def draft_ticket(unit):
@@ -1222,7 +1229,7 @@ def create_ticket(draft, runner):
     return key, url
 
 
-def outer_step(action, subject, priority=None, runner=None, state=None):
+def outer_step(action, subject, priority=None, runner=None, state=None, digest=None):
     """One outer-loop step for one finding. Returns what happened; publishes the event that records it."""
     runner = runner or (lambda argv: run_text(argv, timeout=60))
     state = state or reduce(replay(), steps_config())
@@ -1250,11 +1257,14 @@ def outer_step(action, subject, priority=None, runner=None, state=None):
         send("signal.diagnosed", disposition="ticket", detail=detail[:300])
         return {"subject": subject, "disposition": "ticket", "detail": detail}
     if action == "draft":
-        return draft_ticket(unit)
+        draft = draft_ticket(unit)
+        return dict(draft, digest=draft_digest(draft))
     if action == "create":
         require(unit["need"] == "decide", "diagnose it first")
         require(re.fullmatch(r"P[0-4]", priority or ""), "priority must be P0 to P4")
         draft = draft_ticket(unit)
+        if (digest or unit["draft"]) and digest != draft_digest(draft):  # a new draft can arrive while the question waits
+            return {"subject": subject, "changed": "the draft is not the one you approved; it will be asked again"}
         draft["body"] += "\n\nPriority: " + priority  # trackers name and order priorities differently; the text holds everywhere
         key, url = create_ticket(draft, runner)
         send("ticket.created", key=key, tracker="Jira" if draft["tracker"]["kind"] == "jira" else "GitHub", signal=subject,
@@ -1269,7 +1279,8 @@ def approval_report(drafts):
     lines = ["# %d ticket%s to decide" % (len(drafts), "" if len(drafts) == 1 else "s"), "",
              "Nothing is filed until you say so. Each question names one of these.", ""]
     for n, d in enumerate(drafts, 1):
-        lines += ["## %d. %s" % (n, d["title"]), "", "Would go to %s as %s." % (d["where"], d["priority"]), "", d["body"], ""]
+        lines += ["## %d. %s" % (n, d["title"]), "", "Would go to %s as %s." % (d["where"], d["priority"]), "",
+                  "\n".join(("> " + line).rstrip() for line in d["body"].splitlines()), ""]  # quoted: a body cannot pose as another entry
     path = STATE / "approvals.md"
     write_private(path, "\n".join(lines))
     return str(path)
@@ -1348,7 +1359,7 @@ def cmd_outer(args):
         drafts = [d for d in drafts if d.get("title")]
         print(json.dumps({"report": approval_report(drafts), "drafts": drafts}))
     else:
-        print(json.dumps(outer_step(args.action, args.subject, args.priority)))
+        print(json.dumps(outer_step(args.action, args.subject, args.priority, digest=args.digest)))
 
 
 def ran(source, found, errors):
@@ -1927,6 +1938,7 @@ def main(argv=None):
     outer.add_argument("action", choices=["list", "diagnose", "drafts", "create", "dismiss"])
     outer.add_argument("subject", nargs="?")
     outer.add_argument("--priority")
+    outer.add_argument("--digest", help="the draft's digest from `outer drafts`; a changed draft is not filed")
     week = sub.add_parser("week", help="four numbers about the last seven days")
     week.add_argument("--days", type=int, default=7)
     week.add_argument("--json", action="store_true")

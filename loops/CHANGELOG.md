@@ -5,7 +5,7 @@
 - History is kept for 190 days. Source runs go to their own stream, last run only; `loops.py streams` lengthens an older history without touching anything else.
 - A failed check, a merge conflict or an unanswered comment sends work back to Edit. `loops.py rework` prints what to fix, and the `loops-rework` workflow asks before it starts an agent.
 - Findings become ticket drafts on one page; `loops-outer` asks about them once a day and files only approved ones, in the project's official tracker.
-- A `signal.received` that carries its own `draft` goes straight to your yes or no, and the dashboard lists every draft waiting for one, with its age. A signal nobody drafted says so.
+- A `signal.received` that carries its own `draft` goes straight to your yes or no, and the dashboard lists every draft waiting for one, with its age. A signal nobody drafted says so. Only the exact text you were shown is filed: if the draft changed while the question waited, it is asked again.
 - A filed Jira ticket's key is read from the answer's data, not from the request `twg` repeats.
 - Health findings expire after three days. One PHP error logged twice is one signal, and web server errors are recognised.
 - New: a signal when the same kind of correction comes back in five threads in a week, and `loops.py week` with four numbers.
