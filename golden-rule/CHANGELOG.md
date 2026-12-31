@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.3
+
+**Harmless commands are no longer refused.** The guard split a command's text on `;`, `&&` and `|`, so text could pass for a command. `hooks/sandbox/reading.py` now reads quotes, heredocs, subshells, `$(...)`, simple variables and `for` lists. Of the 21 refusals recorded between 2026-11-09 and 2026-12-22, nearly all were false alarms of these kinds:
+
+- `git -C main worktree remove <feature>` was read as removing main. Only the worktree the command names counts now.
+- `rm` of a scratch folder was refused when the command also named main. Only what `rm`, `rmdir`, `mv` or `trash` is given counts now.
+- Commits, rebases and cherry-picks in a feature worktree were refused after a pipe, in a subshell, or with brackets in the message.
+- Git commands written into a heredoc, a commit message or an `echo` were read as commands.
+- Every command naming a main folder whose repository no longer exists was refused.
+- Main folders in the system's temporary folders (test fixtures) are no longer governed for commands, unless a policy container covers them.
+- A file moved into main is no longer deleted by the check afterwards, because it may be the only copy. It is left there and reported, however it was moved.
+
+It also sees more: a commit or push inside `bash -c`, `eval`, `$(...)` or a function, and a main worktree reached through a variable or a loop, is now refused.
+
 ## 0.3.2
 
 - A fast-forward of main to what the hosted remote's main already holds (`git pull --ff-only`) is accepted silently, checked live with `git ls-remote origin` against an origin URL the command did not change. Any other move of main's HEAD or branch is now undone (back to the branch and commit from before the command), not only reported: a feature branch fast-forwarded through `FETCH_HEAD`, another remote, a forged `refs/remotes/origin/main` or a rewritten origin URL. Pulls and merges of other branches into main are also refused up front.

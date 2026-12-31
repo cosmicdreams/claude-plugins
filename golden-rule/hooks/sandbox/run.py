@@ -12,6 +12,7 @@ Before the command:
 - a git command run in a main worktree that would move its HEAD or branch (commit, merge, rebase,
   checkout or switch to another branch, reset to another commit, pull without --ff-only, renaming or
   deleting main, stash pop) is refused.
+Which programs a command runs, and where, comes from reading.py, which reads the command as the shell would.
 
 Around a command tied to a main worktree (run inside it, or naming it), `git status` is taken before and
 after. Every tracked file the command changed is restored from HEAD and every new file git does not ignore
@@ -45,6 +46,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)  # -I leaves the script's own folder off the path
 
 import committable  # noqa: E402
+import reading  # noqa: E402
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(HERE))
 HOME = pwd.getpwuid(os.getuid()).pw_dir  # not $HOME, which a command could change
 PREFIX = "golden-rule:"
@@ -179,36 +181,32 @@ def every_main(policy: dict) -> set[str]:
     return found
 
 
-def tied(cwd: str, text: str) -> list[str]:
+TEMPORARY = ("/private/tmp/", "/private/var/folders/")
+
+
+def scratch(root: str, every: set[str]) -> bool:
+    """A main folder in the system's temporary folders that is no project of the person's: a test fixture."""
+    return root.startswith(TEMPORARY) and root not in every
+
+
+def readable(root: str) -> bool:
+    """False when a main folder's .git file points at a git directory that no longer exists at all."""
+    try:
+        return os.path.lexists(git_dirs(root)[0])
+    except (OSError, Refused):
+        return True  # unreadable is not gone: the status check decides
+
+
+def tied(cwd: str, text: str, folders: set[str] = frozenset()) -> list[str]:
     """Main worktrees this command is tied to: run inside one, or naming one."""
-    roots = {main_worktree_of(candidate, cwd) for candidate in [cwd, *path_tokens(text)]}
+    roots = {main_worktree_of(candidate, cwd) for candidate in [cwd, *sorted(folders), *path_tokens(text)] if reading.UNKNOWN not in candidate}
     return sorted(root for root in roots if root)
 
 
 # ---- git commands, wherever they run --------------------------------------------------------------
 
-REDIRECT = re.compile(r"^(\d*|&)(>>?|<<?<?|>&|<&|&>>?)(.*)$")
-
-
-def words(segment: str) -> list[str]:
-    """A stage's words, quotes removed, redirections (`2>&1`, `> log`, `<in`) and their targets left out."""
-    out, skip = [], False
-    for a, b, c in re.findall(r'"([^"]*)"|\'([^\']*)\'|(\S+)', segment):
-        if skip:
-            skip = False
-            continue
-        match = REDIRECT.match(c) if c else None
-        if match:
-            skip = match.group(3) == ""  # the target is the next word
-            continue
-        out.append(a or b or c)
-    return out
-
-
-SEQUENCE = re.compile(r"\s*(?:;|&&|\|\||\n)\s*")
-PIPE = re.compile(r"(?<!\|)\|(?!\|)")
-# Constructs that change directories in ways a flat reading cannot follow.
-SCOPES = re.compile(r"\(|\)|\bpushd\b|\bpopd\b|\$\(|`|\bexec\b|\bsource\b|\beval\b|(^|\s)\.\s")
+# Programs whose words are text, whatever they say.
+PRINTS = {"echo", "printf", "print", "grep", "egrep", "fgrep", "rg", "ag"}
 # Global options of git that take a separate value.
 VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--exec-path"}
 
@@ -235,51 +233,37 @@ def git_call(w: list[str], here: str) -> tuple[str, list[str]] | None:
     return where, args[i:]
 
 
-def git_calls(text: str, cwd: str) -> tuple[list[tuple[str, list[str]]], set[str], bool]:
-    """Every git invocation in the command with the directory it runs in, every directory the command
-    could be in, and whether it changes directories in a way a flat reading cannot follow."""
-    candidates, here, calls = {cwd}, cwd, []
-    ambiguous = bool(SCOPES.search(text))
-    for sequence in SEQUENCE.split(text):
-        stages = PIPE.split(sequence)
-        for stage in stages:
-            w = words(stage)
-            if w[:1] == ["cd"]:
-                target = absolute(w[1], here) if len(w) > 1 and w[1] != "-" else HOME
-                candidates.add(target)
-                if len(stages) > 1:
-                    ambiguous = True  # whether a pipeline's cd persists depends on the shell and its place
-                else:
-                    here = target
-                continue
-            call = git_call(w, here)
-            if call:
-                candidates.add(call[0])
-                calls.append(call)
-    return calls, candidates, ambiguous
+def git_calls(seen: reading.Reading) -> list[tuple[str, list[str]]]:
+    """Every git invocation in the command with the directory it runs in."""
+    calls = [git_call(call.words, call.where) for call in seen.calls if os.path.basename(call.words[0]) not in PRINTS]
+    return [call for call in calls if call]
 
 
-def trunk_violation(text: str) -> str | None:
-    """Why a command would put work on main without a pull request, or None."""
-    for segment in re.split(r"\s*(?:;|&&|\|\||\||\n)\s*", text):
-        w = words(segment)
-        call = git_call(w, "/")
-        if call and call[1][:1] == ["push"]:
-            args = call[1][1:]
-            if any(arg in ("--mirror", "--all") for arg in args):
-                return "pushes every branch, main included"
-            for spec in [arg for arg in args if not arg.startswith("-")][1:]:
-                target = spec.lstrip("+").split(":")[-1]
-                if re.fullmatch(r"(refs/heads/)?main", target):
-                    return f"pushes to {target}"
-        if "gh" in w:
-            rest = w[w.index("gh") + 1:]
-            if rest[:2] == ["pr", "merge"] and "--admin" in rest:
-                return "merges past branch protection (--admin)"
-            if rest[:1] == ["api"] and any(re.search(r"refs/heads/main\b", arg) for arg in rest) and \
-                    any(re.fullmatch(r"(-X|--method)", arg) and i + 1 < len(rest) and rest[i + 1].upper() in ("POST", "PATCH", "PUT", "DELETE")
-                        for i, arg in enumerate(rest)):
-                return "changes refs/heads/main through the API"
+def push_violation(sub: list[str]) -> str | None:
+    """Why a git subcommand would put work on the remote's main, or None."""
+    if sub[:1] != ["push"]:
+        return None
+    args = sub[1:]
+    if any(arg in ("--mirror", "--all") for arg in args):
+        return "pushes every branch, main included"
+    for spec in [arg for arg in args if not arg.startswith("-")][1:]:
+        target = spec.lstrip("+").split(":")[-1]
+        if re.fullmatch(r"(refs/heads/)?main", target):
+            return f"pushes to {target}"
+    return None
+
+
+def host_violation(w: list[str]) -> str | None:
+    """Why a gh call would change main without a pull request, or None."""
+    if "gh" not in [os.path.basename(word) for word in w] or os.path.basename(w[0]) in PRINTS:
+        return None
+    rest = w[[os.path.basename(word) for word in w].index("gh") + 1:]
+    if rest[:2] == ["pr", "merge"] and "--admin" in rest:
+        return "merges past branch protection (--admin)"
+    if rest[:1] == ["api"] and any(re.search(r"refs/heads/main\b", arg) for arg in rest) and \
+            any(re.fullmatch(r"(-X|--method)", arg) and i + 1 < len(rest) and rest[i + 1].upper() in ("POST", "PATCH", "PUT", "DELETE")
+                for i, arg in enumerate(rest)):
+        return "changes refs/heads/main through the API"
     return None
 
 
@@ -288,30 +272,22 @@ def governed_owner(directory: str, every: set[str]) -> str | None:
     return governed_repository(repo[1], every) if repo else None
 
 
-def governed_pushes(text: str, cwd: str, every: set[str]) -> str | None:
+def governed_pushes(seen: reading.Reading, every: set[str]) -> str | None:
     """Why the command would put work on a governed main without a pull request, or None. Each push is
-    judged in the directory it runs in; where the command changes directories in a way a reading cannot
+    judged in the directory it runs in; where the command changes directories in a way the reader cannot
     follow, every directory it could be in is judged. Repositories without a main worktree are left alone."""
-    if not trunk_violation(text):
-        return None
-    calls, candidates, ambiguous = git_calls(text, cwd)
-    pushes = [(why, where) for where, sub in calls if (why := trunk_violation(" ".join(["git", *sub])))]
-    for why, where in pushes:
+    found = [(why, where) for where, sub in git_calls(seen) if (why := push_violation(sub))]
+    found += [(why, call.where) for call in seen.calls if (why := host_violation(call.words))]
+    for why, where in found:
         owner = governed_owner(where, every)
         if owner:
             return f"this {why}; changes reach main only through a pull request (repository of {owner})."
-    if ambiguous and pushes:
-        for directory in sorted(candidates):
+    if seen.unclear and found:
+        for directory in sorted(seen.folders):
             owner = governed_owner(directory, every)
             if owner:
-                return (f"this {pushes[0][0]}, and the command changes directories in a way the guard cannot follow, "
+                return (f"this {found[0][0]}, and the command changes directories in a way the guard cannot follow, "
                         f"so it may run in the repository of {owner}; changes reach main only through a pull request.")
-    # gh pr merge --admin and API writes carry no git directory: judge them where the command runs.
-    if not pushes:
-        for directory in sorted(candidates):
-            owner = governed_owner(directory, every)
-            if owner:
-                return f"this {trunk_violation(text)}; changes reach main only through a pull request (repository of {owner})."
     return None
 
 
@@ -367,25 +343,38 @@ def moves_head(sub: list[str]) -> str | None:
     return None
 
 
-def head_violation(text: str, cwd: str) -> str | None:
+def removes_main(target: str, where: str) -> str | None:
+    """The main worktree a `git worktree move/remove` argument names, if it names one. Git takes a path or
+    the last part of one, so `main` names it from anywhere; `../topic` or a name inside main does not."""
+    path = deepest_real(absolute(target, where))
+    if is_main(path):
+        return path
+    if os.path.basename(target.rstrip("/")).casefold() == "main" and not os.path.lexists(os.path.join(path, ".git")):
+        repo = repository_of(deepest_real(where))
+        return governed_repository(repo[1]) if repo else None
+    return None
+
+
+def head_violation(seen: reading.Reading, cwd: str, every: set[str]) -> str | None:
     """Why the command would move a main worktree's HEAD or branch, or None."""
-    calls, candidates, ambiguous = git_calls(text, cwd)
-    for where, sub in calls:
+    for where, sub in git_calls(seen):
         why = moves_head(sub)
         if not why:
             continue
         if sub[0] == "worktree":
-            targets = [main_worktree_of(p, where) for p in positionals(sub[2:])]
-            if any(targets):
-                return f"{why} ({next(t for t in targets if t)})."
+            target = next((root for p in positionals(sub[2:])[:1] if (root := removes_main(p, where))), None)
+            if target:
+                return f"{why} ({target})."
             continue
         root = main_worktree_of(where, cwd)
+        if root and scratch(root, every):
+            continue
         if root:
             return f"{why} ({root}). Make the change in a sibling worktree: git -C {root} worktree add ../<topic> -b feature/<topic> --no-track origin/main"
-        if ambiguous:
-            for directory in sorted(candidates):
+        if seen.unclear:
+            for directory in sorted(seen.folders):
                 root = main_worktree_of(directory, cwd)
-                if root:
+                if root and not scratch(root, every):
                     return (f"{why}, and the command changes directories in a way the guard cannot follow, so it may run "
                             f"in the main worktree {root}.")
     return None
@@ -416,7 +405,49 @@ def inside(path: str, root: str) -> bool:
     return path.casefold() == root.casefold() or path.casefold().startswith(root.casefold() + "/")
 
 
-def guard_violation(text: str, cwd: str, policy: dict, every: set[str]) -> str | None:
+def carries_away(seen: reading.Reading, placed: list[str], every: set[str]) -> str | None:
+    """The main worktree a rm, rmdir, mv or trash would remove or rename, or None. Only what the program is
+    given counts, not every path in the command."""
+    def names(path: str) -> str | None:
+        return next((root for root in sorted(every) if path.casefold() in
+                     (root.casefold(), os.path.join(root, ".git").casefold())), None)
+    named = next((root for path in placed if (root := names(path))), None)
+    for call in seen.calls:
+        w = call.words
+        first = os.path.basename(w[0])
+        if first in PRINTS or first == "git":
+            continue
+        if first == "find" and "-delete" in w:
+            # `find main -type f -delete` empties .git too; only a plain name or path test narrows it.
+            narrowed = any(re.match(r"-i?(name|path|regex)$", word) for word in w) and not {"!", "-not", "-o", "-or"} & set(w)
+            tests = next((i for i, word in enumerate(w) if i and re.match(r"[-(!]", word)), len(w))
+            for start in w[1:tests] or ["."]:
+                root = None if reading.UNKNOWN in start else names(deepest_real(absolute(start, call.where)))
+                if root and not narrowed:
+                    return root
+        # Not only the first word: rtk rm, find -exec rm
+        at = next((i for i, word in enumerate(w) if os.path.basename(word) in ("rm", "rmdir", "mv", "trash")), None)
+        if at is None:
+            continue
+        name, w = os.path.basename(w[at]), w[at:]
+        if call.xargs and named:
+            return named
+        # Only these can take a whole folder away; `rm -f` of a file the reader does not know cannot.
+        whole = name in ("mv", "trash") or name == "rm" and any(
+            word == "--recursive" or re.match(r"-[a-zA-Z]*[rR]", word) for word in w[1:])
+        if first == "find" and whole and named:
+            return named
+        args = [arg for arg in w[1:] if not arg.startswith("-")]
+        for arg in args[:-1] if name == "mv" and len(args) > 1 else args:
+            if re.fullmatch(reading.UNKNOWN + r"+/?(\.git/?)?", arg):
+                if named and whole:
+                    return named  # the whole path is a value the reader does not know
+            elif reading.UNKNOWN not in arg and (root := names(deepest_real(absolute(arg, call.where)))):
+                return root
+    return None
+
+
+def guard_violation(text: str, seen: reading.Reading, cwd: str, policy: dict, every: set[str]) -> str | None:
     """Why the command reaches the guard's own files or would carry a main worktree away, or None."""
     # A guard folder inside a main worktree may be named (read, or updated by a pull); everything else of
     # the guard may not.
@@ -425,11 +456,9 @@ def guard_violation(text: str, cwd: str, policy: dict, every: set[str]) -> str |
     for path in placed:
         if any(inside(path, root) for root in guarded):
             return f"{path} belongs to the golden rule's guard, which a session never changes."
-    if re.search(r"(^|[\s;&|(])(rm|rmdir|mv|trash)\s", text):
-        for path in placed:
-            for root in every:
-                if path.casefold() in (root.casefold(), os.path.join(root, ".git").casefold()):
-                    return f"that would remove or move the main worktree {root}."
+    root = carries_away(seen, placed, every)
+    if root:
+        return f"that would remove or move the main worktree {root}."
     for pattern in policy.get("guardPatterns", []):
         if re.search(pattern, text):
             return "that names a path the golden rule's guard protects."
@@ -508,10 +537,12 @@ def main() -> int:
         policy = json.load(handle)
     cwd = os.path.realpath(os.getcwd())
     every = every_main(policy)
-    for why in (governed_pushes(text, cwd, every), head_violation(text, cwd), guard_violation(text, cwd, policy, every)):
+    seen = reading.read(text, cwd, absolute)
+    for why in (governed_pushes(seen, every), head_violation(seen, cwd, every), guard_violation(text, seen, cwd, policy, every)):
         if why:
             raise Refused(why)
-    watch = tied(cwd, text)
+    # A folder whose repository is gone has nothing git could commit, so there is nothing to keep clean.
+    watch = [root for root in tied(cwd, text, seen.folders) if not scratch(root, every) and readable(root)]
     try:
         before = {root: committable.snapshot(root) for root in watch}
     except Exception as error:
