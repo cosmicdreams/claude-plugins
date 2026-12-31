@@ -83,7 +83,15 @@ body.picked .rings { max-height: 38vh; }
 .row-body { display: flex; flex-direction: column; min-width: 0; }
 .row-top { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-why { color: var(--soft); font-size: 12px; }
-.queue-panel.dimmed .queue, .queue-panel.dimmed #queue-rest { opacity: .45; }
+.queue-panel.dimmed .queue, .queue-panel.dimmed #queue-rest, .queue-panel.dimmed #queue-loops { opacity: .45; }
+.pills.filter { justify-content: flex-start; margin: 0 0 8px; }
+.filter .pill[aria-pressed="true"] { border-color: var(--soft); background: var(--line); }
+.others { margin-top: 8px; }
+.others summary { cursor: pointer; color: var(--soft); font-size: 12px; margin-bottom: 6px; }
+.next { margin-bottom: 12px; }
+.next-text { margin: 0 0 6px; font-weight: 600; }
+.next-link { display: block; }
+.next-command { display: block; overflow-wrap: anywhere; user-select: all; }
 .queue-note { margin: 0 0 8px; color: var(--warn); font-size: 12px; font-weight: 600; }
 .evidence summary { cursor: pointer; color: var(--soft); font-size: 12px; }
 .replay-keys { margin-left: auto; }

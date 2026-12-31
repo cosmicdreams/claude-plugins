@@ -51,32 +51,18 @@ export function projectCounts(units, slugs, steps, now = Date.now()) {
   return out;
 }
 
-/** The sidebar: held units oldest first, then idle ones, then outer-loop findings: your decisions first.
- *  Everything else is one count, "N active, nothing needed". */
-export function attentionQueue(units, steps, now = Date.now()) {
-  const held = [], idle = [], waiting = [];
-  let active = 0;
-  for (const u of units) {
-    const kind = unitState(u, stepOf(steps, u), now).kind;
-    if (kind === "merged") continue;
-    if (kind === "held") held.push(u);
-    else if (kind === "idle") idle.push(u);
-    else if (u.need) waiting.push(u);
-    else active++;
-  }
-  held.sort((a, b) => heldSince(a) - heldSince(b));
-  const quiet = (u) => Date.parse(u.active || u.since) || 0;
-  idle.sort((a, b) => quiet(a) - quiet(b));
-  waiting.sort((a, b) => (b.need === "decide") - (a.need === "decide") || quiet(a) - quiet(b));
-  return { rows: [...held.map((u) => ({ why: "held", u })), ...idle.map((u) => ({ why: "idle", u })),
-                  ...waiting.map((u) => ({ why: "waiting", u }))], active };
-}
-
-/** What an outer-loop finding waits for, in words. `since` is how long, already worded. */
-export function needNote(u, since) {
-  if (u.need === "decide") return `Ticket draft waiting for your yes or no · ${since}`;
-  if (u.need === "draft") return `Needs a ticket draft · ${since}`;
-  return "Signal waiting for diagnosis";
+/** The sidebar. Each unit's next step comes from loops.py (`u.next`): `mine` are your decisions, `rest` is everything
+ *  else still open. `picked` narrows both to those projects; each chip counts that project's decisions. */
+export function attentionQueue(units, picked = []) {
+  const open = units.filter((u) => u.next && u.next.kind !== "done");
+  const counts = new Map();
+  for (const u of open) counts.set(u.project, (counts.get(u.project) || 0) + (u.next.owner === "me" ? 1 : 0));
+  const on = picked.filter((slug) => counts.has(slug));
+  const shown = on.length ? open.filter((u) => on.includes(u.project)) : open;
+  const age = (u) => (u.held ? heldSince(u) : Date.parse(u.active || u.since) || 0);
+  const sorted = shown.sort((a, b) => Boolean(b.held) - Boolean(a.held) || age(a) - age(b));
+  return { mine: sorted.filter((u) => u.next.owner === "me"), rest: sorted.filter((u) => u.next.owner !== "me"),
+           chips: [...counts].map(([slug, count]) => ({ slug, count })).sort((a, b) => a.slug.localeCompare(b.slug)), on };
 }
 
 /** Units behind a "+N" marker or at one step, held first, so a hidden held unit is one keypress away. */

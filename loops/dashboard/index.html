@@ -51,8 +51,13 @@
     <section class="panel queue-panel" id="queue-panel" aria-label="What needs you">
       <div class="panel-head"><h2 id="queue-title">Needs you</h2><button class="icon small" id="queue-back" type="button" aria-label="Back to what needs you" hidden>×</button></div>
       <p class="queue-note" id="queue-note" hidden>Counts may be stale.</p>
+      <div class="pills filter" id="queue-filter" aria-label="Narrow the list by project" hidden></div>
       <ol class="queue" id="queue"></ol>
       <p class="hint" id="queue-rest"></p>
+      <details class="others" id="queue-loops" hidden>
+        <summary id="queue-loops-title">Loops has these</summary>
+        <ol class="queue" id="queue-loops-list"></ol>
+      </details>
     </section>
   </aside>
 </main>
