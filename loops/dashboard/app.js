@@ -1,6 +1,7 @@
 // Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
 // All text from events goes in with textContent, never as HTML.
-import { RINGS, drawFrame, el, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
+import { RINGS, drawFrame, el, fitRings, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
+import { attentionQueue, heldChip, liveState, ringCounts, stepList } from "./attention.js";
 import { findStop, historyMissing, laps, replayFrames, stopOutcome, unitState } from "./path.js";
 
 const $ = (id) => document.getElementById(id);
@@ -13,6 +14,9 @@ let pickedStop = null; // the id of an event in the picked stop, so new events c
 let replay = null;  // the running replay, if any
 let playing = null; // the stop the replay is at: { lap, stop }
 let hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) || "[]"));
+let listing = null;  // a step's units shown in the sidebar: { title, ids }
+let connected = false;
+let shownFor = null; // the unit whose path was last scrolled to its current stop
 
 // ---------- small helpers ----------
 
@@ -64,12 +68,6 @@ function describe(e) {
   }
 }
 
-function tone(e) {
-  if (e.type === "pr.refused" || /fail/i.test(e.detail || "")) return "var(--held)";
-  if (e.type === "signal.received") return "var(--outer)";
-  return "var(--inner)";
-}
-
 const projectOf = (slug) => state.projects.find((p) => p.slug === slug);
 const nameOf = (slug) => state.settings?.names?.[slug] || projectOf(slug)?.name || slug || "";
 const usesJira = (slug) => Boolean(projectOf(slug)?.jira);
@@ -99,17 +97,19 @@ function visibleUnits() {
 function render() {
   if (!state) return;
   const units = visibleUnits();
-  const counts = {};
-  for (const g of RINGS) counts[g.loop] = (state.steps[g.loop] || []).map(() => 0);
-  for (const u of units) if (counts[u.loop]) counts[u.loop][u.step] = (counts[u.loop][u.step] || 0) + 1;
-  drawFrame(svg, state.steps, counts);
+  const info = {};
+  for (const g of RINGS) info[g.loop] = ringCounts(units, g.loop, state.steps);
+  fitRings(svg, info.outer.perStep.every((s) => !s.total));
+  drawFrame(svg, state.steps, info, openStep);
   drawAtoms(units);
   drawPills();
-  drawRecent(units);
+  drawHeld(units);
   drawDetails();
   drawJourney();
   drawDetectors();
-  drawTicker(units);
+  drawQueue(units);
+  drawLive();
+  document.body.classList.toggle("picked", Boolean(picked));
 }
 
 function drawAtoms(units) {
@@ -172,7 +172,11 @@ function drawAtoms(units) {
   svg.appendChild(more);
   more.replaceChildren();
   for (const m of spots.more) {
-    const g = el("g", { class: "more-mark", transform: `translate(${m.x} ${m.y})` }, more);
+    const g = el("g", { class: "more-mark", transform: `translate(${m.x} ${m.y})`, tabindex: 0, role: "button",
+                        "aria-label": `${m.count} more at ${stepName(m.loop, m.step)}: list them` }, more);
+    const open = () => openStep(m.loop, m.step, m.units);
+    g.addEventListener("click", (ev) => { ev.stopPropagation(); open(); });
+    g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
     el("circle", { r: m.dot * 1.35 }, g);
     el("text", { "text-anchor": "middle", "dominant-baseline": "central" }, g).textContent = `+${m.count}`;
     const names = m.units.map((id) => state.units.find((u) => u.unit === id)).map((u) => u?.key || u?.title || "").filter(Boolean);
@@ -183,7 +187,9 @@ function drawAtoms(units) {
 function drawPills() {
   const box = $("pills");
   box.replaceChildren();
-  for (const p of shownProjects()) {
+  const list = shownProjects();
+  box.hidden = list.length < 2; // one project needs no switch
+  for (const p of list) {
     const off = hidden.has(p.slug);
     const pill = h("button", { type: "button", class: `pill${p.inner ? "" : " out"}${off ? " hidden" : ""}`,
                                "aria-pressed": String(!off),
@@ -198,37 +204,6 @@ function drawPills() {
     });
     box.append(pill);
   }
-}
-
-function eventLine(e) {
-  const title = e.title || e.unit || "";
-  const line = h("span", {});
-  const key = keyLabel(e.key, e.project);
-  if (key) line.append(key, document.createTextNode(" "));
-  else line.append(h("span", { class: "key", text: nameOf(e.project) }), document.createTextNode(" "));
-  line.append(h("span", { class: "title", text: title }), document.createTextNode(" · "),
-              h("span", { class: "what", text: describe(e) }));
-  return line;
-}
-
-function drawRecent(units) {
-  const list = $("recent");
-  list.replaceChildren();
-  const shown = new Set(units.map((u) => u.unit));
-  const visible = new Set(shownProjects().map((p) => p.slug));
-  const rows = (state.latest || []).filter((e) => visible.has(e.project) && !hidden.has(e.project)).slice(0, 25);
-  for (const e of rows) {
-    const dot = h("span", { class: "dot" });
-    dot.style.background = tone(e);
-    const body = h("div", {}, eventLine(e), h("div", { class: "when", text: ago(e.time) }));
-    const li = h("li", { tabindex: 0 }, dot, body);
-    if (shown.has(e.unit)) {
-      li.addEventListener("click", () => pick(e.unit));
-      li.addEventListener("keydown", (ev) => { if (ev.key === "Enter") pick(e.unit); });
-    }
-    list.append(li);
-  }
-  if (!rows.length) list.append(h("li", { class: "hint", text: "Nothing yet." }));
 }
 
 function stepName(loop, step) {
@@ -263,17 +238,20 @@ function drawDetails() {
   const pr = u.refs?.pr;
   const prUrl = safeUrl(u.refs?.url);
   if (pr) fact("Pull request", prUrl ? h("a", { href: prUrl, target: "_blank", rel: "noopener noreferrer", text: "#" + pr }) : "#" + pr);
-  fact("Branch", u.refs?.branch && (u.attempt > 1 ? `${u.refs.branch} · attempt ${u.attempt}` : u.refs.branch));
-  if (u.head?.sha) fact("Commit", u.head.sha.slice(0, 8) + " · seen " + ago(u.head.observed_at));
-  if (u.proof) fact("Ready proof", h("span", { class: u.proof.current === false ? "status-other" : statusClass(u.proof.status),
-    text: `${u.proof.status || "finished"} · ${ago(u.proof.time)}` + (u.proof.current === false ? " · for an earlier commit" : "") }));
-  if (u.gate) fact("PR gate", h("span", { class: u.gate.superseded ? "status-other" : u.gate.allowed ? "status-pass" : "status-fail",
-    text: (u.gate.allowed ? "allowed" : "refused" + (u.gate.detail ? ": " + u.gate.detail : "")) + " · " + ago(u.gate.time) +
-          (u.gate.superseded ? " · superseded by a newer commit" : "") }));
   const now = unitState(u, state.steps[u.loop]?.[u.step]);
   fact("State", h("span", { class: { held: "status-fail", idle: "status-other", merged: "status-pass" }[now.kind] || "", text: now.label }));
+  for (const hold of u.holds || []) fact("Held by " + hold.reason, hold.detail || "—");
   body.append(facts);
-
+  const facts2 = h("dl", { class: "facts" });
+  const more = (label, value) => { if (value) facts2.append(h("dt", { text: label }), h("dd", {}, value)); };
+  more("Branch", u.refs?.branch && (u.attempt > 1 ? `${u.refs.branch} · attempt ${u.attempt}` : u.refs.branch));
+  if (u.head?.sha) more("Commit", u.head.sha.slice(0, 8) + " · seen " + ago(u.head.observed_at));
+  if (u.proof) more("Ready proof", h("span", { class: u.proof.current === false ? "status-other" : statusClass(u.proof.status),
+    text: `${u.proof.status || "finished"} · ${ago(u.proof.time)}` + (u.proof.current === false ? " · for an earlier commit" : "") }));
+  if (u.gate) more("PR gate", h("span", { class: u.gate.superseded ? "status-other" : u.gate.allowed ? "status-pass" : "status-fail",
+    text: (u.gate.allowed ? "allowed" : "refused" + (u.gate.detail ? ": " + u.gate.detail : "")) + " · " + ago(u.gate.time) +
+          (u.gate.superseded ? " · superseded by a newer commit" : "") }));
+  if (facts2.children.length) body.append(h("details", { class: "evidence" }, h("summary", { text: "Branch and evidence" }), facts2));
 }
 
 // ---------- path: the picked unit's loops laid flat ----------
@@ -373,6 +351,12 @@ function drawJourney() {
     box.append(row);
   });
   drawStopMeta(u, all, at);
+  // On a new pick, bring the "here now" stop into its track's view. Only the track scrolls, never the page.
+  if (shownFor !== u.unit && !replay) {
+    shownFor = u.unit;
+    const here = box.querySelector(".lap:last-child .station.here");
+    if (here) here.parentElement.scrollLeft = here.offsetLeft - here.parentElement.clientWidth / 2 + here.offsetWidth / 2;
+  }
 }
 
 function drawStopMeta(u, all, at) {
@@ -421,24 +405,83 @@ function drawDetectors() {
   const row = $("detectors");
   row.replaceChildren();
   for (const d of state.detectors || []) {
-    const card = h("div", { class: `detector${d.enabled ? "" : " off"}` },
-      h("div", { class: "name" }, h("span", { class: "dot" }), document.createTextNode(d.name)),
-      h("div", { class: "nums", text: d.enabled
-        ? `${d.signals} found · ${d.waiting} waiting in the outer loop`
-        : "not switched on" }),
-      h("div", { class: "nums", text: d.last ? "last: " + ago(d.last) : "nothing found yet" }));
-    row.append(card);
+    const title = d.enabled ? `${d.name}: ${d.signals} found, ${d.waiting} waiting in the outer loop` +
+      (d.last ? `, last ${ago(d.last)}` : ", nothing found yet") : `${d.name}: not switched on`;
+    row.append(h("span", { class: `chip detector${d.enabled ? "" : " off"}`, title },
+      h("span", { class: "dot" }), document.createTextNode(d.name + (d.enabled && d.waiting ? ` · ${d.waiting}` : ""))));
   }
 }
 
-function drawTicker(units) {
-  // Only what the rings show: a hidden or unwatched project's signal stays out of the ticker too.
-  const shown = new Set(shownProjects().map((p) => p.slug).filter((s) => !hidden.has(s)));
-  const top = (state.recent || []).find((e) => units.some((u) => u.unit === e.unit) ||
-                                              (e.type === "signal.received" && shown.has(e.project)));
-  const box = $("ticker");
-  box.replaceChildren();
-  if (top) box.append(eventLine(top));
+// ---------- attention: held chip, queue, trust ----------
+
+function drawHeld(units) {
+  const chip = $("held-chip");
+  const held = heldChip(units);
+  chip.hidden = !held;
+  if (!held) return;
+  chip.textContent = held.text;
+  const first = units.find((u) => u.held);
+  chip.title = held.count === 1 ? "Open " + (first.key || first.title || first.unit) : "Show held units in the sidebar";
+  chip.onclick = () => (held.count === 1 ? pick(first.unit) : $("queue").querySelector("button")?.focus());
+}
+
+function unitRow(u, note) {
+  const dot = h("span", { class: "dot" });
+  dot.style.background = projectColor(u.project);
+  const key = keyLabel(u.key, u.project) || h("span", { class: "key", text: nameOf(u.project) });
+  const row = h("button", { type: "button", class: "unit-row" + (u.held ? " held" : "") }, dot,
+    h("span", { class: "row-body" }, h("span", { class: "row-top" }, key, document.createTextNode(" "), h("span", { class: "title", text: u.title || u.unit })),
+      h("span", { class: "row-why", text: note })));
+  row.addEventListener("click", () => pick(u.unit));
+  return h("li", {}, row);
+}
+
+function openStep(loop, step, ids) {
+  const units = visibleUnits();
+  listing = { title: `${stepName(loop, step)} · ${loop === "inner" ? "Inner" : "Outer"} loop`,
+              ids: ids || units.filter((u) => u.loop === loop && u.step === step).map((u) => u.unit) };
+  drawQueue(units);
+  $("queue").querySelector("button")?.focus();
+}
+
+$("queue-back").addEventListener("click", () => { listing = null; drawQueue(visibleUnits()); });
+
+function drawQueue(units) {
+  const list = $("queue"), rest = $("queue-rest");
+  list.replaceChildren();
+  $("queue-back").hidden = !listing;
+  if (listing) {
+    $("queue-title").textContent = listing.title;
+    for (const u of stepList(units, listing.ids)) {
+      const at = unitState(u, state.steps[u.loop]?.[u.step]);
+      list.append(unitRow(u, at.label + " · here " + ago(u.since)));
+    }
+    rest.textContent = "";
+    return;
+  }
+  $("queue-title").textContent = "Needs you";
+  const q = attentionQueue(units, state.steps);
+  for (const { why, u } of q.rows) {
+    const at = unitState(u, state.steps[u.loop]?.[u.step]);
+    const note = why === "held"
+      ? at.label + ((u.holds || [])[0]?.detail ? " — " + u.holds[0].detail : "") + " · " + stepName(u.loop, u.step)
+      : why === "idle" ? `${at.label} at ${stepName(u.loop, u.step)}` : "Signal waiting for diagnosis";
+    list.append(unitRow(u, note));
+  }
+  rest.textContent = q.active ? `${q.active} active, nothing needed` : q.rows.length ? "" : "Nothing needs you.";
+}
+
+function drawLive() {
+  if (!state) return;
+  const failed = (state.sources || []).filter((s) => s.failed).map((s) => s.name);
+  const now = state.error ? { kind: "failed", text: "Loops data unavailable: " + state.error, trusted: false }
+    : liveState({ connected, generated: state.generated, failed });
+  const live = $("live");
+  live.className = "live " + now.kind;
+  $("live-text").textContent = now.text;
+  live.title = now.trusted ? "Updated " + new Date(state.generated).toLocaleTimeString() : "The counts below may be wrong";
+  $("queue-panel").classList.toggle("dimmed", !now.trusted);
+  $("queue-note").hidden = now.trusted;
 }
 
 // ---------- hover and selection ----------
@@ -472,7 +515,6 @@ function pick(id) {
   picked = picked === id ? null : id;
   pickedStop = null;
   render();
-  if (picked) $("journey").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 svg.addEventListener("click", () => { if (picked) { picked = null; render(); } });
@@ -667,24 +709,26 @@ $("settings-form").addEventListener("submit", async (ev) => {
 
 // ---------- live connection ----------
 
-function setLive(on, text) {
-  const live = $("live");
-  live.classList.toggle("on", on);
-  live.classList.toggle("off", !on);
-  $("live-text").textContent = text;
-}
-
+// Only a new snapshot makes the badge fresh. A raw event says the server is up; it does not refresh counts.
 function connect() {
   const source = new EventSource("/api/events");
+  source.addEventListener("open", () => { connected = true; drawLive(); });
   source.addEventListener("state", (ev) => {
+    connected = true;
     state = JSON.parse(ev.data);
-    if (state.error) setLive(false, "Loops data unavailable: " + state.error);
-    else setLive(true, "Live · updated " + new Date(state.generated).toLocaleTimeString());
     render();
   });
-  source.addEventListener("evt", () => setLive(true, "Live · new event"));
-  source.addEventListener("error", () => setLive(false, "Reconnecting…"));
+  source.addEventListener("error", () => { connected = false; drawLive(); });
 }
 
-setInterval(() => { if (state) { drawRecent(visibleUnits()); drawDetectors(); } }, 60000); // keep "min ago" fresh
+// Replay keys: Space plays or pauses, arrows step while paused, Esc stops.
+document.addEventListener("keydown", (ev) => {
+  if (!picked || ev.target.closest?.("input, textarea, dialog, button")) return;
+  if (ev.key === " ") { ev.preventDefault(); if (!replay) playPath(); else $("replay-pause").click(); }
+  else if (ev.key === "ArrowLeft" && replay?.paused) $("replay-back").click();
+  else if (ev.key === "ArrowRight" && replay?.paused) $("replay-next").click();
+  else if (ev.key === "Escape" && replay) stopReplay();
+});
+
+setInterval(() => { if (state) { drawQueue(visibleUnits()); drawDetectors(); drawLive(); } }, 15000); // ages and staleness
 connect();

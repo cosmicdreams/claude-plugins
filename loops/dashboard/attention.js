@@ -1,0 +1,66 @@
+// What the page asks you to look at, in order: can I trust it, what needs me, where does work sit.
+// Pure functions, so node can test them without a page.
+import { unitState } from "./path.js";
+
+export const STALE_LIMIT = 180; // seconds; above the server's 60-second refresh
+
+const stepOf = (steps, u) => steps?.[u.loop]?.[u.step];
+const heldSince = (u) => Math.min(...(u.holds || []).map((x) => Date.parse(x.time)).filter(Number.isFinite), Date.parse(u.active || u.since) || Infinity);
+
+/** The red header chip: null when nothing is held; names the unit when there is one. */
+export function heldChip(units) {
+  const held = units.filter((u) => u.held);
+  if (!held.length) return null;
+  const only = held.length === 1 ? " · " + (held[0].key || held[0].title || held[0].unit) : "";
+  return { count: held.length, text: `${held.length} held${only}` };
+}
+
+/** Counts for one ring's centre and its steps: "16 units · 1 held · 3 idle", and held counts per step. */
+export function ringCounts(units, loop, steps, now = Date.now()) {
+  const mine = units.filter((u) => u.loop === loop);
+  const held = mine.filter((u) => u.held).length;
+  const idle = mine.filter((u) => !u.held && unitState(u, stepOf(steps, u), now).kind === "idle").length;
+  const perStep = (steps?.[loop] || []).map((_, i) => ({
+    total: mine.filter((u) => u.step === i).length, held: mine.filter((u) => u.step === i && u.held).length }));
+  const parts = [mine.length === 1 ? "1 unit" : `${mine.length} units`];
+  if (held) parts.push(`${held} held`);
+  if (idle) parts.push(`${idle} idle`);
+  return { text: parts.join(" · "), held, idle, perStep };
+}
+
+/** The sidebar: held units oldest first, then idle ones, then outer-loop signals waiting for diagnosis.
+ *  Everything else is one count, "N active, nothing needed". */
+export function attentionQueue(units, steps, now = Date.now()) {
+  const held = [], idle = [], waiting = [];
+  let active = 0;
+  for (const u of units) {
+    const kind = unitState(u, stepOf(steps, u), now).kind;
+    if (kind === "merged") continue;
+    if (kind === "held") held.push(u);
+    else if (kind === "idle") idle.push(u);
+    else if (u.loop === "outer" && u.step === 0) waiting.push(u);
+    else active++;
+  }
+  held.sort((a, b) => heldSince(a) - heldSince(b));
+  const quiet = (u) => Date.parse(u.active || u.since) || 0;
+  idle.sort((a, b) => quiet(a) - quiet(b));
+  waiting.sort((a, b) => quiet(a) - quiet(b));
+  return { rows: [...held.map((u) => ({ why: "held", u })), ...idle.map((u) => ({ why: "idle", u })),
+                  ...waiting.map((u) => ({ why: "waiting", u }))], active };
+}
+
+/** Units behind a "+N" marker or at one step, held first, so a hidden held unit is one keypress away. */
+export function stepList(units, ids) {
+  const want = new Set(ids);
+  const list = units.filter((u) => want.has(u.unit));
+  return [...list.filter((u) => u.held), ...list.filter((u) => !u.held)];
+}
+
+/** The trust badge. A raw event never makes stale or failed data fresh: only a new snapshot does. */
+export function liveState({ connected, generated, now = Date.now(), failed = [] }) {
+  if (!connected) return { kind: "disconnected", text: "Disconnected", trusted: false };
+  if (failed.length) return { kind: "failed", text: `Source failed: ${failed.join(", ")}`, trusted: false };
+  const age = (now - Date.parse(generated)) / 1000;
+  if (!(age <= STALE_LIMIT)) return { kind: "stale", text: "Stale · updated " + (Number.isFinite(age) ? `${Math.round(age / 60)} min ago` : "never"), trusted: false };
+  return { kind: "live", text: "Live", trusted: true };
+}
