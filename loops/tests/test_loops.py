@@ -22,6 +22,65 @@ def ev(etype, subject, when, **data):
     return loops.make_event(etype, subject, "acme", data, "test", when)
 
 
+class NextStep(unittest.TestCase):
+    """Every unit has one next step and one owner (#217)."""
+
+    def step(self, events, now=None):
+        found = unit_of(events, now)["next"]
+        self.assertIn(found["owner"], ("me", "loops", "nobody"))
+        self.assertTrue(found["text"].endswith(".") and (found["link"] or found["command"] or found["kind"] == "done"), found)
+        return found["owner"], found["kind"]
+
+    def test_an_idle_branch_and_an_undrafted_finding_are_not_mine(self):
+        picked = ev("unit.picked", "acme:fix/a", 100, branch="fix/a")
+        self.assertEqual(self.step([picked], loops.seconds(picked["time"]) + 86400), ("nobody", "idle"))
+        self.assertEqual(self.step([picked], loops.seconds(picked["time"]) + 60), ("loops", "active"))
+        signal = ev("signal.received", "acme:sig", 100, detail="error spike")
+        self.assertEqual(self.step([signal]), ("nobody", "undrafted"))
+
+    def test_a_ticket_draft_is_my_yes_or_no_and_new_text_says_it_changed(self):
+        first = ev("signal.received", "review:1", 100, draft={"title": "T", "body": "B"})
+        again = ev("signal.received", "review:1", 200, draft={"title": "T", "body": "B2"})
+        self.assertEqual(self.step([first]), ("me", "ticket"))
+        self.assertNotIn("changed", unit_of([first])["next"]["text"])
+        self.assertIn("changed", unit_of([first, again])["next"]["text"])
+
+    def test_a_pull_request_is_mine_only_once_it_is_ready_or_sent_back(self):
+        pr = dict(branch="fix/a", pr=7, url="https://example.com/pull/7", sha="a1")
+        opened = ev("pr.opened", "ACME-1", 100, **pr)
+        clean = ev("checks.updated", "ACME-1", 110, held=False, detail="merges cleanly", reason="merge conflict", **pr)
+        green = ev("checks.updated", "ACME-1", 120, held=False, detail="green", **pr)
+        failed = ev("checks.updated", "ACME-1", 130, held=True, detail="failing: phpunit", **pr)
+        now = loops.seconds(green["time"]) + 60
+        self.assertEqual(self.step([opened, clean], now), ("nobody", "waiting"))
+        self.assertEqual(self.step([opened, clean, green], now), ("me", "merge"))
+        self.assertEqual(self.step([opened, green, failed], now), ("me", "stopped"))  # the rework question
+        self.assertEqual(self.step([opened, green, failed], now + 3 * 86400), ("loops", "held"))
+        bare = dict(clean, data=dict(clean["data"], detail=loops.NO_CHECKS))
+        self.assertEqual(self.step([opened, bare], now), ("me", "merge"))
+
+    def test_work_loops_started_and_left_is_my_decision_as_its_notification_says(self):
+        picked = ev("unit.picked", "acme#7", 100, key="acme#7", branch="feat/7-x")
+        claimed = {"acme": {"key": "acme#7", "branch": "feat/7-x", "since": loops.seconds(picked["time"])}}
+        late = loops.seconds(picked["time"]) + loops.STUCK_AFTER + 60
+        config = loops.steps_config()
+        found = loops.reduce([picked], config, late, claimed=claimed)["units"][0]["next"]
+        self.assertEqual((found["owner"], found["kind"]), ("me", "stopped"))
+        self.assertTrue(found["command"].endswith("pickup 'acme#7' --drop"), found["command"])
+        self.assertEqual(loops.reduce([picked], config, late)["units"][0]["next"]["owner"], "nobody")
+
+    def test_an_unapproved_ticket_is_my_yes_and_an_approved_one_is_loops(self):
+        ranked = ev("unit.prioritized", "acme#7", 100, key="acme#7", priority="P1", detail="P1")
+        config = dict(loops.steps_config(), pickup={"projects": {"acme": {}}})
+        step = lambda **kw: loops.reduce([ranked], config, loops.seconds(ranked["time"]) + 60, **kw)["units"][0]["next"]
+        self.assertEqual((step(unapproved=["acme#7"])["owner"], step(unapproved=["acme#7"])["kind"]), ("me", "approve"))
+        self.assertEqual((step()["owner"], step()["kind"]), ("loops", "queued"))
+
+    def test_a_hold_before_a_pull_request_is_an_agents_to_clear(self):
+        failed = ev("proof.finished", "acme:fix/a", 100, branch="fix/a", status="FAIL", held=True)
+        self.assertEqual(self.step([failed]), ("loops", "held"))
+
+
 class EventTests(unittest.TestCase):
     def test_event_has_cloudevents_fields_and_stable_id(self):
         a = ev("pr.opened", "ACME-1", 1000, title="x")

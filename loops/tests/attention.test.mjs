@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attentionQueue, heldChip, liveState, needNote, projectCounts, refFromHash, ringCounts, stepList, unitHash } from "../dashboard/attention.js";
+import { attentionQueue, heldChip, liveState, projectCounts, refFromHash, ringCounts, stepList, unitHash } from "../dashboard/attention.js";
 
 const NOW = Date.parse("2030-01-01T12:00:00Z");
 const ago = (s) => new Date(NOW - s * 1000).toISOString();
@@ -19,31 +19,28 @@ test("one held and three idle units: header, ring centre and step counts", () =>
   assert.equal(heldChip([unit("a", { held: true }), unit("b", { held: true })]).text, "2 held");
 });
 
-test("a held unit older than 25 newer passing units is the only row", () => {
-  const units = [unit("ACME-42", { held: true, holds: [{ reason: "proof", time: ago(5000) }], active: ago(500) }),
-                 ...Array.from({ length: 25 }, (_, i) => unit("ACME-" + (100 + i), { active: ago(i) }))];
-  const q = attentionQueue(units, STEPS, NOW);
-  assert.deepEqual(q.rows.map((r) => r.u.unit), ["ACME-42"]);
-  assert.equal(q.active, 25);
+const step = (owner, kind = "x") => ({ next: { owner, kind, text: "", link: "", command: "" } });
+
+test("only my decisions are under Needs you; the rest are Loops', held first", () => {
+  const units = [unit("idle", { active: ago(9000), ...step("nobody", "idle") }),
+                 unit("bare", { loop: "outer", ...step("nobody", "undrafted") }),
+                 unit("held", { held: true, holds: [{ time: ago(900) }], ...step("loops", "held") }),
+                 unit("ready", { active: ago(20), ...step("me", "merge") }),
+                 unit("ticket", { active: ago(500), loop: "outer", ...step("me", "ticket") }),
+                 unit("merged", step("nobody", "done"))];
+  const q = attentionQueue(units);
+  assert.deepEqual(q.mine.map((u) => u.unit), ["ticket", "ready"]);
+  assert.deepEqual(q.rest.map((u) => u.unit), ["held", "idle", "bare"]);
 });
 
-test("held oldest first, then idle, then outer signals waiting", () => {
-  const units = [unit("new-held", { held: true, holds: [{ time: ago(100) }] }),
-                 unit("idle", { active: ago(9000) }),
-                 unit("old-held", { held: true, holds: [{ time: ago(900) }] }),
-                 unit("signal", { loop: "outer", step: 0, need: "diagnose", active: ago(900) }),
-                 unit("bare", { loop: "outer", step: 0, need: "draft", active: ago(800) }),
-                 unit("yours", { loop: "outer", step: 1, need: "decide" }),
-                 unit("filed", { loop: "outer", step: 2, need: null }),
-                 unit("merged", { last: "pr.merged" })];
-  assert.deepEqual(attentionQueue(units, STEPS, NOW).rows.map((r) => [r.why, r.u.unit]),
-                   [["held", "old-held"], ["held", "new-held"], ["idle", "idle"],
-                    ["waiting", "yours"], ["waiting", "signal"], ["waiting", "bare"]]);
-});
-
-test("a finding says whether it waits for your answer, a draft or a diagnosis", () => {
-  assert.deepEqual(["decide", "draft", "diagnose"].map((need) => needNote({ need }, "2 d ago")),
-                   ["Ticket draft waiting for your yes or no · 2 d ago", "Needs a ticket draft · 2 d ago", "Signal waiting for diagnosis"]);
+test("the project filter narrows both lists, counts decisions, and ignores a project that has gone", () => {
+  const units = [unit("a1", { project: "a", ...step("me") }), unit("a2", { project: "a", ...step("loops") }),
+                 unit("b1", { project: "b", ...step("me") }), unit("c1", { project: "c", ...step("nobody") })];
+  const q = attentionQueue(units, ["a", "gone"]);
+  assert.deepEqual([q.mine.map((u) => u.unit), q.rest.map((u) => u.unit), q.on], [["a1"], ["a2"], ["a"]]);
+  assert.deepEqual(q.chips, [{ slug: "a", count: 1 }, { slug: "b", count: 1 }, { slug: "c", count: 0 }]);
+  assert.equal(attentionQueue(units, ["a", "b"]).mine.length, 2);
+  assert.equal(attentionQueue(units, ["gone"]).mine.length, 2);
 });
 
 test("every unit behind a +N marker is listed, held first", () => {

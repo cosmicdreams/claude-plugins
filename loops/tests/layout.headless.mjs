@@ -45,17 +45,19 @@ try {
     const size = `${width}x${height}`;
     const page = await browser.newPage({ viewport: { width, height } });
     await page.goto(attention.url);
-    await page.waitForSelector(".unit-row");
+    await page.waitForSelector("#queue-loops:not([hidden])");
     // 3.1 held stands out
     check((await page.textContent("#held-chip")).trim() === "1 held · ACME-42", `${size} header chip names the one held unit`);
     check((await page.textContent(".ring-sub")).startsWith("26 units · 1 held"), `${size} inner ring centre counts held`);
     check((await page.$$eval(".step-held", (n) => n.map((x) => x.textContent))).includes("1 held"), `${size} a step label carries its held count`);
     const halo = await page.$eval(".atom.held .halo", (n) => getComputedStyle(n).fill);
     check(halo === "rgb(255, 107, 107)", `${size} held halo uses --held (${halo})`);
-    // 3.5 the sidebar is the attention queue
-    const rows = await page.$$eval("#queue .unit-row", (n) => n.map((x) => x.textContent));
-    check(rows.length === 1 && rows[0].includes("ACME-42"), `${size} queue has exactly the held unit (${rows.length} rows)`);
-    check((await page.textContent("#queue-rest")).trim() === "25 active, nothing needed", `${size} the rest is one line`);
+    // 3.5 the sidebar lists my decisions; a hold an agent can clear is Loops'
+    const rows = await page.$$eval("#queue .unit-row", (n) => n.length);
+    check(rows === 0 && (await page.textContent("#queue-rest")).trim() === "Nothing needs you.", `${size} nothing needs me (${rows} rows)`);
+    const others = await page.$$eval("#queue-loops-list .unit-row", (n) => n.map((x) => x.textContent));
+    check((await page.textContent("#queue-loops-title")) === "Loops has these (26)" && others[0].includes("ACME-42"),
+          `${size} the rest is one closed line, held first`);
     check(!(await page.$("#ticker")) && !(await page.$("#recent")), `${size} no ticker and no Recent list`);
     // 3.4 rings and detectors take space by what they hold
     const share = await page.evaluate(() => {
@@ -112,6 +114,33 @@ try {
     check(await page.$eval("#live", (n) => n.classList.contains("disconnected")), "a disconnect gives the badge its disconnected state");
     check(await page.$eval("#queue-panel", (n) => n.classList.contains("dimmed")), "a disconnect dims the queue");
     await page.close();
+  }
+  // #217: my decisions only, a project filter that survives a reload, and details that open with the next step
+  {
+    const projects = await serve("projects");
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.goto(projects.url);
+    await page.waitForSelector("#queue-filter .pill");
+    const mine = await page.$$eval("#queue .unit-row", (n) => n.length);
+    check(mine === 0, `held, idle and undrafted work is not under Needs you (${mine} rows)`);
+    check(!(await page.$eval("#queue-loops", (n) => n.open)), "Loops has these starts closed");
+    const all = await page.textContent("#queue-loops-title");
+    const sub = await page.textContent(".ring-sub");
+    await page.click('#queue-filter [data-slug="example"]');
+    const narrowed = await page.textContent("#queue-loops-title");
+    check(all === "Loops has these (29)" && narrowed === "Loops has these (3)", `the filter narrows the list (${all} then ${narrowed})`);
+    check((await page.textContent(".ring-sub")) === sub, "the filter leaves the rings alone");
+    await page.reload();
+    await page.waitForSelector("#queue-filter .pill");
+    check((await page.textContent("#queue-loops-title")) === narrowed
+          && (await page.getAttribute('#queue-filter [data-slug="example"]', "aria-pressed")) === "true", "the filter survives a reload");
+    await page.click("#queue-loops-title");
+    await page.click("#queue-loops-list .unit-row");
+    const first = await page.$eval("#details-body", (n) => [n.firstElementChild.className, n.querySelector(".next-text").textContent,
+                                                             n.querySelector(".next-command, .next-link") !== null]);
+    check(first[0] === "next" && first[1].endsWith(".") && first[2], `details open with the next step (${first[1]})`);
+    await page.close();
+    projects.stop();
   }
   // 3.2 every unit is reachable: Tab to "+N", Enter, open a held unit hidden behind it
   {

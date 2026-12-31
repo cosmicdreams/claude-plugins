@@ -1,19 +1,21 @@
 // Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
 // All text from events goes in with textContent, never as HTML.
 import { RINGS, drawFrame, el, fitRings, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
-import { attentionQueue, detectorChip, heldChip, liveState, needNote, projectCounts, refFromHash, ringCounts, stepList, unitHash, unplacedLine } from "./attention.js";
+import { attentionQueue, detectorChip, heldChip, liveState, projectCounts, refFromHash, ringCounts, stepList, unitHash, unplacedLine } from "./attention.js";
 import { findStop, historyMissing, laps, replayFrames, stopOutcome, unitState } from "./path.js";
 
 const $ = (id) => document.getElementById(id);
 const svg = $("rings");
 const atoms = new Map();
 const HIDDEN_KEY = "loops.hidden";
+const FILTER_KEY = "loops.filter"; // projects the list is narrowed to; the rings ignore it
 let state = null;
 let picked = refFromHash(location.hash); // the address names the picked unit, so it can be shared
 let pickedStop = null; // the id of an event in the picked stop, so new events cannot move the pick
 let replay = null;  // the running replay, if any
 let playing = null; // the stop the replay is at: { lap, stop }
 let hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) || "[]"));
+let filtered = JSON.parse(localStorage.getItem(FILTER_KEY) || "[]");
 let listing = null;  // a step's units shown in the sidebar: { title, ids }
 let connected = false;
 let shownFor = null; // the unit whose path was last scrolled to its current stop
@@ -228,6 +230,12 @@ function drawDetails() {
   showInAddress();
   const body = $("details-body");
   body.replaceChildren();
+  if (u.next) {
+    const link = safeUrl(u.next.link);
+    body.append(h("div", { class: "next" }, h("p", { class: "next-text", text: u.next.text }),
+      link ? h("a", { class: "next-link", href: link, target: "_blank", rel: "noopener noreferrer", text: "Open the pull request or ticket" }) : null,
+      u.next.command ? h("code", { class: "next-command", text: u.next.command }) : null));
+  }
   const base = safeUrl(state.settings?.jira_base);
   const head = h("div", {});
   if (/^[A-Z]/.test(u.key || "") && base) head.append(h("a", { class: "key", href: base + encodeURIComponent(u.key), target: "_blank", rel: "noopener noreferrer", text: u.key }));
@@ -430,7 +438,11 @@ function drawHeld(units) {
   chip.textContent = held.text;
   const first = units.find((u) => u.held);
   chip.title = held.count === 1 ? "Open " + (first.key || first.title || first.unit) : "Show held units in the sidebar";
-  chip.onclick = () => (held.count === 1 ? pick(first.unit) : $("queue").querySelector("button")?.focus());
+  chip.onclick = () => {
+    if (held.count === 1) return pick(first.unit);
+    $("queue-loops").open = true;
+    $("queue-panel").querySelector(".unit-row.held")?.focus();
+  };
 }
 
 function unitRow(u, note) {
@@ -455,8 +467,10 @@ function openStep(loop, step, ids) {
 $("queue-back").addEventListener("click", () => { listing = null; drawQueue(visibleUnits()); });
 
 function drawQueue(units) {
-  const list = $("queue"), rest = $("queue-rest");
+  const list = $("queue"), rest = $("queue-rest"), others = $("queue-loops"), filter = $("queue-filter");
   list.replaceChildren();
+  filter.replaceChildren();
+  $("queue-loops-list").replaceChildren();
   $("queue-back").hidden = !listing;
   if (listing) {
     $("queue-title").textContent = listing.title;
@@ -465,18 +479,34 @@ function drawQueue(units) {
       list.append(unitRow(u, at.label + " · here " + ago(u.since)));
     }
     rest.textContent = "";
+    filter.hidden = others.hidden = true;
     return;
   }
   $("queue-title").textContent = "Needs you";
-  const q = attentionQueue(units, state.steps);
-  for (const { why, u } of q.rows) {
-    const at = unitState(u, state.steps[u.loop]?.[u.step]);
-    const note = why === "held"
-      ? at.label + ((u.holds || [])[0]?.detail ? " — " + u.holds[0].detail : "") + " · " + stepName(u.loop, u.step)
-      : why === "idle" ? `${at.label} at ${stepName(u.loop, u.step)}` : needNote(u, ago(u.since));
-    list.append(unitRow(u, note));
+  const q = attentionQueue(units, filtered);
+  filter.hidden = q.chips.length < 2;
+  for (const { slug, count } of q.chips) {
+    const on = q.on.includes(slug);
+    const chip = h("button", { type: "button", class: "pill", "aria-pressed": String(on), "data-slug": slug,
+                               title: on ? `Stop narrowing the list to ${nameOf(slug)}` : `Narrow the list to ${nameOf(slug)}` });
+    const dot = h("span", { class: "dot" });
+    dot.style.background = projectColor(slug);
+    chip.append(dot, document.createTextNode(nameOf(slug)), h("span", { class: "count", text: String(count) }));
+    chip.addEventListener("click", () => {
+      filtered = on ? filtered.filter((s) => s !== slug) : [...filtered, slug];
+      localStorage.setItem(FILTER_KEY, JSON.stringify(filtered));
+      drawQueue(visibleUnits());
+      $("queue-filter").querySelector(`[data-slug="${CSS.escape(slug)}"]`)?.focus();
+    });
+    filter.append(chip);
   }
-  rest.textContent = q.active ? `${q.active} active, nothing needed` : q.rows.length ? "" : "Nothing needs you.";
+  for (const u of q.mine) list.append(unitRow(u, `${u.next.text} · ${ago(u.since)}`));
+  for (const u of q.rest) {
+    $("queue-loops-list").append(unitRow(u, `${stepName(u.loop, u.step)} · ${u.next.text}`));
+  }
+  others.hidden = !q.rest.length;
+  $("queue-loops-title").textContent = `Loops has these (${q.rest.length})`;
+  rest.textContent = q.mine.length ? "" : "Nothing needs you.";
 }
 
 function drawLive() {

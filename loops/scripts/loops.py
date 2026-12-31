@@ -25,6 +25,7 @@ import os
 import platform
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -297,6 +298,9 @@ REVIEW_VERDICTS = {"CHANGES_REQUESTED": (True, "changes requested"), "APPROVED":
 FAILED_CHECK = {"FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
 
 
+NO_CHECKS = "merges cleanly, no checks"
+
+
 def pr_checks(project, pr, subject, base, src):
     """checks.updated for the PR's head commit once every check has finished, and a merge-conflict hold.
     Each result is named by commit and outcome, so a re-import repeats nothing and a new result is new."""
@@ -308,16 +312,19 @@ def pr_checks(project, pr, subject, base, src):
         failing = sorted(names(c) for c in rollup if (c.get("conclusion") or c.get("state")) in FAILED_CHECK)
         stamps = [c.get("completedAt") or c.get("startedAt") for c in rollup if c.get("completedAt") or c.get("startedAt")]
         when = max((iso(t) for t in stamps), default=iso(pr["updatedAt"]))
-        detail = ("failing: " + ", ".join(failing)) if failing else "green"
+        detail = ("failing: " + ", ".join(failing)) if failing else "green, still a draft" if pr.get("isDraft") else "green"
         events.append(make_event("checks.updated", subject, project["slug"],
                                  dict(base, held=bool(failing), detail=detail[:200], sha=sha), src, when,
                                  ident="checks|%s|%s|%s|%s" % (project["repo"], pr["number"], sha, detail)))
     if sha and pr.get("mergeable") in ("CONFLICTING", "MERGEABLE"):
         conflict = pr["mergeable"] == "CONFLICTING"
+        bare = not conflict and not rollup and not pr.get("isDraft")  # no checks to wait for
         events.append(make_event("checks.updated", subject, project["slug"],
-                                 dict(base, held=conflict, detail="merge conflict" if conflict else "merges cleanly",
-                                      sha=sha, reason="merge conflict"), src, iso(pr["updatedAt"]),
-                                 ident="merge|%s|%s|%s|%s" % (project["repo"], pr["number"], sha, conflict)))
+                                 dict(base, held=conflict, sha=sha, reason="merge conflict",
+                                      detail="merge conflict" if conflict else NO_CHECKS if bare else "merges cleanly"),
+                                 src, iso(pr["updatedAt"]),
+                                 ident="merge|%s|%s|%s|%s%s" % (project["repo"], pr["number"], sha, conflict,
+                                                                "|no checks" if bare else "")))
     return events
 
 
@@ -367,7 +374,7 @@ def import_github(project, since, runner=None, heads=None, local=None, threads=N
         return []
     runner = runner or (lambda args: run_text(args, timeout=120))
     fields = ("number,title,body,headRefName,state,createdAt,updatedAt,mergedAt,closedAt,reviewDecision,author,url,"
-              "isCrossRepository,reviews,headRefOid,statusCheckRollup,mergeable")
+              "isCrossRepository,reviews,headRefOid,statusCheckRollup,mergeable,isDraft")
     raw = runner(["gh", "pr", "list", "--repo", project["repo"], "--state", "all", "--limit", "60", "--json", fields])
     prs = [pr for pr in json.loads(raw or "[]") if not pr.get("isCrossRepository")]
     # Keys a branch or title claims outright; a description may not take one of these from another PR.
@@ -695,7 +702,7 @@ def observed_head(event):
     return data["sha"], seconds(data.get("observed_at")) or moment(event)
 
 
-def reduce(events, config, now=None):
+def reduce(events, config, now=None, claimed=None, unapproved=()):
     where = placement(config)
     events = one_proof_per_receipt(carve(events, config))
     seen, units, unplaced = set(), {}, {}
@@ -786,7 +793,7 @@ def reduce(events, config, now=None):
         if data.get("branch") and held_branch and data["branch"] != held_branch:
             # Another branch for the same ticket is a new attempt: the old branch's PR, gate and proof are not its.
             unit["branches"] = unit.get("branches", []) + [held_branch]
-            unit.update(refs={}, proof=None, gate=None, since=None, holds={}, attempt=unit["attempt"] + 1)
+            unit.update(refs={}, proof=None, gate=None, since=None, holds={}, passed=None, attempt=unit["attempt"] + 1)
         if (unit.get("loop"), unit.get("step")) != (loop, step) or not unit.get("since"):
             unit["since"] = event.get("time")  # when it entered this step; more work here does not reset it
         holds = unit.setdefault("holds", {})
@@ -805,7 +812,10 @@ def reduce(events, config, now=None):
         if etype == "signal.received" and not unit.get("origin_source"):
             unit["origin_source"] = event.get("source", "")  # the detector that found it, kept for its counts
         if etype == "signal.received" and good_draft(data.get("draft")):
+            unit["draft_changed"] = unit.get("draft_changed") or unit.get("draft") not in (None, data["draft"])
             unit["draft"] = data["draft"]  # a review that wrote its own ticket needs only your decision
+        if etype == "checks.updated" and data.get("detail") in ("green", NO_CHECKS):
+            unit["passed"] = data.get("sha") or ""  # the commit that could be merged
         if data.get("title") and (etype.startswith("pr.") or not unit["title"]):
             unit["title"] = data["title"]
         for name in ("branch", "pr", "url"):
@@ -860,6 +870,13 @@ def reduce(events, config, now=None):
             unit["proof"]["current"] = not sha or unit["proof"]["sha"] == sha
         if unit["gate"]:
             unit["gate"]["superseded"] = bool(sha and unit["gate"]["sha"] != sha)
+    stuck = {q["name"] for q in stuck_pickups(units.values(), now, claimed or {})}
+    picked_up = (config.get("pickup") or {}).get("projects") or {}
+    for unit in units.values():
+        steps = config["loops"][unit["loop"]]
+        stale_after = steps[min(unit["step"], len(steps) - 1)].get("stale_after", 3600)
+        unit["next"] = next_step(unit, stale_after, now or time.time(), stuck=unit.get("key") in stuck,
+                                 unapproved=unit["unit"] in unapproved, starts=unit["project"] in picked_up)
     latest, shown = [], set()
     for row in recent[::-1]:  # one line per unit: its newest event
         if row["unit"] not in shown:
@@ -869,6 +886,65 @@ def reduce(events, config, now=None):
             "recent": recent[::-1][:40], "latest": latest[:40], "dismissed": dismissed,
             "heads": [{"project": h["parent"], "branch": h["branch"], "sha": h["sha"], "seen": h["seen"]}
                       for h in heads.values()]}
+
+
+LOOPS_CMD = "python3 ~/.local/share/loops/scripts/loops.py"
+
+
+def asked_recently(unit, now):
+    """Sent back lately enough that Loops asks you who fixes it."""
+    back = unit.get("sent_back") or []
+    return bool(back) and now - max(seconds(h.get("asked") or h["time"]) or 0 for h in back) < REWORK_DAYS * 86400
+
+
+def next_step(unit, stale_after, now, stuck=False, unapproved=False, starts=False):
+    """The one next step for a unit: who takes it ("me", "loops" or "nobody"), one sentence, and the link or command
+    that does it. The dashboard's list and details follow this, and it names as yours what the notifications ask about."""
+    url = (unit.get("refs") or {}).get("url") or ""
+    url = url if url.startswith("https://") else ""
+    named = shlex.quote(unit["unit"])
+    show = "%s show %s" % (LOOPS_CMD, named)
+
+    def step(owner, kind, text, command="", link=url):
+        return {"owner": owner, "kind": kind, "text": text, "link": link, "command": command}
+
+    if unit.get("last") == "pr.merged":
+        return step("nobody", "done", "It is merged, so nothing is left to do.")
+    key = shlex.quote(str(unit.get("key")))
+    if stuck:
+        return step("me", "stopped", "Loops started this and has no pull request: finish it, or let it go.",
+                    "%s pickup %s --drop" % (LOOPS_CMD, key))
+    if unit.get("last") == "unit.prioritized":
+        if unapproved:
+            return step("me", "approve", "Read this ticket's text and say yes to it, so Loops can start it.",
+                        "%s pickup %s --approve" % (LOOPS_CMD, key))
+        if starts:
+            return step("loops", "queued", "Loops picks this up when the project is free.", "" if url else show)
+    if unit["loop"] == "outer":
+        need = unit.get("need")
+        if need == "decide":
+            text = "The ticket text changed: say yes or no to the new text when Loops asks in T3." if unit.get("draft_changed") \
+                else "Say yes or no to this ticket when Loops asks in T3."
+            return step("me", "ticket", text, "%s outer draft %s" % (LOOPS_CMD, named))
+        if need == "diagnose":
+            return step("loops", "diagnose", "Loops runs its diagnosis next.", "%s outer diagnose %s" % (LOOPS_CMD, named))
+        if need == "draft":
+            return step("nobody", "undrafted", "Nobody has written its ticket yet.", show)
+        return step("nobody", "filed", "The ticket is filed and waits for someone to pick it up.", "" if url else show)
+    if unit.get("held"):
+        fix = "%s rework %s" % (LOOPS_CMD, named) if url else show
+        if asked_recently(unit, now):
+            return step("me", "stopped", "The pull request was sent back: decide whether an agent fixes it or you do.", fix)
+        reasons = ", ".join(h["reason"] for h in unit.get("holds") or []) or "a hold"
+        return step("loops", "held", "An agent can clear what holds this: %s." % reasons, fix)
+    passed, head = unit.get("passed"), (unit.get("head") or {}).get("sha")
+    if (unit.get("refs") or {}).get("pr") and passed is not None and (not head or head == passed):
+        return step("me", "merge", "The pull request is ready: merge it.", "" if url else show)
+    if now - (seconds(unit.get("active") or unit.get("since")) or 0) > stale_after:
+        return step("nobody", "idle", "Nobody is working on this: pick it up when you want it.", show)
+    if url:
+        return step("nobody", "waiting", "Nothing to do until review and checks finish.")
+    return step("loops", "active", "Work is under way, so there is nothing to do yet.", show)
 
 
 KEPT = ("file", "checks", "seconds", "sha", "tracker")  # evidence a hook already sends, kept for the stop table (2.5)
@@ -1440,7 +1516,9 @@ def build_state(events=None):
     """Everything a view needs: units, steps, projects, recent and latest events."""
     config = steps_config()
     events = replay() if events is None else events
-    state = reduce(events, config)
+    # GitHub is asked once, by `remind`; a yes since then is read here, so an approved ticket leaves at once.
+    waiting = [k for k in load_json(STATE / "unapproved.json", []) if not approved_priority(k)]
+    state = reduce(events, config, claimed=claims(), unapproved=waiting)
     state["sources"] = sources(events, config)
     state["detectors"] = detectors(events, config, state, state["sources"])
     state["steps"] = {loop: [{"id": s["id"], "name": s["name"], "hover": s.get("hover", []),
@@ -1503,6 +1581,8 @@ def describe_unit(unit, steps, last=8):
              "project %s · %s loop · %s" % (unit.get("project"), unit.get("loop"), name(unit.get("loop"), unit.get("step")))]
     for hold in unit.get("holds") or []:
         lines.append("held by %s: %s (since %s)" % (hold.get("reason"), hold.get("detail") or "—", hold.get("time")))
+    if unit.get("next"):
+        lines.append("next (%s): %s" % (unit["next"]["owner"], unit["next"]["text"]))
     if unit.get("sent_back"):
         lines.append("sent back to Edit; what to fix: loops.py rework " + unit["unit"])
     refs = unit.get("refs") or {}
@@ -1539,12 +1619,11 @@ def rework_units(units, listed=None, now=None):
             or next((s for s in trees if branch in trees[s]), None)
         if not back or not home:
             continue
-        since = max(seconds(h.get("asked") or h["time"]) or 0 for h in back)
         mark = json.dumps([unit["unit"], sorted([h["reason"], h["detail"], h["sha"]] for h in back)])
         out.append({"unit": unit["unit"], "title": clean(unit.get("title") or unit["unit"])[:120],
                     "why": clean("; ".join(h["detail"] or h["reason"] for h in back))[:300],
                     "key": "rework-" + hashlib.sha256(mark.encode()).hexdigest()[:16], "checkout": trees[home][branch][0],
-                    "t3_project": t3.get(home, ""), "new": (now or time.time()) - since < REWORK_DAYS * 86400})
+                    "t3_project": t3.get(home, ""), "new": asked_recently(unit, now or time.time())})
     return out
 
 
@@ -1828,13 +1907,13 @@ def start_pickup(ref, units, runner=None):
             "t3_project": rule["t3_project"], "model": model, "brief": pickup_brief(issue, tree, branch, base, home["repo"], rule["proof"])}
 
 
-def stuck_pickups(units, now=None):
+def stuck_pickups(units, now=None, claimed=None):
     """Work Loops started that has gone hours without a pull request, worded like a question so it is said like one."""
     now, known = now or time.time(), {u.get("key"): u for u in units}
     opened = lambda c: any(h["type"] == "pr.opened" and h["branch"] == c["branch"] for h in (known.get(c["key"]) or {}).get("history", []))
     return [{"runId": "stuck", "name": c["key"], "kind": "stuck", "request": {
                 "title": "%s was started and has no pull request. Finish it, or let it go: loops.py pickup %s --drop" % (c["key"], c["key"])}}
-            for c in claims().values() if now - c["since"] > STUCK_AFTER and not opened(c)]
+            for c in (claims() if claimed is None else claimed).values() if now - c["since"] > STUCK_AFTER and not opened(c)]
 
 
 def unapproved(units, runner=None):
@@ -1947,7 +2026,9 @@ def cmd_remind(args):
     out = run_text([shutil.which("t3") or "/opt/homebrew/bin/t3", "workflow", "questions", "--json"], timeout=60)
     book = STATE / "reminded.json"
     units = build_state()[0]["units"]
-    say, told = remind(json.loads(out) + stuck_pickups(units) + unapproved(units) + trouble(), load_json(book, {}))
+    waiting = unapproved(units)
+    write_private(STATE / "unapproved.json", json.dumps([q["name"] for q in waiting]) + "\n")  # for the dashboard
+    say, told = remind(json.loads(out) + stuck_pickups(units) + waiting + trouble(), load_json(book, {}))
     if say:
         more = " (and %d more)" % (len(say) - 1) if len(say) > 1 else ""
         asked = {(q.get("request") or {}).get("title") or q["name"] for q in json.loads(out)}
@@ -1970,7 +2051,6 @@ def cmd_watch(args):
 
 def cmd_serve_gate(args):
     """Run `nats reply` for the gate. The decider reads the request from NATS_REQUEST_BODY, never a shell."""
-    import shlex
     decider = (steps_config().get("gate") or {}).get("decider")
     require(isinstance(decider, list) and decider, "set gate.decider in " + str(CONFIG / "loops.json"))
     exe = shutil.which("nats") or "/opt/homebrew/bin/nats"
