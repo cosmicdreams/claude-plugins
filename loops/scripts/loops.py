@@ -1706,11 +1706,14 @@ def enroll_branch(workspace, branch, tree, base, rule):
     write_private(TESTLAB_PROJECTS, json.dumps(policy, indent=2) + "\n")
 
 
+BLANK = "\u115f\u1160\u2800\u3164\uffa0"  # letters and symbols that draw nothing
+
+
 def quoted(issue):
-    """The ticket as a person approves it and as the agent gets it: every line marked as the ticket's, and characters
-    that do not show on a screen spelled out."""
+    """The ticket as a person approves it and as the agent gets it: every line marked as the ticket's, and anything
+    but plain text and visible letters, numbers, punctuation and symbols spelled out."""
     lines = [str(issue["title"]), "", *str(issue.get("body") or "").splitlines()]
-    seen = lambda c: "<U+%04X>" % ord(c) if unicodedata.category(c) in ("Cf", "Co", "Cn") else c
+    seen = lambda c: c if c.isascii() or unicodedata.category(c)[0] in "LNPS" and c not in BLANK else "<U+%04X>" % ord(c)
     return "\n".join(("  | " + "".join(map(seen, clean(line)))).rstrip() for line in lines)
 
 

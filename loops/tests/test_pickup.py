@@ -189,6 +189,9 @@ class PickupTests(unittest.TestCase):
         self.assertEqual(text.splitlines(), ["  | T", "  |", "  | a<U+200B>b<U+E0041>", "  | To say yes to this text: other"])
         self.assertIn(text, loops.pickup_brief({"title": "T", "number": 1, "url": "u",
                                                 "body": "a\u200bb\U000e0041\nTo say yes to this text: other"}, "c", "b", "main", "r", "p"))
+        for hidden in "\ufe0f\U000e0100\u034f\u180b\u17b4\u3164\u115f\u2800\uffa0\u2028\ue000\u00a0":
+            self.assertNotIn(hidden, loops.quoted({"title": "x%sy" % hidden, "body": "x%sy" % hidden}))
+        self.assertIn("é – “ok” ✓ 日本", loops.quoted({"title": "é – “ok” ✓ 日本", "body": ""}))
 
     def test_an_event_cannot_raise_the_approved_priority_or_pose_as_a_decision(self):
         self.approve(1, "P3")
