@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.0
+
+- The desktop widget and its app are gone, and so is `loops.py watch`. A new app named Loops sends the notifications under its own name, and a click opens the item in the dashboard. The old app must be removed by hand; see `macwidget/README.md`.
+
 ## 0.5.0
 
 - A prioritized ticket is picked up on its own and worked to an open pull request, one at a time, in projects that ask for it (`pickup` in `loops.json`).

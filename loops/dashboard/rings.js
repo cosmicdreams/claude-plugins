@@ -1,4 +1,4 @@
-// Geometry and drawing for the two rings. Same placement rules as the widget, at any size.
+// Geometry and drawing for the two rings.
 const NS = "http://www.w3.org/2000/svg";
 
 // No white: on a dark page white reads as "off".

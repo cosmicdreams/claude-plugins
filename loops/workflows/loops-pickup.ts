@@ -39,7 +39,7 @@ workflow(
     const start = begun.start;
     if (!start) {  // loops-import asks again tomorrow, under a new key
       yield* title(`Not started: ${next.unit}, ${begun.error}`.slice(0, 200));
-      yield* step("say why", { returns: Schema.String }, loops(["notify", `Loops could not start ${next.unit}`, begun.error]));
+      yield* step("say why", { returns: Schema.String }, loops(["notify", `Loops could not start ${next.unit}`, begun.error, "--unit", next.unit]));
       return { pull_request: "", summary: "", stopped_because: begun.error, findings: [], branch: "" };
     }
     const work = yield* agent("work", {
@@ -53,7 +53,7 @@ workflow(
     const made = work.value.pull_request;
     yield* title((made ? `Ready for you: ${start.unit}, ${start.title}` : `Stopped: ${start.unit}, ${work.value.stopped_because}`).slice(0, 200));
     yield* step("tell", { returns: Schema.String },
-      loops(["notify", made ? "Loops: a pull request is ready" : "Loops: work stopped", `${start.title}. ${made || work.value.stopped_because}`]));
+      loops(["notify", made ? "Loops: a pull request is ready" : "Loops: work stopped", `${start.title}. ${made || work.value.stopped_because}`, "--unit", start.unit]));
     return { ...work.value, branch: start.branch };
   }),
 );

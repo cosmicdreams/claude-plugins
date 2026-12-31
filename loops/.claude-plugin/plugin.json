@@ -1,6 +1,6 @@
 {
     "name": "loops",
-    "version": "0.5.0",
+    "version": "0.6.0",
     "description": "An event bus for the inner and outer loops: a local NATS server, CloudEvents-shaped events, a steps config and the current position of every unit of work. It does not define or run steps; other plugins publish to it and listen on it.",
     "author": {
         "name": "Chris Weber"

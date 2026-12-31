@@ -1,6 +1,6 @@
+# The folder and project keep their old names: the reviewed proof profile builds `loops/macwidget`, scheme Loops.
 name: LoopsWidget
 options:
-  bundleIdPrefix: com.cosmicdreams.loops
   deploymentTarget:
     macOS: "14.0"
 settings:
@@ -9,46 +9,21 @@ settings:
     CODE_SIGN_STYLE: Manual
     DEVELOPMENT_TEAM: ""
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "8"
+    MARKETING_VERSION: "0.6.0"
+    CURRENT_PROJECT_VERSION: "9"
 targets:
   Loops:
     type: application
     platform: macOS
     sources: [App]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.cosmicdreams.loops
     info:
       path: App/Info.plist
       properties:
-        LSUIElement: false
+        LSUIElement: true
         CFBundleDisplayName: Loops
+        CFBundleIconFile: Loops
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleURLTypes:
-          - CFBundleURLName: com.cosmicdreams.loops.open
-            CFBundleURLSchemes: [loops]
-    entitlements:
-      path: App/Loops.entitlements
-      properties: {}
-    dependencies:
-      - target: LoopsWidgetExtension
-        embed: true
-  LoopsWidgetExtension:
-    type: app-extension
-    platform: macOS
-    sources: [Widget]
-    info:
-      path: Widget/Info.plist
-      properties:
-        CFBundleDisplayName: Loops
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        NSExtension:
-          NSExtensionPointIdentifier: com.apple.widgetkit-extension
-    entitlements:
-      path: Widget/Widget.entitlements
-      properties:
-        com.apple.security.app-sandbox: true
-        com.apple.security.temporary-exception.files.home-relative-path.read-write:
-          - /.local/state/loops/widget/
-        com.apple.security.temporary-exception.files.home-relative-path.read-only:
-          - /.local/state/loops/
+        NSUserNotificationAlertStyle: alert
