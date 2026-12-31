@@ -6,6 +6,7 @@ Subcommands:
   emit     publish one event
   import   read what already exists (worktrees, test-lab receipts, GitHub) and publish new events
   status   replay the stream and print where every unit is; --json for machines, --write-kv for the widget
+  show     print one unit, named by its reference, its dashboard address, its ticket key or its branch
   serve-gate  answer loops.gate.*.pr.requested by running the configured decider once per request
   dashboard   serve the read-only dashboard on 127.0.0.1:4280; --url prints the address with its token
 
@@ -23,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 HOME = Path.home()
@@ -1071,6 +1073,52 @@ def cmd_status(args):
     print(json.dumps(state, indent=2) if args.json else render(state, config))
 
 
+def find_unit(units, ref):
+    """The one unit a reference names: its id, a dashboard address (#unit=...), its ticket key or its branch."""
+    ref = ref.strip()
+    if "#unit=" in ref:
+        ref = urllib.parse.unquote(ref.split("#unit=", 1)[1])
+    for test in (lambda u: u["unit"] == ref, lambda u: u.get("key") == ref,
+                 lambda u: (u.get("refs") or {}).get("branch") == ref):
+        found = [u for u in units if test(u)]
+        if len(found) == 1:
+            return found[0]
+        if found:
+            raise LoopsError("%s names more than one unit: %s" % (ref, ", ".join(u["unit"] for u in found)))
+    raise LoopsError("no unit is named %s" % ref)
+
+
+def describe_unit(unit, steps, last=8):
+    """A plain summary an agent can read: reference, where it is, what holds it, where its checkout is."""
+    name = lambda loop, step: ((steps.get(loop) or [])[step:step + 1] or [{}])[0].get("name") or "step %s" % step
+    lines = ["%s — %s" % (unit["unit"], unit.get("title") or ""),
+             "project %s · %s loop · %s" % (unit.get("project"), unit.get("loop"), name(unit.get("loop"), unit.get("step")))]
+    for hold in unit.get("holds") or []:
+        lines.append("held by %s: %s (since %s)" % (hold.get("reason"), hold.get("detail") or "—", hold.get("time")))
+    refs = unit.get("refs") or {}
+    for label, value in (("ticket", unit.get("key")), ("branch", refs.get("branch")), ("pull request", refs.get("url"))):
+        if value:
+            lines.append("%s %s" % (label, value))
+    checkout = next((h["ref"] for h in reversed(unit.get("history") or [])
+                     if h.get("type") == "unit.picked" and str(h.get("ref", "")).startswith("/")), None)
+    if checkout:
+        lines.append("checkout " + checkout)
+    if unit.get("head"):
+        lines.append("commit %s (seen %s)" % (unit["head"]["sha"][:8], unit["head"].get("observed_at")))
+    lines.append("history (newest last):")
+    for h in (unit.get("history") or [])[-last:]:
+        lines.append("  %s  %-16s %s%s" % (h.get("time"), h.get("type"), h.get("detail") or "",
+                                           "  [run %s]" % h["ref"] if h.get("type") == "proof.finished" and h.get("ref") else ""))
+    # Titles and details come from GitHub, Slack and logs: one clean line each, no escape bytes.
+    return "\n".join(clean(str(line)) for line in lines)
+
+
+def cmd_show(args):
+    state, _ = build_state()
+    unit = find_unit(state["units"], args.ref)
+    print(json.dumps(unit, indent=2) if args.json else describe_unit(unit, state.get("steps") or {}))
+
+
 def cmd_watch(args):
     """Print one line per new event, for the widget to redraw on. Runs until stopped."""
     exe = shutil.which("nats") or "/opt/homebrew/bin/nats"
@@ -1404,6 +1452,9 @@ def main(argv=None):
     st.add_argument("--json", action="store_true")
     st.add_argument("--project")
     st.add_argument("--write-kv", action="store_true")
+    show = sub.add_parser("show", help="print one unit: its id, its dashboard address, its ticket key or its branch")
+    show.add_argument("ref")
+    show.add_argument("--json", action="store_true")
     sub.add_parser("serve-gate")
     sub.add_parser("watch")
     dash = sub.add_parser("dashboard")
@@ -1419,7 +1470,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         {"setup": setup, "install-workflows": install_workflows, "outer": cmd_outer, "emit": cmd_emit, "import": cmd_import,
-         "status": cmd_status, "serve-gate": cmd_serve_gate, "sense": cmd_sense, "watch": cmd_watch,
+         "status": cmd_status, "show": cmd_show, "serve-gate": cmd_serve_gate, "sense": cmd_sense, "watch": cmd_watch,
          "dashboard": cmd_dashboard}[args.cmd](args)
     except LoopsError as exc:
         print(json.dumps({"error": str(exc)}))

@@ -1,7 +1,7 @@
 // Loops dashboard: a read-only view of the inner and outer loops. Plain modules, no libraries.
 // All text from events goes in with textContent, never as HTML.
 import { RINGS, drawFrame, el, fitRings, placements, projectColor, ringPoint, stepAngle } from "./rings.js";
-import { attentionQueue, detectorChip, heldChip, liveState, ringCounts, stepList, unplacedLine } from "./attention.js";
+import { attentionQueue, detectorChip, heldChip, liveState, refFromHash, ringCounts, stepList, unitHash, unplacedLine } from "./attention.js";
 import { findStop, historyMissing, laps, replayFrames, stopOutcome, unitState } from "./path.js";
 
 const $ = (id) => document.getElementById(id);
@@ -9,7 +9,7 @@ const svg = $("rings");
 const atoms = new Map();
 const HIDDEN_KEY = "loops.hidden";
 let state = null;
-let picked = null;
+let picked = refFromHash(location.hash); // the address names the picked unit, so it can be shared
 let pickedStop = null; // the id of an event in the picked stop, so new events cannot move the pick
 let replay = null;  // the running replay, if any
 let playing = null; // the stop the replay is at: { lap, stop }
@@ -219,15 +219,17 @@ function statusClass(text) {
 function drawDetails() {
   const panel = $("details");
   const u = picked && state.units.find((x) => x.unit === picked);
-  if (!u) { panel.hidden = true; picked = null; return; }
+  if (!u) { panel.hidden = true; picked = null; showInAddress(); return; }
   panel.hidden = false;
+  showInAddress();
   const body = $("details-body");
   body.replaceChildren();
   const base = safeUrl(state.settings?.jira_base);
   const head = h("div", {});
   if (u.key && base) head.append(h("a", { class: "key", href: base + encodeURIComponent(u.key), target: "_blank", rel: "noopener noreferrer", text: u.key }));
   else { const k = keyLabel(u.key, u.project); if (k) head.append(k); }
-  body.append(head, h("h3", { class: "title", text: u.title || u.unit }));
+  body.append(head, h("h3", { class: "title", text: u.title || u.unit }),
+    h("p", { class: "ref" }, h("span", { text: "Reference " }), h("code", { text: u.unit, title: "Paste this to name the unit in a conversation" })));
 
   const facts = h("dl", { class: "facts" });
   const fact = (label, value) => { if (value) facts.append(h("dt", { text: label }), h("dd", {}, value)); };
@@ -520,6 +522,13 @@ function pick(id) {
 }
 
 svg.addEventListener("click", () => { if (picked) { picked = null; render(); } });
+addEventListener("hashchange", () => { const id = refFromHash(location.hash); if (id !== picked) pick(id); });
+
+/** Keep the picked unit in the address without adding a history entry per click. */
+function showInAddress() {
+  const want = unitHash(picked);
+  if (location.hash !== want) history.replaceState(null, "", location.pathname + location.search + want);
+}
 $("close-details").addEventListener("click", () => { picked = null; render(); });
 
 // ---------- replay: the picked unit's dot travels its history again ----------

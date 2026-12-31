@@ -132,6 +132,8 @@ body.picked .rings { max-height: 38vh; }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 10px 0; }
 .facts dt { color: var(--mute); }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
+.ref { margin: 2px 0 0; color: var(--mute); font-size: 12px; }
+.ref code { color: var(--ink); user-select: all; overflow-wrap: anywhere; } /* one click selects the whole reference */
 .status-pass { color: #7ad7a0; }
 .status-fail { color: var(--held); }
 .status-other { color: var(--warn); }

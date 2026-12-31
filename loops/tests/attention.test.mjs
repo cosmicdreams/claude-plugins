@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attentionQueue, heldChip, liveState, ringCounts, stepList } from "../dashboard/attention.js";
+import { attentionQueue, heldChip, liveState, refFromHash, ringCounts, stepList, unitHash } from "../dashboard/attention.js";
 
 const NOW = Date.parse("2030-01-01T12:00:00Z");
 const ago = (s) => new Date(NOW - s * 1000).toISOString();
@@ -63,4 +63,13 @@ test("a detector chip says 0 found, failed, or off", () => {
 test("unplaced event types are named on a quiet line", () => {
   assert.equal(unplacedLine({ "weird.thing": 2, "odd.one": 5 }), "Not on any step: odd.one (5), weird.thing (2)");
   assert.equal(unplacedLine({}), "");
+});
+
+test("the page address names the picked unit and finds it again", () => {
+  assert.equal(unitHash("pncb:fix/glossary-nullable"), "#unit=pncb%3Afix%2Fglossary-nullable");
+  assert.equal(unitHash(null), "");
+  assert.equal(refFromHash("#unit=pncb%3Afix%2Fglossary-nullable"), "pncb:fix/glossary-nullable");
+  assert.equal(refFromHash(""), null);
+  assert.equal(refFromHash("#other=1"), null);
+  assert.equal(refFromHash("#unit=%E0%A4%A"), null); // a broken address picks nothing rather than throwing
 });
