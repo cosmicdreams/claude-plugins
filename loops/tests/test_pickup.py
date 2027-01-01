@@ -149,6 +149,20 @@ class PickupTests(unittest.TestCase):
         self.usage = usage(first=0)
         self.assertEqual(loops.model_with_room(self.config["pickup"], self.runner)["model"], "m2")
 
+    def test_a_limit_that_has_reset_since_the_reading_is_full(self):
+        now = loops.time.time()
+        def first(**resets):
+            said = json.loads(usage(first=1))
+            weekly = said["accounts"][0]["limits"]["windows"][0]
+            said["accounts"][0]["limits"]["windows"] = [
+                dict(weekly, kind=kind, resetsAt=dt.datetime.fromtimestamp(now + when, dt.timezone.utc).isoformat())
+                for kind, when in resets.items()]
+            self.usage = json.dumps(said)
+            return loops.model_with_room(self.config["pickup"], self.runner, now)["model"]
+        self.assertEqual(first(session=-60), "m1")
+        self.assertEqual(first(session=60), "m2")
+        self.assertEqual(first(session=-60, weekly=60), "m2")
+
     def test_work_that_goes_quiet_is_said_and_can_be_let_go(self):
         self.events += ticket(1, 100) + ticket(2, 200)
         loops.start_pickup("acme#1", self.units(), self.runner)
