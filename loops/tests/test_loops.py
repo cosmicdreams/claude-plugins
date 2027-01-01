@@ -829,12 +829,91 @@ class SenseTests(unittest.TestCase):
         def runner(argv, cwd=None):
             calls.append((argv[:2], cwd))
             return json.dumps(sites) if argv[1] == "list" else log
-        events = loops.import_ddev([{"workspace": "/w/acme", "slug": "acme"}], runner=runner)
+        with mock.patch.object(loops.time, "time", return_value=1797675000):
+            events = loops.import_ddev([{"workspace": "/w/acme", "slug": "acme"}], runner=runner)
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["data"]["project"], "acme")
         self.assertEqual([c for c in calls if c[0] == ["ddev", "logs"]], [(["ddev", "logs"], "/w/acme/worktrees/fix")])
-        again = loops.import_ddev([{"workspace": "/w/acme", "slug": "acme"}], runner=runner)
-        self.assertEqual(events[0]["id"], again[0]["id"])
+        with mock.patch.object(loops.time, "time", return_value=1797761400):
+            again = loops.import_ddev([{"workspace": "/w/acme", "slug": "acme"}], runner, history=events)
+        self.assertEqual(again, [])
+
+    def ddev_signals(self, rows, now=1800000000, history=()):
+        sites = {"raw": [{"name": "example", "status": "running", "approot": "/tmp/example/work"}]}
+        def runner(argv, cwd=None):
+            return json.dumps(sites) if argv[1] == "list" else "\n".join(
+                f"{at(stamp)} {message}" for stamp, message in rows)
+        with mock.patch.object(loops.time, "time", return_value=now):
+            return loops.import_ddev([{"workspace": "/tmp/example", "slug": "example"}], runner,
+                                     **({"history": history} if history else {}))
+
+    def test_ddev_restart_and_deprecations_add_no_findings(self):
+        now = 1800000000
+        startup = [
+            (now - 6, "INFO supervisord started with pid 2"),
+            (now - 5, "[proxy:error] backend unavailable"),
+            (now - 4, "INFO spawned: 'php-fpm' with pid 3"),
+            (now - 3, "NOTICE: ready to handle connections"),
+            (now - 2, "[proxy_fcgi:error] PHP message: PHP Deprecated: synthetic notice"),
+        ]
+        self.assertEqual(self.ddev_signals(startup), [])
+        self.assertEqual(len(self.ddev_signals(startup + [(now - 1, "[proxy:error] runtime failure")])), 1)
+
+    def test_ddev_clipped_exception_is_one_finding(self):
+        now = 1800000000
+        error = "Uncaught RuntimeException: synthetic request failed"
+        self.assertEqual(len(self.ddev_signals([
+            (now - 3, "[proxy_fcgi:error] PHP message: PHP Fatal error: " + error[:36] + "..."),
+            (now - 2, "PHP Fatal error: " + error + " in /app/example.php:1"),
+            (now - 1, "[error] " + error[:45]),
+        ])), 1)
+
+    def test_ddev_drupal_exception_logged_three_ways_is_one_finding(self):
+        now = 1800000000
+        said = "PHP message: Uncaught PHP Exception RuntimeException: \"synthetic failure\" at /var/www/html/x.php line 152"
+        rest = "\" while reading response header from upstream, request: \"GET /a HTTP/1.1\""
+        self.assertEqual([e["data"]["detail"] for e in self.ddev_signals([
+            (now - 3, "NOTICE: " + said),
+            (now - 2, "2027/01/15 07:59:58 [error] 9#9: *12 FastCGI sent in stderr: \"" + said + rest),
+            (now - 1, "2027/01/15 07:59:59 [error] 9#9: *14 FastCGI sent in stderr: \"" + said + said + rest),
+        ])], ["PHP Fatal error: Uncaught PHP Exception RuntimeException: \"synthetic failure\""])
+
+    def test_ddev_fatal_error_beside_a_deprecation_is_kept(self):
+        now = 1800000000
+        self.assertEqual(len(self.ddev_signals([
+            (now - 1, "[proxy_fcgi:error] PHP message: PHP Deprecated: notice; PHP message: PHP Fatal error: synthetic")])), 1)
+
+    def test_ddev_dismissal_lasts_until_seven_quiet_days(self):
+        start, day = 1800000000, 86400
+        def seen(when):
+            return loops.make_event("signal.received", "ddev:example:one", "example", {"title": "x"}, loops.DDEV_SOURCE, when)
+        events = [seen(start), ev("signal.dismissed", "ddev:example:one", start + 1), seen(start + 300), seen(start + 6 * day)]
+        self.assertEqual(loops.reduce(events, CONFIG, start + 6 * day)["units"], [])
+        events.append(seen(start + 13 * day))
+        self.assertEqual(len(loops.reduce(events, CONFIG, start + 13 * day)["units"]), 1)
+
+    def test_ddev_expires_seven_days_after_the_latest_new_line(self):
+        start, week = 1800000000, 7 * 86400
+        error = "PHP Fatal error: Uncaught RuntimeException: synthetic failure"
+        rows = [(start, error)]
+        first = self.ddev_signals(rows, start)
+        self.assertEqual(len(first), 1)
+        self.assertEqual(loops.moment(first[0]), start)
+        self.assertEqual(self.ddev_signals(rows, start + 86400, first), [])
+        later = start + 2 * 86400
+        rows.append((later, error))
+        again = self.ddev_signals(rows, later, first)
+        self.assertEqual(len(again), 1)
+        self.assertEqual(first[0]["subject"], again[0]["subject"])
+        self.assertEqual(len(loops.reduce(first + again, CONFIG, later + week - 1)["units"]), 1)
+        self.assertEqual(loops.reduce(first + again, CONFIG, later + week)["units"], [])
+        self.assertEqual(self.ddev_signals(rows, later + week, first + again), [])
+
+        diagnosed = ev("signal.diagnosed", first[0]["subject"], start + 1)
+        self.assertEqual(unit_of(first + [diagnosed] + again, later)["last"], "signal.diagnosed")
+        legacy = loops.make_event("signal.received", "ddev:example:legacy", "example", {},
+                                  loops.DDEV_SOURCE, start)
+        self.assertEqual(loops.reduce([legacy], CONFIG, start + week)["units"], [])
 
     def health_run(self, folder, branch, when, bad=(), project="example"):
         report = Path(folder) / f"{when:.6f}" / "report.json"
@@ -1050,9 +1129,12 @@ class PlantedProblemTests(unittest.TestCase):
                "[Sat Dec 26 20:20:30.071885 2026] [proxy_fcgi:error] [pid 2000:tid 2052] [client 172.18.0.7:52522] AH01071: "
                "Got error 'PHP message: " + said + " in /var/www/html/docroot/x.php:1\\nStack trace:\\n#0 {main}'\n"
                "[Sat Dec 26 20:21:30.071885 2026] [core:error] [pid 7] AH00124: too many redirects\n")
+        now = 1798316531
+        timed = "\n".join(f"{at(now - 3 + index)} {line}" for index, line in enumerate(log.splitlines()))
         def runner(argv, cwd=None):
-            return json.dumps({"raw": [{"name": "acme", "approot": "/tmp/acme/w", "status": "running"}]}) if argv[1] == "list" else log
-        events = loops.import_ddev([PROJECT], runner)
+            return json.dumps({"raw": [{"name": "acme", "approot": "/tmp/acme/w", "status": "running"}]}) if argv[1] == "list" else timed
+        with mock.patch.object(loops.time, "time", return_value=now):
+            events = loops.import_ddev([PROJECT], runner)
         self.assertEqual([e["data"]["title"] for e in events],
                          ["DDEV acme: PHP Fatal error: Uncaught Error: Call to undefined function loops_planted_problem()",
                           "DDEV acme: AH00124: too many redirects"])
