@@ -3,7 +3,7 @@
 
 Subcommands:
   setup    install the local NATS server, its stream and key-value bucket (macOS)
-  update   refresh the installed Loops files and restart the dashboard (macOS)
+  update   refresh the installed Loops files and restart the services that run them (macOS)
   streams  create the event streams, or lengthen an older one, without touching anything else
   emit     publish one event
   import   read what already exists (worktrees, test-lab receipts, GitHub) and publish new events
@@ -1200,8 +1200,11 @@ def setup(args):
     streams()
     if nats("kv", "info", BUCKET, check=False).returncode:
         nats("kv", "add", BUCKET, "--history", "1")
-    update(args)
+    install_workflows()
+    retire_sense_agent()
+    dashboard_token()
     stable = str(INSTALL / "scripts/loops.py")
+    agent(DASH_LABEL, [sys.executable, "-I", stable, "dashboard"], STATE / "dashboard.log")
     gate = steps_config().get("gate") or {}
     if gate.get("decider"):
         agent(GATE_LABEL, [sys.executable, "-I", stable, "serve-gate"], STATE / "gate.log")
@@ -1233,26 +1236,41 @@ def install_workflows(args=None):
     print(json.dumps({"workflows": names, "folder": str(T3_WORKFLOWS)}))
 
 
-def update(args):
-    require(platform.system() == "Darwin", "update supports macOS")
-    install_workflows()
+def retire_sense_agent():
+    """The loops-sense workflow does this job; an agent left by an older setup would sense everything twice."""
     stop_agent(SENSE_LABEL)
     (HOME / "Library/LaunchAgents" / (SENSE_LABEL + ".plist")).unlink(missing_ok=True)
-    STATE.mkdir(parents=True, exist_ok=True)
-    dashboard_token()
-    agent(DASH_LABEL, [sys.executable, "-I", str(INSTALL / "scripts/loops.py"), "dashboard"],
-          STATE / "dashboard.log")
+
+
+def update(args):
+    """Refresh an existing install. Its services are only restarted: security software distrusts rewritten launchd files."""
+    require(platform.system() == "Darwin", "update supports macOS")
+    require(PLUGIN.resolve() != INSTALL.resolve(), "this is the installed copy; run update from the Loops plugin folder")
+    require(loaded(DASH_LABEL), "the Loops dashboard service is not running; run setup instead")
+    install_workflows()
+    retire_sense_agent()
+    restarted = [label for label in (DASH_LABEL, GATE_LABEL) if loaded(label)]
+    for label in restarted:
+        subprocess.run(["launchctl", "kickstart", "-k", service(label)], capture_output=True, check=True)
+    print(json.dumps({"ok": True, "installed": str(INSTALL), "restarted": restarted}))
 
 
 def xml(text):
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def service(label):
+    return "gui/%d/%s" % (os.getuid(), label)
+
+
+def loaded(label):
+    return subprocess.run(["launchctl", "print", service(label)], capture_output=True).returncode == 0
+
+
 def stop_agent(label):
-    service = "gui/%d/%s" % (os.getuid(), label)
-    if subprocess.run(["launchctl", "print", service], capture_output=True).returncode != 0:
+    if not loaded(label):
         return False
-    subprocess.run(["launchctl", "bootout", service], capture_output=True, check=True)
+    subprocess.run(["launchctl", "bootout", service(label)], capture_output=True, check=True)
     return True
 
 
