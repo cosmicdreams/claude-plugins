@@ -757,7 +757,7 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
 
     accepted = []  # what the rings used, so Recent never disagrees with them
     dismissed = []  # the detector of each signal a diagnosis dismissed
-    health_findings, health_dismissed = {}, set()
+    health_findings, health_dismissed, health_runs = {}, set(), {}
     heads = {}  # (project, branch) -> the latest head observation, by when the tree was read (Rule 2.1)
     for event in sorted(events, key=lambda e: (moment(e), e.get("id", ""))):
         etype, subject, data = event.get("type"), event.get("subject"), event.get("data") or {}
@@ -768,9 +768,13 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
         seen.update((event.get("id"), same))
         project = data.get("project")
         if etype == "signal.received" and (project, subject) in health_aliases:
+            health_runs[(project, subject)] = data.get("ref")
             continue  # the observation for this same report replaces the legacy event
-        raw_subject = health_subject(project, subject)
+        run, raw_subject = health_runs.get((project, subject)), health_subject(project, subject)
         subject = resolve(event)
+        if etype == "signal.dismissed" and run and data.get("detail") != "you dismissed it" \
+                and (units.get(subject) or {}).get("health_ref") != run:
+            continue  # Loops closed that night's finding because a newer night had the same failure
         if event.get("source") == HEALTH_SOURCE and data.get("health_branch"):
             # Tracking the current fingerprint per branch also bounds how long a dismissal applies.
             branch = project, data["health_branch"]

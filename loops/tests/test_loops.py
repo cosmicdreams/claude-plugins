@@ -899,6 +899,24 @@ class SenseTests(unittest.TestCase):
             result, = loops.outer_units(loops.reduce(self.import_health(tmp), CONFIG))
             self.assertIn("on release", result["title"])
 
+    def test_a_night_replaced_by_the_next_does_not_close_the_failure(self):
+        """Before, each run dismissed the finding of the run before it. On real data that hid a failure still waiting."""
+        now, old = time.time(), []
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = [self.health_run(tmp, "main", now - days * 86400, ["lint"]) for days in (2.5, 1.5, 0.5)]
+            for report, days in zip(runs, (2.5, 1.5, 0.5)):
+                old.append(loops.make_event("signal.received", "health:example:" + report.parent.name, "example",
+                                            {"ref": str(report.parent)}, "mac/sense-health", now - days * 86400))
+            for report, days in zip(runs, (1.4, 0.4)):
+                old.append(loops.make_event("signal.dismissed", "health:example:" + report.parent.name, "example",
+                                            {"detail": "a newer run covers this branch"}, "mac/outer", now - days * 86400))
+            events = self.import_health(tmp, legacy_refs={str(r.parent) for r in runs})
+            unit, = loops.reduce(old + events, CONFIG)["units"]
+            self.assertEqual((unit["since"], unit["health_ref"]), (events[0]["time"], str(runs[-1].parent)))
+            gone = loops.make_event("signal.dismissed", "health:example:" + runs[-1].parent.name, "example",
+                                    {"detail": "report gone"}, "mac/outer", now - 60)
+            self.assertEqual(loops.reduce(old + events + [gone], CONFIG)["units"], [])
+
     def test_legacy_dismissal_applies_to_the_same_failure(self):
         now = time.time()
         with tempfile.TemporaryDirectory() as tmp:
