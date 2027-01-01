@@ -148,7 +148,8 @@
     "slack": [],
     "ddev": true,
     "health": true,
-    "habits": true
+    "habits": true,
+    "jira": true
   },
   "rework": {
     "_comment": "T3 project id for each project slug. With one, the rework question can start an agent there.",
@@ -187,6 +188,7 @@
     "mac/sense-slack": "Slack",
     "mac/sense-ddev": "DDEV logs",
     "mac/sense-health": "Loop health",
-    "mac/sense-habits": "Repeated messages"
+    "mac/sense-habits": "Repeated messages",
+    "mac/sense-jira": "Jira"
   }
 }

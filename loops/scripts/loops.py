@@ -866,11 +866,28 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
                             observed_at=data.get("observed_at") or event.get("time"))
         if etype in UNSTEPPED:
             continue
+        if etype in TICKET_EVENTS:
+            unit = units.get(subject)
+            if unit is None:  # a ticket not yet here appears only when it has something for you
+                if etype == "ticket.changed" or data.get("mine") or "ticket.created" not in where:
+                    continue
+                loop, step = where["ticket.created"]
+                unit = units[subject] = {
+                    "unit": subject, "project": data.get("project"), "key": data.get("key"), "attempt": 1, "dropped": 0,
+                    "title": data.get("title"), "refs": {}, "history": [], "proof": None, "gate": None, "holds": {},
+                    "loop": loop, "step": step, "held": False, "detail": "", "since": event.get("time"),
+                    "active": event.get("time"), "last": etype, "source": event.get("source", ""),
+                    "origin_source": event.get("source", "")}
+            if ticket_news(unit, event):
+                accepted.append((event, subject))
+                line = entry(event, data, unit["step"], unit["loop"], unit["refs"].get("branch", ""))
+                unit["history"] = (unit["history"] + [line])[-HISTORY:]
+            continue
         if etype in ("unit.closed", "signal.dismissed") or etype not in where:
             accepted.append((event, subject))
         if etype in ("unit.closed", "signal.dismissed"):
             held_branch = units.get(subject, {}).get("refs", {}).get("branch")
-            if not held_branch or held_branch == data.get("branch"):
+            if data.get("ticket_done") or not held_branch or held_branch == data.get("branch"):
                 gone = units.pop(subject, None)  # only a close of the same branch ends the unit
                 if gone and etype == "signal.dismissed":
                     dismissed.append(gone.get("origin_source") or gone.get("source") or "")
@@ -925,6 +942,8 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
                 holds.pop(reason or etype, None)
         unit.update(loop=loop, step=step, held=bool(holds), detail=data.get("detail", ""),
                     active=event.get("time"), last=etype)
+        if loop == "inner":
+            (unit.get("news") or {}).pop("assigned", None)  # the work has started
         if etype == "signal.received" and data.get("health_branch"):
             unit["health_ref"] = data["ref"]
         unit["key"] = data.get("key") or unit["key"]
@@ -1034,6 +1053,13 @@ def next_step(unit, stale_after, now, stuck=False, unapproved=False, starts=Fals
     def step(owner, kind, text, command="", link=url):
         return {"owner": owner, "kind": kind, "text": text, "link": link, "command": command}
 
+    news = unit.get("news") or {}
+    for kind, words in (("comment", "%s commented on this ticket: read it and answer."),
+                        ("assigned", "%s assigned this ticket to you: read it.")):
+        if kind in news:
+            link = str(news[kind].get("url") or "")
+            return step("me", kind, words % news[kind]["by"], "" if link.startswith("https://") else show,
+                        link if link.startswith("https://") else "")
     if unit.get("last") == "pr.merged":
         return step("nobody", "done", "It is merged, so nothing is left to do.")
     key = shlex.quote(str(unit.get("key")))
@@ -1286,6 +1312,128 @@ def agent(label, argv, log):
     if stop_agent(label):
         time.sleep(0.5)
     subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
+
+
+# ---------- Jira: status, assignee and comment changes, read only ----------
+
+JIRA_SOURCE = "mac/sense-jira"
+JIRA_OVERLAP = 300  # seconds read twice, so a change Jira indexed late is not missed; event ids drop the repeat
+JIRA_FIRST = 86400  # how far back the first check of a site looks
+TICKET_EVENTS = {"ticket.changed", "ticket.commented", "ticket.assigned"}  # facts about a ticket, not steps it takes
+
+
+def jira_sites():
+    servers = ((load_json(WORKSHOP, {}).get("integrations") or {}).get("jira") or {}).get("servers") or []
+    return [s for s in servers if s.get("site")]
+
+
+def import_jira(server, memory, units, owners, runner=None, now=None):
+    """One site's tickets changed since its last successful check, among those assigned to you or already in Loops.
+    `memory` is that check's record for every site; this site's entry changes only when the whole read worked.
+    The comment's author and link are kept, never its text."""
+    runner = runner or (lambda argv: run_text(argv, timeout=60))
+    now = now or time.time()
+    site, prefixes = server["site"], server.get("projects") or []
+    have = memory.get(site) or {}
+    since = have.get("checked", now - JIRA_FIRST) - JIRA_OVERLAP
+    exe = shutil.which("twg") or str(HOME / ".local/bin/twg")
+
+    def twg(*args):
+        try:
+            return json.loads(runner([exe, "--site", site, *args, "--output", "json", "--output-summary", "none"]))
+        except subprocess.CalledProcessError as exc:  # asked for JSON, twg explains a failure on stdout
+            said = " ".join(str(exc.stderr or exc.output or "twg failed").split())
+            found = re.search(r'"message": "([^"]*)"', said)
+            exc.stderr = "%s: %s" % (site, found.group(1) if found else said)
+            raise
+
+    def pages(*args):
+        after = []
+        while True:
+            page = twg(*args, *after)
+            yield page["data"]
+            info = page.get("pageInfo") or {}
+            if not info.get("hasNextPage"):
+                return
+            after = ["--after", info["nextCursor"]]
+
+    me = have.get("me") or twg("whoami")["data"]["accountId"]
+    held = {u["key"]: u for u in units if str(u.get("key")).rpartition("-")[0] in prefixes}
+    jql = "updated >= -%dm AND " % ((now - since) // 60 + 1)
+    jql += "(assignee = currentUser() OR key in (%s))" % ", ".join(sorted(held)) if held else "assignee = currentUser()"
+    joined = sorted(set(held) - set(have.get("keys") or []))  # read once whatever their age: some finished long ago
+    if joined:
+        jql = "(%s) OR key in (%s)" % (jql, ", ".join(joined))
+
+    events, closed = [], set()
+    for data in pages("jira", "workitem", "query", "--jql", jql, "--limit", "100",
+                      "--fields", "summary,status,assignee,creator,created,updated,comment"):
+        for issue in data["issues"]:
+            key, unit, url = issue["key"], held.get(issue["key"]), issue["url"]
+            project = (unit or {}).get("project") or owners.get(key.rpartition("-")[0]) or "inbox"
+            status, assignee = issue["status"], issue.get("assignee") or {}
+            about = {"key": key, "title": issue.get("summary") or key, "url": url}
+
+            def event(etype, when=now, ident=None, **more):
+                return make_event(etype, key, project, dict(about, **more), JIRA_SOURCE, when, ident)
+
+            if status["statusCategory"]["key"] == "done":
+                if unit:
+                    events.append(event("unit.closed", ticket_done=True, detail="ticket " + status["name"]))
+                    closed.add(key)
+                continue
+            news = []
+            if assignee.get("accountId") == me:
+                given = None
+                for changes in pages("jira", "workitem", "changelog", "query", "--issue-id", key, "--first", "100"):
+                    for change in changes:
+                        if any(i.get("fieldId") == "assignee" and i.get("to") == me for i in change["items"]):
+                            given = change["id"], change["author"], change["created"]
+                given = given or ("created", issue.get("creator") or {}, issue["created"])  # born assigned to you
+                ident, author, when = given
+                if author.get("accountId") != me and iso(when).timestamp() >= since:
+                    news.append(event("ticket.assigned", iso(when).timestamp(), "|".join(("jira-assigned", site, key, ident)),
+                                      by=author.get("displayName") or "Someone", detail="assigned to you"))
+            box = issue.get("comment") or {}
+            comments = box.get("comments") or []
+            if box.get("total", 0) > len(comments):
+                comments = twg("jira", "workitem", "comment", "query", "--issue-id", key, "--first", "100",
+                               "--order-by=-created")["data"]
+            for comment in comments:
+                when = iso(comment["created"]).timestamp()
+                author = comment.get("author") or {}
+                mine = author.get("accountId") == me
+                if when >= since and (unit or not mine):  # your own comment matters only to a ticket already here
+                    by = author.get("displayName") or "Someone"
+                    news.append(event("ticket.commented", when, "|".join(("jira-comment", site, str(comment["id"]))),
+                                      url="%s?focusedCommentId=%s" % (url, comment["id"]), by=by, mine=mine,
+                                      detail=by + " commented"))
+            if unit or news:
+                to = assignee.get("displayName") or "nobody"
+                events += news + [event("ticket.changed", ident="|".join(("jira-state", site, key, issue["updated"])),
+                                        status=status["name"], assignee=to, to_me=assignee.get("accountId") == me,
+                                        detail="%s · %s" % (status["name"], to))]
+    memory[site] = {"checked": now, "me": me, "keys": sorted(set(held) - closed)}
+    return events
+
+
+def ticket_news(unit, event):
+    """Put what Jira said on the unit, without moving it. True when it is something new to its history."""
+    etype, data = event["type"], event.get("data") or {}
+    news = unit.setdefault("news", {})
+    unit["title"] = unit["title"] or data.get("title")
+    if etype == "ticket.changed":
+        unit.setdefault("issue_url", data.get("url"))
+        if not data.get("to_me"):
+            news.pop("assigned", None)
+        state = {"status": data.get("status"), "assignee": data.get("assignee")}
+        changed, unit["ticket"] = unit.get("ticket") != state, state
+        return changed
+    if data.get("mine"):  # you answered, so nothing here waits for you
+        news.clear()
+    else:
+        news["comment" if etype == "ticket.commented" else "assigned"] = {"by": data.get("by"), "url": data.get("url")}
+    return True
 
 
 # ---------- commands ----------
@@ -1653,6 +1801,12 @@ def cmd_sense(args):
         jobs += [(HEALTH_SOURCE, lambda p=p: import_health(p, since, legacy_refs=legacy_refs)) for p in mine]
     if sense.get("habits", True):
         jobs.append(("mac/sense-habits", import_habits))
+    record = STATE / "jira.json"
+    memory = load_json(record, {})
+    if sense.get("jira", True) and jira_sites():
+        units = reduce(events, steps_config())["units"]
+        owners = {prefix: p["slug"] for p in mine for prefix in p["prefixes"]}
+        jobs += [(JIRA_SOURCE, lambda s=s: import_jira(s, memory, units, owners)) for s in jira_sites()]
     found, runs = run_sources(jobs)
     failed = [r["data"]["error"] for r in runs if r["data"]["failed"]]
     fresh = [e for e in found if e["id"] not in known_ids]
@@ -1662,6 +1816,8 @@ def cmd_sense(args):
         return
     for event in fresh + runs:
         publish(event)
+    if memory:  # only now: a check whose events were not stored is read again
+        write_private(record, json.dumps(memory) + "\n")
     print(json.dumps({"published": len(fresh), "failed": failed}))
 
 
@@ -1737,6 +1893,8 @@ def describe_unit(unit, steps, last=8):
     name = lambda loop, step: ((steps.get(loop) or [])[step:step + 1] or [{}])[0].get("name") or "step %s" % step
     lines = ["%s — %s" % (unit["unit"], unit.get("title") or ""),
              "project %s · %s loop · %s" % (unit.get("project"), unit.get("loop"), name(unit.get("loop"), unit.get("step")))]
+    if unit.get("ticket"):
+        lines.append("ticket status %(status)s · assigned to %(assignee)s" % unit["ticket"])
     for hold in unit.get("holds") or []:
         lines.append("held by %s: %s (since %s)" % (hold.get("reason"), hold.get("detail") or "—", hold.get("time")))
     if unit.get("next"):
@@ -2233,7 +2391,7 @@ def cmd_serve_gate(args):
 # ---------- detectors (outer loop sources) ----------
 
 DETECTORS = {"mac/sense-slack": "Slack", "mac/sense-ddev": "DDEV logs", "mac/sense-health": "Loop health",
-             "mac/sense-habits": "Repeated messages"}
+             "mac/sense-habits": "Repeated messages", JIRA_SOURCE: "Jira"}
 SOURCE_TICKS = 3  # a source that has not run for this many of its intervals counts as failed
 
 
@@ -2270,7 +2428,8 @@ def detectors(events, config, state, health=()):
                 row["last"] = event.get("time", "")
     on = {"mac/sense-slack": bool(sense.get("slack")), "mac/sense-ddev": sense.get("ddev", True) and bool(sense),
           "mac/sense-health": sense.get("health", True) and bool(sense),
-          "mac/sense-habits": sense.get("habits", True) and bool(sense)}
+          "mac/sense-habits": sense.get("habits", True) and bool(sense),
+          JIRA_SOURCE: sense.get("jira", True) and bool(sense)}
     names = dict(DETECTORS, **(config.get("detectors") or {}))
     runs = {h["source"]: h for h in health}
     out = []

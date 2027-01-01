@@ -60,6 +60,9 @@ function describe(e) {
     case "review.updated": return "review: " + (d || "updated");
     case "checks.updated": return "checks: " + (d || "updated");
     case "pr.merged": return "merged";
+    case "ticket.changed": return "ticket: " + (d || "changed");
+    case "ticket.commented": return d || "someone commented";
+    case "ticket.assigned": return d || "assigned to you";
     case "unit.closed": return "closed without merging";
     case "signal.received": return "signal" + (d ? ": " + d : "");
     case "signal.diagnosed": return "diagnosed" + (d ? ": " + d : "");
@@ -285,6 +288,8 @@ function drawDetails() {
   const now = unitState(u, state.steps[u.loop]?.[u.step]);
   fact("State", h("span", { class: { held: "status-fail", idle: "status-other", merged: "status-pass" }[now.kind] || "", text: now.label }));
   for (const hold of u.holds || []) fact("Held by " + hold.reason, hold.detail || "—");
+  fact("Ticket status", u.ticket?.status);
+  fact("Assignee", u.ticket?.assignee);
   body.append(facts);
   const facts2 = h("dl", { class: "facts" });
   const more = (label, value) => { if (value) facts2.append(h("dt", { text: label }), h("dd", {}, value)); };

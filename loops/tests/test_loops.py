@@ -642,6 +642,114 @@ class UpdateTests(unittest.TestCase):
         self.assertTrue((loops.T3_WORKFLOWS / "loops-sense.ts").exists())
 
 
+class JiraTests(unittest.TestCase):
+    """Loops notices when Jira tickets change, and lets finished ones leave (#212)."""
+
+    SITE = {"site": "example", "projects": ["ACME"]}
+    NOW = loops.iso("2026-01-10T12:00:00+00:00").timestamp()
+
+    def setUp(self):
+        self.memory, self.calls, self.issues, self.changes = {}, [], [], []
+        self.events = [ev("ticket.created", "ACME-1", self.NOW - 30 * 86400, key="ACME-1", title="Fix login")]
+
+    def runner(self, argv):
+        self.calls.append(argv)
+        words = " ".join(argv[3:])
+        if words.startswith("whoami"):
+            return json.dumps({"data": {"accountId": "me"}})
+        if words.startswith("jira workitem changelog query"):
+            return json.dumps({"data": self.changes})
+        assert words.startswith("jira workitem query"), words  # nothing else, so nothing is written
+        return json.dumps({"data": {"issues": self.issues}})
+
+    def issue(self, key="ACME-1", done=False, assignee="me", comments=(), created="2025-12-01T00:00:00.000+0000"):
+        return {"key": key, "summary": "Fix login", "url": "https://example.atlassian.net/browse/" + key,
+                "status": {"name": "Done" if done else "Open", "statusCategory": {"key": "done" if done else "new"}},
+                "assignee": {"accountId": assignee, "displayName": assignee.title()},
+                "creator": {"accountId": "sam", "displayName": "Sam"}, "created": created,
+                "updated": "2026-01-10T11:59:00.000+0000",
+                "comment": {"total": len(comments), "comments": [
+                    {"id": str(ident), "author": {"accountId": who, "displayName": who.title()}, "body": "secret words",
+                     "created": loops.dt.datetime.fromtimestamp(self.NOW + offset, loops.dt.timezone.utc).isoformat()}
+                    for ident, who, offset in comments]}}
+
+    def check(self, now=None):
+        """One scheduled run: what is new is stored, as cmd_sense does."""
+        units = loops.reduce(self.events, CONFIG, self.NOW)["units"]
+        known = {e["id"] for e in self.events}
+        found = loops.import_jira(self.SITE, self.memory, units, {"ACME": "acme"}, self.runner, now or self.NOW)
+        fresh = [e for e in found if e["id"] not in known]
+        self.events += fresh
+        return fresh
+
+    def units(self):
+        return {u["unit"]: u for u in loops.reduce(self.events, CONFIG, self.NOW + 900)["units"]}
+
+    def test_a_teammates_comment_waits_for_me_once_and_keeps_no_text(self):
+        self.issues = [self.issue(comments=[(1, "sam", -60)])]
+        self.assertEqual([e["type"] for e in self.check()], ["ticket.commented", "ticket.changed"])
+        self.assertEqual(self.check(self.NOW + 300), [])
+        unit = self.units()["ACME-1"]
+        self.assertEqual((unit["next"]["owner"], unit["next"]["kind"], unit["ticket"]),
+                         ("me", "comment", {"status": "Open", "assignee": "Me"}))
+        self.assertEqual(unit["next"]["link"], "https://example.atlassian.net/browse/ACME-1?focusedCommentId=1")
+        self.assertEqual([h["detail"] for h in unit["history"]].count("Sam commented"), 1)
+        self.assertNotIn("secret words", json.dumps(self.events))
+
+    def test_my_own_comment_raises_nothing_and_answers_theirs(self):
+        self.issues = [self.issue(comments=[(2, "me", -60)])]
+        self.check()
+        self.assertNotEqual(self.units()["ACME-1"]["next"]["owner"], "me")
+        self.issues = [self.issue(comments=[(3, "sam", 100)])]
+        self.check(self.NOW + 300)
+        self.assertEqual(self.units()["ACME-1"]["next"]["owner"], "me")
+        self.issues = [self.issue(comments=[(3, "sam", 100), (4, "me", 400)])]
+        self.check(self.NOW + 600)
+        self.assertNotEqual(self.units()["ACME-1"]["next"]["owner"], "me")
+
+    def test_a_finished_ticket_leaves_the_rings_even_with_a_branch(self):
+        self.events.append(ev("unit.picked", "ACME-1", self.NOW - 20 * 86400, key="ACME-1", branch="fix/ACME-1"))
+        self.issues = [self.issue(done=True)]
+        self.assertEqual([e["type"] for e in self.check()], ["unit.closed"])
+        self.assertIn("key in (ACME-1)", self.calls[-1][self.calls[-1].index("--jql") + 1])  # whatever its age
+        self.assertEqual(self.units(), {})
+        self.assertEqual(self.memory["example"]["keys"], [])
+
+    def test_only_a_ticket_someone_else_newly_gave_me_appears(self):
+        assigned = lambda who, when: [{"id": "9", "author": {"accountId": who, "displayName": who.title()},
+                                       "created": when, "items": [{"fieldId": "assignee", "to": "me"}]}]
+        self.issues = [self.issue("ACME-2")]
+        for changes in (assigned("me", "2026-01-10T11:00:00+00:00"), assigned("sam", "2025-11-01T00:00:00+00:00")):
+            self.changes = changes
+            self.check()
+            self.assertNotIn("ACME-2", self.units())
+        self.changes = assigned("sam", "2026-01-10T11:58:00+00:00")
+        self.check(self.NOW + 300)
+        unit = self.units()["ACME-2"]
+        self.assertEqual((unit["loop"], unit["next"]["kind"], unit["next"]["owner"]), ("outer", "assigned", "me"))
+        self.issues = [self.issue("ACME-2", assignee="lee")]
+        self.issues[0]["updated"] = "2026-01-10T12:04:00.000+0000"
+        self.check(self.NOW + 600)
+        self.assertNotEqual(self.units()["ACME-2"]["next"]["owner"], "me")
+
+    def test_the_next_check_reaches_back_to_the_last_good_one(self):
+        self.memory = {"example": {"checked": self.NOW - 8 * 3600, "me": "me", "keys": ["ACME-1"]}}
+        self.check()
+        self.assertEqual(self.calls[0][self.calls[0].index("--jql") + 1],
+                         "updated >= -486m AND (assignee = currentUser() OR key in (ACME-1))")
+
+    def test_an_unreachable_site_is_a_failed_source_and_keeps_its_last_good_time(self):
+        self.memory = {"example": {"checked": 5.0, "me": "me", "keys": []}}
+
+        def down(argv):
+            raise subprocess.CalledProcessError(1, argv[:3], '{"error": {"message": "No login profile"}}', "")
+        found, runs = loops.run_sources([(loops.JIRA_SOURCE, lambda: loops.import_jira(
+            self.SITE, self.memory, [], {}, down, self.NOW))])
+        self.assertEqual((found, runs[0]["data"]["failed"]), ([], True))
+        self.assertEqual(runs[0]["data"]["error"], "example: No login profile")
+        self.assertEqual(self.memory["example"]["checked"], 5.0)
+
+
 class SourceHealthTests(unittest.TestCase):
     """4.1: a quiet source and a broken one never look the same."""
 

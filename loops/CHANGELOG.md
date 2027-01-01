@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.5
+
+- `sense` reads Jira, read only: status, assignee and comment changes show on the ticket's unit, a done ticket leaves the rings, and a teammate's comment or a new assignment waits for you.
+
 ## 0.7.4
 
 - `loops.py update` refreshes everything in the installed copy (scripts, dashboard, templates, workflows) and restarts the services that run it. `install-workflows` copies the same files without restarting anything.
