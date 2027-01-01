@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.3
+
+- An account whose limit has reset since T3 last read it counts as having allowance again, so pick-up no longer skips it.
+
 ## 0.7.2
 
 - Errors in a DDEV site's web log: starting or restarting the site adds no findings, deprecations are ignored, and an exception logged several ways is one finding. A log line is read once. A finding leaves after seven days without a new occurrence, and a dismissed one stays away until the error has been quiet that long.

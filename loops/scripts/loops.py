@@ -1821,15 +1821,17 @@ STUCK_AFTER = 4 * 3600  # an agent has three hours; longer without a pull reques
 
 def model_with_room(config, runner, now=None):
     """The first listed model whose account has allowance left now, by T3's own reading. None when none is sure to."""
-    left = config.get("left", 10)
+    left, now = config.get("left", 10), now or time.time()
     try:
         accounts = json.loads(runner([shutil.which("t3") or "/opt/homebrew/bin/t3", "usage", "limits"]))["accounts"]
         limits = {a["id"].rpartition(":")[2]: a.get("limits") or {} for a in accounts}
         for model in config.get("models") or []:
             mine = limits.get(model["instance"]) or {}
             windows = [w for w in mine.get("windows") or [] if w.get("kind") in ("session", "weekly")]
-            fresh = (now or time.time()) - (seconds(mine.get("checkedAt")) or 0) < USAGE_AGE
-            if windows and fresh and all(w["remainingPercent"] >= left for w in windows):
+            fresh = now - (seconds(mine.get("checkedAt")) or 0) < USAGE_AGE
+            # A limit that has reset since the reading is full again, whatever the reading says.
+            if windows and fresh and all(w["remainingPercent"] >= left or (seconds(w.get("resetsAt")) or now + 1) <= now
+                                         for w in windows):
                 return {"instanceId": model["instance"], "model": model["model"],
                         "options": [{"id": k, "value": v} for k, v in (model.get("options") or {}).items()]}
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
