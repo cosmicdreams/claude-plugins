@@ -3,6 +3,7 @@
 
 Subcommands:
   setup    install the local NATS server, its stream and key-value bucket (macOS)
+  update   refresh the installed Loops files and restart the services that run them (macOS)
   streams  create the event streams, or lengthen an older one, without touching anything else
   emit     publish one event
   import   read what already exists (worktrees, test-lab receipts, GitHub) and publish new events
@@ -1136,7 +1137,7 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?>
 <key>ProgramArguments</key><array>{args}</array>
 <key>RunAtLoad</key><true/>
 <key>EnvironmentVariables</key><dict><key>PATH</key><string>{path}</string></dict>
-{keep}
+<key>KeepAlive</key><true/>
 <key>StandardOutPath</key><string>{log}</string>
 <key>StandardErrorPath</key><string>{log}</string>
 </dict></plist>
@@ -1199,22 +1200,14 @@ def setup(args):
     streams()
     if nats("kv", "info", BUCKET, check=False).returncode:
         nats("kv", "add", BUCKET, "--history", "1")
-    # Agents run a stable copy, not the checkout setup ran from.
-    for rel in ("scripts/loops.py", "scripts/ticket_gate.py", "templates/loops.json", *("dashboard/" + n for n, _ in DASH_FILES.values())):
-        (INSTALL / rel).parent.mkdir(parents=True, exist_ok=True)
-        if (PLUGIN / rel).resolve() != (INSTALL / rel).resolve():
-            shutil.copyfile(PLUGIN / rel, INSTALL / rel)
+    install_workflows()
+    retire_sense_agent()
+    dashboard_token()
     stable = str(INSTALL / "scripts/loops.py")
+    agent(DASH_LABEL, [sys.executable, "-I", stable, "dashboard"], STATE / "dashboard.log")
     gate = steps_config().get("gate") or {}
     if gate.get("decider"):
         agent(GATE_LABEL, [sys.executable, "-I", stable, "serve-gate"], STATE / "gate.log")
-    dashboard_token()
-    agent(DASH_LABEL, [sys.executable, "-I", stable, "dashboard"], STATE / "dashboard.log")
-    sense = steps_config().get("sense")
-    if sense:
-        agent(SENSE_LABEL, [sys.executable, "-I", stable, "sense"], STATE / "sense.log",
-              interval=int(sense.get("every_seconds", 300)))
-    install_workflows()
     print(json.dumps({"ok": True, "server": "nats://127.0.0.1:%d" % PORT, "stream": STREAM, "bucket": BUCKET,
                       "config": str(CONFIG / "loops.json"), "gate_service": bool(gate.get("decider")),
                       "gate_mode": gate.get("mode", "local")}))
@@ -1224,12 +1217,12 @@ T3_WORKFLOWS = Path(os.environ.get("T3_WORKFLOWS", HOME / ".t3/workflows"))
 
 
 def install_workflows(args=None):
-    """Copy the plugin's T3 Workflows into T3's folder, pointed at the stable loops.py. T3 reloads them itself."""
+    """Refresh the installed files and publish the workflows pointed at the stable loops.py."""
+    if PLUGIN.resolve() != INSTALL.resolve():
+        for name in ("scripts", "dashboard", "templates", "workflows"):
+            shutil.copytree(PLUGIN / name, INSTALL / name, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
     stable = INSTALL / "scripts/loops.py"
-    if (PLUGIN / "scripts/loops.py").resolve() != stable.resolve():
-        stable.parent.mkdir(parents=True, exist_ok=True)
-        for name in ("loops.py", "ticket_gate.py"):
-            shutil.copyfile(PLUGIN / "scripts" / name, stable.with_name(name))
     T3_WORKFLOWS.mkdir(parents=True, exist_ok=True)
     names = []
     for source in sorted((PLUGIN / "workflows").glob("*.ts")):
@@ -1243,22 +1236,54 @@ def install_workflows(args=None):
     print(json.dumps({"workflows": names, "folder": str(T3_WORKFLOWS)}))
 
 
+def retire_sense_agent():
+    """The loops-sense workflow does this job; an agent left by an older setup would sense everything twice."""
+    stop_agent(SENSE_LABEL)
+    (HOME / "Library/LaunchAgents" / (SENSE_LABEL + ".plist")).unlink(missing_ok=True)
+
+
+def update(args):
+    """Refresh an existing install. Its services are only restarted: security software distrusts rewritten launchd files."""
+    require(platform.system() == "Darwin", "update supports macOS")
+    require(PLUGIN.resolve() != INSTALL.resolve(), "this is the installed copy; run update from the Loops plugin folder")
+    require(loaded(DASH_LABEL), "the Loops dashboard service is not running; run setup instead")
+    install_workflows()
+    retire_sense_agent()
+    restarted = [label for label in (DASH_LABEL, GATE_LABEL) if loaded(label)]
+    for label in restarted:
+        subprocess.run(["launchctl", "kickstart", "-k", service(label)], capture_output=True, check=True)
+    print(json.dumps({"ok": True, "installed": str(INSTALL), "restarted": restarted}))
+
+
 def xml(text):
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def agent(label, argv, log, interval=None):
-    """Install or restart one launchd agent: kept alive, or run every `interval` seconds."""
+def service(label):
+    return "gui/%d/%s" % (os.getuid(), label)
+
+
+def loaded(label):
+    return subprocess.run(["launchctl", "print", service(label)], capture_output=True).returncode == 0
+
+
+def stop_agent(label):
+    if not loaded(label):
+        return False
+    subprocess.run(["launchctl", "bootout", service(label)], capture_output=True, check=True)
+    return True
+
+
+def agent(label, argv, log):
+    """Install or restart one launchd agent."""
     plist = HOME / "Library/LaunchAgents" / (label + ".plist")
     plist.parent.mkdir(parents=True, exist_ok=True)
-    keep = "<key>StartInterval</key><integer>%d</integer>" % interval if interval else "<key>KeepAlive</key><true/>"
     tools = [shutil.which(t) for t in ("nats", "agent-slack", "node", "ddev", "docker", "gh", "git")]
     dirs = list(dict.fromkeys([str(Path(t).parent) for t in tools if t] + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]))
-    plist.write_text(PLIST.format(label=label, log=xml(log), keep=keep, path=xml(":".join(dirs)),
+    plist.write_text(PLIST.format(label=label, log=xml(log), path=xml(":".join(dirs)),
                                   args="".join("<string>" + xml(a) + "</string>" for a in argv)))
     domain = "gui/%d" % os.getuid()
-    if subprocess.run(["launchctl", "print", domain + "/" + label], capture_output=True).returncode == 0:
-        subprocess.run(["launchctl", "bootout", domain + "/" + label], capture_output=True)
+    if stop_agent(label):
         time.sleep(0.5)
     subprocess.run(["launchctl", "bootstrap", domain, str(plist)], check=True)
 
@@ -2511,6 +2536,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("setup")
+    sub.add_parser("update")
     sub.add_parser("streams", help="create or lengthen the event streams, and nothing else")
     sub.add_parser("install-workflows")
     emit = sub.add_parser("emit")
@@ -2558,7 +2584,7 @@ def main(argv=None):
     sense.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     try:
-        {"setup": setup, "week": cmd_week, "rework": cmd_rework, "pickup": cmd_pickup, "remind": cmd_remind,
+        {"setup": setup, "update": update, "week": cmd_week, "rework": cmd_rework, "pickup": cmd_pickup, "remind": cmd_remind,
          "notify": lambda a: notify(a.title, a.text, unit=a.unit), "streams": cmd_streams, "install-workflows": install_workflows, "outer": cmd_outer, "emit": cmd_emit, "import": cmd_import,
          "status": cmd_status, "show": cmd_show, "serve-gate": cmd_serve_gate, "sense": cmd_sense,
          "dashboard": cmd_dashboard}[args.cmd](args)

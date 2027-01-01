@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.4
+
+- `loops.py update` refreshes everything in the installed copy (scripts, dashboard, templates, workflows) and restarts the services that run it. `install-workflows` copies the same files without restarting anything.
+- Setup no longer installs the launchd sensing agent, and removes one left by an older version. The `loops-sense` workflow is the only scheduler.
+
 ## 0.7.3
 
 - An account whose limit has reset since T3 last read it counts as having allowance again, so pick-up no longer skips it.

@@ -571,6 +571,77 @@ class ImporterTests(unittest.TestCase):
             self.assertEqual([e for e in events if e["type"] == "head.observed"], [])
 
 
+class UpdateTests(unittest.TestCase):
+    """`update` and `setup` against a made-up home folder and a made-up launchctl."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.agents = self.home / "Library/LaunchAgents"
+        self.agents.mkdir(parents=True)
+        self.running = {loops.DASH_LABEL, loops.GATE_LABEL, loops.SENSE_LABEL}
+        for label in self.running:
+            (self.agents / (label + ".plist")).write_text("as it was")
+        self.calls = []
+        for name, value in {"HOME": self.home, "INSTALL": self.home / "share", "T3_WORKFLOWS": self.home / "t3",
+                            "STATE": self.home / "state", "CONFIG": self.home / "config",
+                            "DASH_TOKEN": self.home / "config/dashboard.token"}.items():
+            self.enterContext(mock.patch.object(loops, name, value))
+        self.enterContext(mock.patch.object(loops.subprocess, "run", self.launchctl))
+        self.enterContext(mock.patch.object(loops.platform, "system", return_value="Darwin"))
+        self.said = self.enterContext(mock.patch("builtins.print"))
+
+    def launchctl(self, argv, **_):
+        verb, label = argv[1], Path(argv[-1]).name.removesuffix(".plist")
+        if verb != "print":
+            self.calls.append((verb, label))
+        known = label in self.running
+        if verb == "bootout":
+            self.running.discard(label)
+        elif verb == "bootstrap":
+            self.running.add(label)
+        return subprocess.CompletedProcess(argv, 0 if known or verb == "bootstrap" else 113, "", "")
+
+    def assert_installed_copy_matches(self):
+        for name in ("scripts", "dashboard", "templates", "workflows"):
+            for source in (loops.PLUGIN / name).rglob("*"):
+                if source.is_file() and "__pycache__" not in source.parts:
+                    self.assertEqual((loops.INSTALL / source.relative_to(loops.PLUGIN)).read_bytes(), source.read_bytes(), source)
+
+    def test_update_copies_everything_and_only_restarts_services(self):
+        (loops.INSTALL / "dashboard").mkdir(parents=True)
+        (loops.INSTALL / "dashboard/index.html").write_text("an older version")
+        loops.update(None)
+        self.assert_installed_copy_matches()
+        self.assertEqual(self.calls, [("bootout", loops.SENSE_LABEL), ("kickstart", loops.DASH_LABEL), ("kickstart", loops.GATE_LABEL)])
+        self.assertEqual({p.stem: p.read_text() for p in self.agents.iterdir()},
+                         {loops.DASH_LABEL: "as it was", loops.GATE_LABEL: "as it was"})
+
+    def test_update_refuses_the_installed_copy_and_a_missing_install(self):
+        with mock.patch.object(loops, "INSTALL", loops.PLUGIN), self.assertRaisesRegex(loops.LoopsError, "installed copy"):
+            loops.update(None)
+        self.running.clear()
+        with self.assertRaisesRegex(loops.LoopsError, "run setup"):
+            loops.update(None)
+        self.assertFalse(loops.INSTALL.exists())
+        self.assertEqual(self.calls, [])
+
+    def test_setup_leaves_one_sensing_scheduler(self):
+        config = dict(json.loads((loops.PLUGIN / "templates/loops.json").read_text()), sense={"ddev": True})
+        loops.CONFIG.mkdir()
+        (loops.CONFIG / "loops.json").write_text(json.dumps(config))
+        done = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(loops, "nats", return_value=done), mock.patch.object(loops, "streams"), \
+                mock.patch.object(loops.shutil, "which", return_value="/bin/ls"), mock.patch.object(loops.time, "sleep"):
+            loops.setup(None)
+        self.assert_installed_copy_matches()
+        self.assertNotIn(loops.SENSE_LABEL, self.running)
+        self.assertFalse((self.agents / (loops.SENSE_LABEL + ".plist")).exists())
+        self.assertIn(loops.DASH_LABEL, self.running)
+        self.assertTrue((loops.T3_WORKFLOWS / "loops-sense.ts").exists())
+
+
 class SourceHealthTests(unittest.TestCase):
     """4.1: a quiet source and a broken one never look the same."""
 
