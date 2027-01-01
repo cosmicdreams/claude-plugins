@@ -7,16 +7,18 @@ import { findStop, historyMissing, laps, replayFrames, stopOutcome, unitState } 
 const $ = (id) => document.getElementById(id);
 const svg = $("rings");
 const atoms = new Map();
+const ISSUE_KEYS = "Enter opens the issue. Space selects the item.";
 const HIDDEN_KEY = "loops.hidden";
 const FILTER_KEY = "loops.filter"; // projects the list is narrowed to; the rings ignore it
 let state = null;
 let picked = refFromHash(location.hash); // the address names the picked unit, so it can be shared
+let pendingPick = null; // let a double-click finish before selecting moves its target
 let pickedStop = null; // the id of an event in the picked stop, so new events cannot move the pick
 let replay = null;  // the running replay, if any
 let playing = null; // the stop the replay is at: { lap, stop }
 let hidden = new Set(JSON.parse(localStorage.getItem(HIDDEN_KEY) || "[]"));
 let filtered = JSON.parse(localStorage.getItem(FILTER_KEY) || "[]");
-let listing = null;  // a step's units shown in the sidebar: { title, ids }
+let listing = history.state?.listing ?? null;  // a step's units shown in the sidebar: { title, ids }
 let connected = false;
 let shownFor = null; // the unit whose path was last scrolled to its current stop
 
@@ -74,11 +76,31 @@ const projectOf = (slug) => state.projects.find((p) => p.slug === slug);
 const nameOf = (slug) => state.settings?.names?.[slug] || projectOf(slug)?.name || slug || "";
 const usesJira = (slug) => Boolean(projectOf(slug)?.jira);
 
-/** The key, a warning when a Jira project has none, or nothing for projects without Jira. */
-function keyLabel(key, project) {
-  if (key) return h("span", { class: "key", text: key });
-  if (usesJira(project)) return h("span", { class: "nokey", text: "No Jira issue" });
-  return null;
+function issueUrl(u) {
+  const recorded = safeUrl(u.issue_url);
+  if (recorded) return recorded;
+  const key = u.key || "";
+  const github = /^([\w-]+)?#(\d+)$/.exec(key);
+  if (github) {
+    const repo = projectOf(github[1] || u.project)?.repo;
+    return /^[\w.-]+\/[\w.-]+$/.test(repo || "") ? `https://github.com/${repo}/issues/${github[2]}` : null;
+  }
+  const base = safeUrl(state.settings?.jira_base);
+  return /^[A-Z]/.test(key) && base ? base + encodeURIComponent(key) : null;
+}
+
+function keyLabel(u, link = false) {
+  const url = link && issueUrl(u);
+  if (url) return h("a", { class: "key", href: url, target: "_blank", rel: "noopener noreferrer", text: u.key || "Issue" });
+  return u.key ? h("span", { class: "key", text: u.key }) : h("span", { class: "nokey", text: "No issue" });
+}
+
+function openIssue(id) {
+  const u = state.units.find((x) => x.unit === id);
+  const url = u && issueUrl(u);
+  if (!url) return false;
+  window.open(url, "_blank", "noopener,noreferrer");
+  return true;
 }
 
 // ---------- what is shown ----------
@@ -98,6 +120,11 @@ function visibleUnits() {
 
 function render() {
   if (!state) return;
+  if (picked && !state.units.some((u) => u.unit === picked) && !state.error) {
+    picked = null;
+    pickedStop = null;
+    history.replaceState(history.state, "", location.pathname + location.search);
+  }
   const units = visibleUnits();
   const info = {};
   for (const g of RINGS) info[g.loop] = ringCounts(units, g.loop, state.steps);
@@ -133,8 +160,14 @@ function drawAtoms(units) {
       el("circle", { class: "core" }, g);
       el("circle", { class: "picked" }, g);
       el("circle", { class: "nokey" }, g);
-      g.addEventListener("click", (ev) => { ev.stopPropagation(); pick(g.dataset.unit); });
-      g.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(g.dataset.unit); } });
+      g.addEventListener("click", (ev) => { ev.stopPropagation(); clickUnit(ev, g.dataset.unit); });
+      g.addEventListener("dblclick", () => doubleClickUnit(g.dataset.unit));
+      g.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          if (ev.key !== "Enter" || !openIssue(g.dataset.unit)) pick(g.dataset.unit);
+        }
+      });
       g.addEventListener("pointerenter", (ev) => showTip(g.dataset.unit, ev));
       g.addEventListener("pointermove", (ev) => moveTip(ev));
       g.addEventListener("pointerleave", hideTip);
@@ -148,6 +181,7 @@ function drawAtoms(units) {
     g.classList.toggle("held", Boolean(u.held));
     g.classList.toggle("idle", unitState(u, state.steps[u.loop]?.[u.step]).kind === "idle");
     g.setAttribute("aria-label", `${u.key || nameOf(u.project)}: ${u.title || u.unit}`);
+    g.setAttribute("aria-description", issueUrl(u) ? ISSUE_KEYS : "");
     const color = projectColor(u.project);
     const [halo, core, ring, mark] = g.children;
     halo.setAttribute("r", spot.dot * 1.9);
@@ -225,9 +259,8 @@ function statusClass(text) {
 function drawDetails() {
   const panel = $("details");
   const u = picked && state.units.find((x) => x.unit === picked);
-  if (!u) { panel.hidden = true; picked = null; showInAddress(); return; }
+  if (!u) { panel.hidden = true; return; }
   panel.hidden = false;
-  showInAddress();
   const body = $("details-body");
   body.replaceChildren();
   if (u.next) {
@@ -236,10 +269,7 @@ function drawDetails() {
       link ? h("a", { class: "next-link", href: link, target: "_blank", rel: "noopener noreferrer", text: "Open the pull request or ticket" }) : null,
       u.next.command ? h("code", { class: "next-command", text: u.next.command }) : null));
   }
-  const base = safeUrl(state.settings?.jira_base);
-  const head = h("div", {});
-  if (/^[A-Z]/.test(u.key || "") && base) head.append(h("a", { class: "key", href: base + encodeURIComponent(u.key), target: "_blank", rel: "noopener noreferrer", text: u.key }));
-  else { const k = keyLabel(u.key, u.project); if (k) head.append(k); }
+  const head = h("div", {}, keyLabel(u, true));
   body.append(head, h("h3", { class: "title", text: u.title || u.unit }),
     h("p", { class: "ref" }, h("span", { text: "Reference " }), h("code", { text: u.unit, title: "Paste this to name the unit in a conversation" })));
 
@@ -448,11 +478,16 @@ function drawHeld(units) {
 function unitRow(u, note) {
   const dot = h("span", { class: "dot" });
   dot.style.background = projectColor(u.project);
-  const key = keyLabel(u.key, u.project) || h("span", { class: "key", text: nameOf(u.project) });
+  const key = keyLabel(u);
   const row = h("button", { type: "button", class: "unit-row" + (u.held ? " held" : "") }, dot,
     h("span", { class: "row-body" }, h("span", { class: "row-top" }, key, document.createTextNode(" "), h("span", { class: "title", text: u.title || u.unit })),
       h("span", { class: "row-why", text: note })));
-  row.addEventListener("click", () => pick(u.unit));
+  if (issueUrl(u)) row.setAttribute("aria-description", ISSUE_KEYS);
+  row.addEventListener("click", (ev) => clickUnit(ev, u.unit));
+  row.addEventListener("dblclick", () => doubleClickUnit(u.unit));
+  row.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && openIssue(u.unit)) ev.preventDefault();
+  });
   return h("li", {}, row);
 }
 
@@ -460,11 +495,16 @@ function openStep(loop, step, ids) {
   const units = visibleUnits();
   listing = { title: `${stepName(loop, step)} · ${loop === "inner" ? "Inner" : "Outer"} loop`,
               ids: ids || units.filter((u) => u.loop === loop && u.step === step).map((u) => u.unit) };
+  pushView();
   drawQueue(units);
   $("queue").querySelector("button")?.focus();
 }
 
-$("queue-back").addEventListener("click", () => { listing = null; drawQueue(visibleUnits()); });
+$("queue-back").addEventListener("click", () => {
+  listing = null;
+  pushView();
+  drawQueue(visibleUnits());
+});
 
 function drawQueue(units) {
   const list = $("queue"), rest = $("queue-rest"), others = $("queue-loops"), filter = $("queue-filter");
@@ -548,22 +588,50 @@ function moveTip(ev) {
 
 function hideTip() { tip.hidden = true; }
 
+function pushView() {
+  cancelPendingPick();
+  history.pushState({ listing }, "", location.pathname + location.search + unitHash(picked));
+}
+
+function cancelPendingPick() {
+  clearTimeout(pendingPick?.timer);
+  pendingPick = null;
+}
+
+function clickUnit(ev, id) {
+  if (pendingPick && pendingPick.id !== id) pick(pendingPick.id);
+  if (!ev.detail || !state.units.some((u) => u.unit === id && issueUrl(u))) {
+    pick(id);
+  } else if (ev.detail === 1 && picked !== id) {
+    cancelPendingPick();
+    pendingPick = { id, timer: setTimeout(() => pick(id), 500) };
+  }
+}
+
+function doubleClickUnit(id) {
+  if (openIssue(id)) pick(id);
+}
+
 function pick(id) {
+  cancelPendingPick();
+  if (picked === id || (id && !state.units.some((u) => u.unit === id))) return;
   stopReplay();
-  picked = picked === id ? null : id;
+  picked = id;
   pickedStop = null;
+  pushView();
   render();
 }
 
-svg.addEventListener("click", () => { if (picked) { picked = null; render(); } });
-addEventListener("hashchange", () => { const id = refFromHash(location.hash); if (id !== picked) pick(id); });
-
-/** Keep the picked unit in the address without adding a history entry per click. */
-function showInAddress() {
-  const want = unitHash(picked);
-  if (location.hash !== want) history.replaceState(null, "", location.pathname + location.search + want);
-}
-$("close-details").addEventListener("click", () => { picked = null; render(); });
+svg.addEventListener("click", () => pick(null));
+addEventListener("popstate", () => {
+  cancelPendingPick();
+  stopReplay();
+  picked = refFromHash(location.hash);
+  pickedStop = null;
+  listing = history.state?.listing ?? null;
+  render();
+});
+$("close-details").addEventListener("click", () => pick(null));
 
 // ---------- replay: the picked unit's dot travels its history again ----------
 
@@ -768,7 +836,7 @@ function connect() {
 
 // Replay keys: Space plays or pauses, arrows step while paused, Esc stops.
 document.addEventListener("keydown", (ev) => {
-  if (!picked || ev.target.closest?.("input, textarea, dialog, button")) return;
+  if (!picked || ev.defaultPrevented || ev.target.closest?.("input, textarea, dialog, button")) return;
   if (ev.key === " ") { ev.preventDefault(); if (!replay) playPath(); else $("replay-pause").click(); }
   else if (ev.key === "ArrowLeft" && replay?.paused) $("replay-back").click();
   else if (ev.key === "ArrowRight" && replay?.paused) $("replay-next").click();

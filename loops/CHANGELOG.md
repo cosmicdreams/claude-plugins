@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.7.0
+
+- The issue and the pull request are two separate links on each item, for GitHub and Jira. Double-clicking an item, or pressing Enter on it, opens its issue; an item with none says "No issue".
+- The browser's Back and Forward buttons move through the items and step lists you opened. Clicking a selected item no longer closes it; use the close button or the empty space in the rings.
+
 ## 0.6.0
 
 - The desktop widget and its app are gone, and so is `loops.py watch`. A new app named Loops sends the notifications under its own name, and a click opens the item in the dashboard. The old app must be removed by hand; see `macwidget/README.md`.

@@ -818,8 +818,11 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
             unit["passed"] = data.get("sha") or ""  # the commit that could be merged
         if data.get("title") and (etype.startswith("pr.") or not unit["title"]):
             unit["title"] = data["title"]
+        issue_url = data.get("url") if etype in ("ticket.created", "unit.linked") else None
+        if issue_url:
+            unit["issue_url"] = issue_url
         for name in ("branch", "pr", "url"):
-            if data.get(name):
+            if data.get(name) and not (name == "url" and issue_url and unit["refs"].get("pr")):
                 unit["refs"][name] = data[name]
         unit["source"] = event.get("source", "")
         unit["history"] = unit["history"] + [entry(event, data, step, loop, unit["refs"].get("branch", ""))]
@@ -1525,15 +1528,20 @@ def build_state(events=None):
                               "stale_after": s.get("stale_after", 3600), "enters_on": s.get("enters_on", [])}
                              for s in steps]
                       for loop, steps in config["loops"].items()}
-    enrolled = {p["slug"] for p in projects()}
+    enrolled_projects = {p["slug"]: p for p in projects()}
+    enrolled = set(enrolled_projects)
     names = dict({slug(k): k for k in load_json(WORKSHOP, {}).get("project_map", {})},
-                 **{p["slug"]: p["name"] for p in projects()})
+                 **{key: p["name"] for key, p in enrolled_projects.items()})
     jira = {slug(k) for k, v in load_json(WORKSHOP, {}).get("project_map", {}).items() if v.get("jira_prefixes")}
-    jira |= {p["slug"] for p in projects() if p["prefixes"]}
+    jira |= {key for key, p in enrolled_projects.items() if p["prefixes"]}
     for sub in config.get("subprojects") or []:
         names[slug(sub["slug"])] = sub.get("name") or sub["slug"]
         enrolled.add(slug(sub["slug"]))
     state["projects"] = listed_projects(names, enrolled, jira, state["units"])
+    for row in state["projects"]:
+        repo = enrolled_projects.get(row["slug"], {}).get("repo")
+        if repo:
+            row["repo"] = repo
     return state, config
 
 

@@ -6,6 +6,7 @@ Scenarios:
     attention  one held unit (ACME-42, with a full path) older than the latest events of 25 passing units
     crowd      a step with more held units than fit, so some sit behind "+N", and outer-loop signals waiting
     failing    one source failed, one ran and found nothing, and an event type no step claims
+    navigation GitHub and Jira issues, a pull request, and an item without an issue
 """
 import datetime as dt
 from pathlib import Path
@@ -64,18 +65,36 @@ def scenario(name):
                          branch="fix/ex-%d" % i, status="pass") for i in range(2)]
         signal = event(0, 1, "signal.received", "example:sig-1", project="example", title="Example signal", detail="error spike")
         return scenario("attention") + example + [signal]
+    if name == "navigation":
+        return acme_42() + [
+            event(0, 5, "ticket.created", "example#217", project="example", key="example#217", title="GitHub work",
+                  url="https://github.com/example/example/issues/217"),
+            event(1, 3, "pr.opened", "example:fix/217-work", project="example", branch="fix/217-work", pr=300,
+                  title="GitHub work", url="https://github.com/example/example/pull/300"),
+            event(0, 2, "quick.checked", "example:fix/other", project="example", title="Work without an issue",
+                  branch="fix/other", status="pass"),
+            event(0, 1, "unit.picked", "example:fix/218-work", project="example", key="#218",
+                  title="Work with a GitHub key only", branch="fix/218-work"),
+        ]
     raise SystemExit("unknown scenario " + name)
 
 
 def main():
     port, name = int(sys.argv[1]), sys.argv[2]
     events = scenario(name)
+    if name == "navigation":
+        loops.write_private(loops.WIDGET_SETTINGS, '{"jira_base": "https://jira.example.com"}')
+        loops.write_private(loops.TESTLAB_PROJECTS, '{"/demo/example": {"repo": "example/example"}}')
 
     def load():
         state, _ = loops.build_state(events)
-        state["projects"] = [{"slug": "acme", "name": "Acme", "inner": True, "jira": True}]
-        if name == "projects":
-            state["projects"].append({"slug": "example", "name": "Example", "inner": True, "jira": False})
+        acme = {"slug": "acme", "name": "Acme", "inner": True, "jira": True}
+        if name == "navigation":
+            state["projects"][0].update(acme)
+        else:
+            state["projects"] = [acme]
+            if name == "projects":
+                state["projects"].append({"slug": "example", "name": "Example", "inner": True, "jira": False})
         return state
 
     server = loops.make_dashboard(loops.Hub(load), "demo", loops.PLUGIN / "dashboard", port)
