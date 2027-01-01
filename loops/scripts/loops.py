@@ -481,6 +481,7 @@ DDEV_SOURCE = "mac/sense-ddev"
 DDEV_TTL = 7 * 86400
 ERROR_LINE = re.compile(r"PHP (?:Fatal|Parse) error|Uncaught |\bFATAL\b|\[(?:\w+:)?(?:error|crit|alert|emerg)\]", re.IGNORECASE)
 PHP_EXCEPTION = re.compile(r"\bUncaught .*", re.IGNORECASE)
+PHP_FATAL = re.compile(r"PHP (?:Fatal|Parse) error:.*", re.IGNORECASE)
 PHP_DEPRECATED = re.compile(r"\bPHP (?:User )?Deprecated:", re.IGNORECASE)
 PHP_STARTING = re.compile(r"\b(?:supervisord started with pid|spawned: 'php-fpm' with pid) \d+$")
 PHP_READY = re.compile(r"\bNOTICE: ready to handle connections$")
@@ -489,10 +490,10 @@ PHP_READY = re.compile(r"\bNOTICE: ready to handle connections$")
 def error_text(line):
     """The error itself. PHP and the web server each log the same one, with different words around it."""
     exception = PHP_EXCEPTION.search(line)
-    fatal = re.search(r"PHP (?:Fatal|Parse) error:.*", line, re.IGNORECASE)
+    fatal = PHP_FATAL.search(line)
     if exception or fatal:
         text = "PHP Fatal error: " + exception.group(0) if exception else fatal.group(0)
-        return re.split(r"\\n|\s+in /", re.sub(r"\s+", " ", text), maxsplit=1)[0].removesuffix("...").removesuffix("…")
+        return re.split(r"\\n|\s+(?:in|at) /", re.sub(r"\s+", " ", text), maxsplit=1)[0].removesuffix("...").removesuffix("…")
     return re.sub(r"^(?:\[[^\]]*\]\s*|\d\S*\s+)+", "", line).strip() or line
 
 
@@ -509,7 +510,8 @@ def ddev_log_errors(log, cutoff):
             ready = False
         elif PHP_READY.search(line):
             ready = True
-        elif ready and ERROR_LINE.search(line) and not PHP_DEPRECATED.search(line):
+        elif ready and ERROR_LINE.search(line) and (
+                not PHP_DEPRECATED.search(line) or PHP_FATAL.search(line) or PHP_EXCEPTION.search(line)):
             when = moment({"time": stamp})
             if when > cutoff:
                 yield when, error_text(line)[:300]
@@ -805,7 +807,7 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
     accepted = []  # what the rings used, so Recent never disagrees with them
     dismissed = []  # the detector of each signal a diagnosis dismissed
     health_findings, health_dismissed, health_runs = {}, set(), {}
-    ddev_seen = {}
+    ddev_seen, ddev_dismissed = {}, set()
     heads = {}  # (project, branch) -> the latest head observation, by when the tree was read (Rule 2.1)
     for event in sorted(events, key=lambda e: (moment(e), e.get("id", ""))):
         etype, subject, data = event.get("type"), event.get("subject"), event.get("data") or {}
@@ -821,9 +823,13 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
         run, raw_subject = health_runs.get((project, subject)), health_subject(project, subject)
         subject = resolve(event)
         if etype == "signal.received" and event.get("source") == DDEV_SOURCE:
+            quiet = moment(event) - ddev_seen.get(subject, 0) >= DDEV_TTL
             ddev_seen[subject] = moment(event)
-            if subject in units:
-                continue  # recurrence refreshes the finding without moving its workflow
+            if subject in units or (subject in ddev_dismissed and not quiet):
+                continue  # recurrence refreshes the finding without moving its workflow or undoing a dismissal
+            ddev_dismissed.discard(subject)
+        if etype == "signal.dismissed" and subject in ddev_seen:
+            ddev_dismissed.add(subject)
         if etype == "signal.dismissed" and run and data.get("detail") != "you dismissed it" \
                 and (units.get(subject) or {}).get("health_ref") != run:
             continue  # Loops closed that night's finding because a newer night had the same failure
@@ -970,7 +976,7 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
         units.pop(subject)
     ddev_cutoff = (now or time.time()) - DDEV_TTL
     for subject in [k for k, u in units.items() if u["loop"] == "outer" and not u["key"]
-                    and u.get("origin_source") == DDEV_SOURCE and ddev_seen[k] <= ddev_cutoff]:
+                    and u.get("origin_source") == DDEV_SOURCE and ddev_seen.get(k, 0) <= ddev_cutoff]:
         units.pop(subject)
     outer = [s["id"] for s in config["loops"]["outer"]]
     for unit in units.values():

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.2
+
+- Errors in a DDEV site's web log: starting or restarting the site adds no findings, deprecations are ignored, and an exception logged several ways is one finding. A log line is read once. A finding leaves after seven days without a new occurrence, and a dismissed one stays away until the error has been quiet that long.
+
 ## 0.7.1
 
 - A nightly failure that repeats stays one finding and keeps the date it started. Dismissing it lasts until other checks fail on that branch, and a passing run closes it.

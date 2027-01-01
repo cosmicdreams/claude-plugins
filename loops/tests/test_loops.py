@@ -868,6 +868,30 @@ class SenseTests(unittest.TestCase):
             (now - 1, "[error] " + error[:45]),
         ])), 1)
 
+    def test_ddev_drupal_exception_logged_three_ways_is_one_finding(self):
+        now = 1800000000
+        said = "PHP message: Uncaught PHP Exception RuntimeException: \"synthetic failure\" at /var/www/html/x.php line 152"
+        rest = "\" while reading response header from upstream, request: \"GET /a HTTP/1.1\""
+        self.assertEqual([e["data"]["detail"] for e in self.ddev_signals([
+            (now - 3, "NOTICE: " + said),
+            (now - 2, "2027/01/15 07:59:58 [error] 9#9: *12 FastCGI sent in stderr: \"" + said + rest),
+            (now - 1, "2027/01/15 07:59:59 [error] 9#9: *14 FastCGI sent in stderr: \"" + said + said + rest),
+        ])], ["PHP Fatal error: Uncaught PHP Exception RuntimeException: \"synthetic failure\""])
+
+    def test_ddev_fatal_error_beside_a_deprecation_is_kept(self):
+        now = 1800000000
+        self.assertEqual(len(self.ddev_signals([
+            (now - 1, "[proxy_fcgi:error] PHP message: PHP Deprecated: notice; PHP message: PHP Fatal error: synthetic")])), 1)
+
+    def test_ddev_dismissal_lasts_until_seven_quiet_days(self):
+        start, day = 1800000000, 86400
+        def seen(when):
+            return loops.make_event("signal.received", "ddev:example:one", "example", {"title": "x"}, loops.DDEV_SOURCE, when)
+        events = [seen(start), ev("signal.dismissed", "ddev:example:one", start + 1), seen(start + 300), seen(start + 6 * day)]
+        self.assertEqual(loops.reduce(events, CONFIG, start + 6 * day)["units"], [])
+        events.append(seen(start + 13 * day))
+        self.assertEqual(len(loops.reduce(events, CONFIG, start + 13 * day)["units"]), 1)
+
     def test_ddev_expires_seven_days_after_the_latest_new_line(self):
         start, week = 1800000000, 7 * 86400
         error = "PHP Fatal error: Uncaught RuntimeException: synthetic failure"
