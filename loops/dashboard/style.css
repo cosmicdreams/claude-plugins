@@ -96,7 +96,7 @@ body.picked .rings { max-height: 38vh; }
 .evidence summary { cursor: pointer; color: var(--soft); font-size: 12px; }
 .replay-keys { margin-left: auto; }
 /* At laptop width the facts card takes the queue's place while a unit is picked. */
-@media (max-width: 1799px) { body.picked #queue-panel { display: none; } }
+@media (max-width: 1799px) { body.picked #queue-panel:not(:has(#queue-back:not([hidden]))) { display: none; } }
 
 /* rings */
 .sector { stroke-width: 1.5; }

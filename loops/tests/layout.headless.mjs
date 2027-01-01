@@ -185,6 +185,109 @@ try {
     await page.close();
     projects.stop();
   }
+  // #224: separate destinations, native item activation, and reversible dashboard navigation.
+  {
+    const navigation = await serve("navigation");
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.context().route(/https:\/\/(github\.com|jira\.example\.com)\//, (route) => route.fulfill({ body: "Demo issue" }));
+    await page.addInitScript(() => {
+      window.EventSource = class extends EventSource {
+        constructor(url) {
+          super(url);
+          window.demoSource = this;
+          this.addEventListener("state", (event) => { window.demoSnapshot = JSON.parse(event.data); }, { once: true });
+        }
+      };
+    });
+    await page.clock.install();
+    await page.goto(navigation.url);
+    await page.waitForSelector(".live.live");
+    const github = "https://github.com/example/example/issues/217";
+    const jira = "https://jira.example.com/browse/ACME-42";
+    const dot = (id) => page.locator(`.atom[data-unit="${id}"]`);
+    const picked = () => page.locator("#details .ref code").textContent();
+    const length = () => page.evaluate(() => history.length);
+    const opens = async (action, url, what) => {
+      const [popup] = await Promise.all([page.waitForEvent("popup", { timeout: 3000 }), action()]);
+      await popup.waitForURL(url);
+      check(popup.url() === url, what);
+      await popup.close();
+    };
+
+    await opens(() => dot("ACME-42").press("Enter"), jira, "Enter on a ring item opens the issue");
+    await opens(() => dot("ACME-42").locator(".core").dblclick(), jira, "double-clicking an unselected ring item opens its issue");
+    await page.click("#close-details");
+    await page.click("#queue-loops-title");
+    const row = page.locator("#queue-loops-list .unit-row").filter({ hasText: "GitHub work" });
+    await opens(() => row.press("Enter"), github, "Enter on a list item opens the issue");
+    const beforeDoubleClick = await length();
+    await opens(() => row.dblclick(), github, "double-clicking an unselected list item opens its issue");
+    check(await picked() === "example#217" && await length() === beforeDoubleClick + 1, "a list double-click selects once");
+    await page.click("#close-details");
+
+    await dot("#218").press("Space");
+    check(await page.locator("#details a.key").getAttribute("href") === "https://github.com/example/example/issues/218",
+          "a bare GitHub key uses the enrolled repository");
+    await page.click("#close-details");
+
+    const initial = await length();
+    await dot("example#217").locator(".core").click();
+    await page.waitForURL(/#unit=example%23217$/);
+    check(await page.locator("#details a.key").getAttribute("href") === github &&
+          await page.locator("#details dd a").getAttribute("href") === "https://github.com/example/example/pull/300",
+          "GitHub details link independently to the issue and pull request");
+    await opens(() => page.locator("#details a.key").press("Enter"), github, "the issue key opens by keyboard");
+    await dot("ACME-42").locator(".core").click();
+    await page.waitForURL(/#unit=ACME-42$/);
+    check(await page.locator("#details a.key").getAttribute("href") === jira, "the Jira key links to Jira");
+    await dot("example:fix/other").locator(".core").click();
+    check(await page.locator("#details .nokey").textContent() === "No issue", "the details say No issue");
+    check(await length() === initial + 3, "each item selection adds exactly one entry");
+    await page.goBack();
+    await page.goBack();
+    check(await picked() === "example#217", "Back twice returns to the first item");
+    await page.goForward();
+    check(await picked() === "ACME-42", "Forward returns to the second item");
+
+    await page.click("#close-details");
+    check(await page.locator("#details").isHidden() && await length() === initial + 3, "closing details adds one entry and discards the forward entry");
+    await page.goBack();
+    check(await picked() === "ACME-42", "Back restores closed details");
+    await page.goForward();
+    check(await page.locator("#details").isHidden(), "Forward closes the details again");
+
+    const step = page.locator(".step-label.openable").first();
+    await step.press("Enter");
+    const stepTitle = await page.locator("#queue-title").textContent();
+    check(stepTitle !== "Needs you" && await length() === initial + 4, "opening a step list adds one entry");
+    await page.goBack();
+    check(await page.locator("#queue-title").textContent() === "Needs you", "Back closes the step list");
+    await page.goForward();
+    check(await page.locator("#queue-title").textContent() === stepTitle, "Forward restores the step list");
+
+    await dot("ACME-42").press("Space");
+    check(await page.locator("#queue-back").isVisible(), "a step list stays available with details open at laptop width");
+    const beforeUpdates = await length();
+    await page.click("#replay");
+    await page.clock.fastForward("01:00:00");
+    await page.evaluate(() => {
+      for (let minute = 1; minute <= 60; minute++) {
+        demoSnapshot.generated = new Date(Date.now() - (60 - minute) * 60000).toISOString();
+        demoSource.dispatchEvent(new MessageEvent("state", { data: JSON.stringify(demoSnapshot) }));
+      }
+    });
+    check(await length() === beforeUpdates && await picked() === "ACME-42" &&
+          await page.locator("#live").evaluate((n) => n.classList.contains("live")),
+          "replay and an hour of simulated live snapshots add no entries");
+    await page.evaluate(() => {
+      demoSnapshot.units = demoSnapshot.units.filter((u) => u.unit !== "ACME-42");
+      demoSource.dispatchEvent(new MessageEvent("state", { data: JSON.stringify(demoSnapshot) }));
+    });
+    check(await length() === beforeUpdates && await page.locator("#details").isHidden() && !new URL(page.url()).hash,
+          "a departing item clears its selection without adding an entry");
+    await page.close();
+    navigation.stop();
+  }
   // 4.1 and 4.3: a failed source turns the badge and its chip red; a quiet one reads "0 found"; unplaced types show
   {
     const failing = await serve("failing");
