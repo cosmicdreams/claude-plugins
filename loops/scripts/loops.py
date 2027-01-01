@@ -606,19 +606,31 @@ def outdated(report, folder=None, now=None):
     return "a newer run covers this branch" if any(w > when for w in same) else ""
 
 
-def import_health(project, since, folder=TESTLAB_HEALTH):
-    """Scheduled loop health runs that found failing, flaky or drifted checks, while they are still news."""
+def failing_checks(data):
+    return sorted({c["name"] for c in data.get("checks") or []
+                   if any(s != "PASS" for s in c.get("statuses") or [])})
+
+
+def import_health(project, since, folder=TESTLAB_HEALTH, legacy_refs=()):
+    """Publish fresh nightly observations and identify already imported legacy reports."""
+    cutoff = max(since, time.time() - FRESH_DAYS * 86400)
     events = []
     for report, when, data in health_reports(folder):
-        if when < since or data.get("healthy") is not False or data.get("workspace") != project["workspace"]:
+        branch, healthy = data.get("base"), data.get("healthy")
+        ref = str(report.parent)
+        if data.get("workspace") != project["workspace"] or not branch or not isinstance(healthy, bool):
             continue
-        if outdated(report, folder):
+        if when < cutoff and ref not in legacy_refs:
             continue
-        bad = [c["name"] for c in data.get("checks") or [] if any(s != "PASS" for s in c.get("statuses") or [])]
-        events.append(make_event("signal.received", "health:%s:%s" % (project["slug"], report.parent.name), project["slug"],
-                                 {"title": "Loop health on %s: %d checks not passing" % (data.get("base"), len(bad)),
-                                  "detail": ", ".join(bad)[:300], "ref": str(report.parent), "via": "health"},
-                                 "mac/sense-health", when))
+        bad = [] if healthy else failing_checks(data)
+        fingerprint = hashlib.sha256(json.dumps([branch, bad]).encode()).hexdigest()[:24]
+        name = project["slug"]
+        title = ("Loop health on %s: passing" % branch if healthy else
+                 "Loop health on %s: %d checks not passing" % (branch, len(bad)))
+        events.append(make_event("health.passed" if healthy else "signal.received", "health:%s:%s" % (name, fingerprint),
+                                 name, {"title": title, "detail": ", ".join(bad)[:300], "ref": ref,
+                                        "via": "health", "health_branch": branch},
+                                 HEALTH_SOURCE, when))
     return events
 
 
@@ -706,6 +718,20 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
     where = placement(config)
     events = one_proof_per_receipt(carve(events, config))
     seen, units, unplaced = set(), {}, {}
+    # A fresh observation can identify an earlier signal whose subject was its run directory.
+    health_refs = {(d.get("project"), d.get("ref")): e["subject"] for e in events
+                   if (d := e.get("data") or {}).get("health_branch") and e.get("source") == HEALTH_SOURCE}
+    health_aliases = {}
+    for event in events:
+        data = event.get("data") or {}
+        if event.get("type") == "signal.received" and event.get("source") == HEALTH_SOURCE and not data.get("health_branch"):
+            key = data.get("project"), data.get("ref")
+            if key in health_refs:
+                health_aliases[(key[0], event["subject"])] = health_refs[key]
+
+    def health_subject(project, subject):
+        return health_aliases.get((project, subject), subject)
+
     # Hooks know the branch, not the Jira key: send their events to the unit the key names.
     canon = {(d.get("project"), d.get("branch")): d["key"]
              for d in ((e.get("data") or {}) for e in events) if d.get("key") and d.get("branch")}
@@ -714,14 +740,15 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
         data = event.get("data") or {}
         if data.get("key"):
             if data.get("signal"):
-                canon[(data.get("project"), "signal:" + data["signal"])] = data["key"]
+                canon[(data.get("project"), "signal:" + health_subject(data.get("project"), data["signal"]))] = data["key"]
             if event.get("type") in ("ticket.created", "unit.linked", "unit.prioritized"):
-                canon[(data.get("project"), "signal:" + str(event.get("subject")))] = data["key"]
+                canon[(data.get("project"), "signal:" + str(health_subject(data.get("project"), event.get("subject"))))] = data["key"]
                 canon[(data.get("project"), "issue:" + data["key"].rpartition("#")[2])] = data["key"]
 
     def resolve(event):
         data = event.get("data") or {}
-        project, subject = data.get("project"), event.get("subject")
+        project = data.get("project")
+        subject = health_subject(project, event.get("subject"))
         number = re.match(r"[a-z]+/(\d+)\b", data.get("branch") or "")  # fix/181-title: the branch names its issue
         return (canon.get((project, data.get("branch"))) if data.get("branch") else None) \
             or canon.get((project, "signal:" + str(subject))) \
@@ -730,6 +757,7 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
 
     accepted = []  # what the rings used, so Recent never disagrees with them
     dismissed = []  # the detector of each signal a diagnosis dismissed
+    health_findings, health_dismissed = {}, set()
     heads = {}  # (project, branch) -> the latest head observation, by when the tree was read (Rule 2.1)
     for event in sorted(events, key=lambda e: (moment(e), e.get("id", ""))):
         etype, subject, data = event.get("type"), event.get("subject"), event.get("data") or {}
@@ -738,7 +766,31 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
         if event.get("id") in seen or same in seen:
             continue
         seen.update((event.get("id"), same))
+        project = data.get("project")
+        if etype == "signal.received" and (project, subject) in health_aliases:
+            continue  # the observation for this same report replaces the legacy event
+        raw_subject = health_subject(project, subject)
         subject = resolve(event)
+        if event.get("source") == HEALTH_SOURCE and data.get("health_branch"):
+            # Tracking the current fingerprint per branch also bounds how long a dismissal applies.
+            branch = project, data["health_branch"]
+            previous = health_findings.get(branch)
+            if previous and (etype == "health.passed" or previous != raw_subject):
+                closed = units.pop(previous, None)  # a finding that became a ticket has its own unit key
+                health_dismissed.discard(previous)
+                if closed and etype == "health.passed":
+                    accepted.append((event, previous))
+            if etype == "health.passed":
+                health_findings.pop(branch, None)
+                continue
+            health_findings[branch] = raw_subject
+            if raw_subject in health_dismissed:
+                continue
+            if unit := units.get(subject):
+                if unit["loop"] == "outer" and not unit["key"]:
+                    unit.update(health_ref=data["ref"], active=event.get("time"))
+                    accepted.append((event, subject))
+                continue
         looked = observed_head(event)
         if looked:
             place = (data.get("project"), data["branch"])
@@ -759,6 +811,8 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
                 gone = units.pop(subject, None)  # only a close of the same branch ends the unit
                 if gone and etype == "signal.dismissed":
                     dismissed.append(gone.get("origin_source") or gone.get("source") or "")
+                    if gone.get("health_ref") and data.get("detail") == "you dismissed it":
+                        health_dismissed.add(raw_subject)
             continue
         if etype not in where:
             unplaced[etype] = unplaced.get(etype, 0) + 1
@@ -808,6 +862,8 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
                 holds.pop(reason or etype, None)
         unit.update(loop=loop, step=step, held=bool(holds), detail=data.get("detail", ""),
                     active=event.get("time"), last=etype)
+        if etype == "signal.received" and data.get("health_branch"):
+            unit["health_ref"] = data["ref"]
         unit["key"] = data.get("key") or unit["key"]
         if etype == "signal.received" and not unit.get("origin_source"):
             unit["origin_source"] = event.get("source", "")  # the detector that found it, kept for its counts
@@ -1188,7 +1244,7 @@ def outer_units(state):
     out = []
     for unit in state["units"]:
         if unit.get("need") in ("diagnose", "decide"):
-            ref = next((h.get("ref") for h in unit["history"] if h["type"] == "signal.received"), "")
+            ref = unit.get("health_ref") or next((h.get("ref") for h in unit["history"] if h["type"] == "signal.received"), "")
             out.append({"subject": unit["unit"], "need": unit["need"], "project": unit["project"],
                         "title": unit.get("title") or unit["unit"], "ref": ref, "draft": unit.get("draft"),
                         "habit": unit.get("origin_source") == HABIT_SOURCE, "since": unit["since"]})
@@ -1204,7 +1260,7 @@ def health_failures(ref):
     data = health_report(ref)
     if data is None:
         return None
-    return [c["name"] for c in data.get("checks") or [] if any(s != "PASS" for s in c.get("statuses") or [])]
+    return failing_checks(data)
 
 
 def propose_priority(failing):
@@ -1493,14 +1549,17 @@ def cmd_sense(args):
     """Outer loop: read the configured signal sources and publish what is new."""
     sense = steps_config().get("sense") or {}
     since = time.time() - args.days * 86400
-    known_ids = {e.get("id") for e in replay()}
+    events = replay()
+    known_ids = {e.get("id") for e in events}
+    legacy_refs = {d["ref"] for e in events if e.get("type") == "signal.received" and e.get("source") == HEALTH_SOURCE
+                   and (d := e.get("data") or {}).get("ref") and not d.get("health_branch")}
     mine = projects()
     names = {p["slug"] for p in mine} | {slug(k) for k in load_json(WORKSHOP, {}).get("project_map", {})}
     jobs = [("mac/sense-slack", lambda s=s: import_slack(s, since, names)) for s in sense.get("slack") or []]
     if sense.get("ddev", True):
         jobs.append(("mac/sense-ddev", lambda: import_ddev(mine)))
     if sense.get("health", True):
-        jobs += [("mac/sense-health", lambda p=p: import_health(p, since)) for p in mine]
+        jobs += [(HEALTH_SOURCE, lambda p=p: import_health(p, since, legacy_refs=legacy_refs)) for p in mine]
     if sense.get("habits", True):
         jobs.append(("mac/sense-habits", import_habits))
     found, runs = run_sources(jobs)

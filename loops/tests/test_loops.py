@@ -836,38 +836,81 @@ class SenseTests(unittest.TestCase):
         again = loops.import_ddev([{"workspace": "/w/acme", "slug": "acme"}], runner=runner)
         self.assertEqual(events[0]["id"], again[0]["id"])
 
-    def test_health_findings_expire_and_newer_runs_replace_them(self):
-        """A six-day-old finding was ticketed on 2026-12-24; nested nightly reports were never read."""
+    def health_run(self, folder, branch, when, bad=(), project="example"):
+        report = Path(folder) / f"{when:.6f}" / "report.json"
+        report.parent.mkdir(parents=True)
+        report.write_text(json.dumps({"workspace": "/tmp/" + project, "base": branch, "healthy": not bad,
+                                      "checks": [{"name": name, "statuses": ["FAIL", "PASS"]} for name in bad]}))
+        os.utime(report, (when, when))
+        return report
+
+    def import_health(self, folder, since=0, **kwargs):
+        return loops.import_health({"workspace": "/tmp/example", "slug": "example"}, since, folder, **kwargs)
+
+    def test_repeated_health_failure_keeps_its_start_and_uses_the_latest_report(self):
         now = time.time()
         with tempfile.TemporaryDirectory() as tmp:
-            def put(name, base, days, healthy=False):
-                folder = Path(tmp) / name
-                folder.mkdir(parents=True)
-                (folder / "report.json").write_text(json.dumps({"workspace": "/w/acme", "base": base, "healthy": healthy, "checks": []}))
-                os.utime(folder / "report.json", (now - days * 86400,) * 2)
-                return folder / "report.json"
-            old = put("old", "legacy", 6)
-            replaced = put("w/2026-01-01-a", "main", 2)
-            put("w/2026-01-02-b", "main", 1)
-            fixed = put("w/2026-01-01-c", "release", 2)
-            put("w/2026-01-02-d", "release", 1, healthy=True)
+            old = self.health_run(tmp, "old", now - 6 * 86400, ["unit"])
+            first = self.health_run(tmp, "main", now - 60, ["unit", "lint"])
+            initial = self.import_health(tmp)
+            latest = self.health_run(tmp, "main", now - 30, ["lint", "unit"])
+            self.health_run(tmp, "main", now - 20, ["visual"], project="other")
             self.assertEqual(loops.outdated(old, tmp), "older than 3 days")
-            self.assertEqual(loops.outdated(replaced, tmp), "a newer run covers this branch")
-            self.assertEqual(loops.outdated(fixed, tmp), "a newer run covers this branch")
-            events = loops.import_health({"workspace": "/w/acme", "slug": "acme"}, 0, folder=tmp)
-        self.assertEqual([e["subject"] for e in events], ["health:acme:2026-01-02-b"])
+            self.assertEqual(loops.outdated(first, tmp), "a newer run covers this branch")
+            events = self.import_health(tmp)
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]["subject"], events[1]["subject"])
+        self.assertNotEqual(events[0]["id"], events[1]["id"])
+        unit, = loops.reduce(initial + events, CONFIG)["units"]
+        self.assertEqual(unit["since"], initial[0]["time"])
+        self.assertEqual(unit["active"], events[1]["time"])
+        finding, = loops.outer_units(loops.reduce(events, CONFIG))
+        self.assertEqual(finding["ref"], str(latest.parent))
+        self.assertEqual(events[1]["data"]["detail"], "lint, unit")
 
-    def test_unhealthy_health_reports_for_the_project_become_signals(self):
+    def test_dismissed_health_failure_stays_dismissed_until_the_checks_change(self):
+        now = time.time()
         with tempfile.TemporaryDirectory() as tmp:
-            for name, ws, healthy in [("a", "/w/acme", False), ("b", "/w/acme", True), ("c", "/w/other", False)]:
-                (Path(tmp) / name).mkdir()
-                (Path(tmp) / name / "report.json").write_text(json.dumps({
-                    "workspace": ws, "base": "main-" + name, "healthy": healthy,
-                    "checks": [{"name": "lint", "statuses": ["PASS", "PASS"]},
-                               {"name": "visual", "statuses": ["FAIL", "PASS"]}]}))
-            events = loops.import_health({"workspace": "/w/acme", "slug": "acme"}, 0, folder=tmp)
-        self.assertEqual([e["subject"] for e in events], ["health:acme:a"])
-        self.assertEqual(events[0]["data"]["detail"], "visual")
+            self.health_run(tmp, "main", now - 90, ["unit"])
+            original, = self.import_health(tmp)
+            dismiss = loops.make_event("signal.dismissed", original["subject"], "example",
+                                       {"detail": "you dismissed it"}, "mac/outer", now - 80)
+            self.health_run(tmp, "main", now - 70, ["unit"])
+            repeated = loops.reduce(self.import_health(tmp) + [dismiss], CONFIG)
+            self.assertEqual(repeated["units"], [])
+            self.assertEqual(repeated["dismissed"], ["mac/sense-health"])
+            self.health_run(tmp, "main", now - 60, ["lint"])
+            changed = loops.reduce(self.import_health(tmp) + [dismiss], CONFIG)
+            unit, = changed["units"]
+            self.assertNotEqual(unit["unit"], original["subject"])
+            self.health_run(tmp, "main", now - 50, ["unit"])
+            returned, = loops.reduce(self.import_health(tmp) + [dismiss], CONFIG)["units"]
+            self.assertEqual(returned["unit"], original["subject"])
+            self.assertNotEqual(returned["since"], original["time"])
+
+    def test_pass_closes_only_the_finding_for_that_branch(self):
+        now = time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            self.health_run(tmp, "main", now - 90, ["unit"])
+            self.health_run(tmp, "release", now - 80, ["unit"])
+            before = loops.reduce(self.import_health(tmp), CONFIG)
+            self.assertEqual(len(before["units"]), 2)
+            self.health_run(tmp, "main", now - 70)
+            result, = loops.outer_units(loops.reduce(self.import_health(tmp), CONFIG))
+            self.assertIn("on release", result["title"])
+
+    def test_legacy_dismissal_applies_to_the_same_failure(self):
+        now = time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            old = self.health_run(tmp, "main", now - 4 * 86400, ["lint"])
+            subject = "health:example:" + old.parent.name
+            signal = loops.make_event("signal.received", subject, "example", {"ref": str(old.parent)},
+                                      "mac/sense-health", now - 4 * 86400)
+            dismiss = loops.make_event("signal.dismissed", subject, "example", {"detail": "you dismissed it"},
+                                       "mac/outer", now - 3 * 86400)
+            self.health_run(tmp, "main", now - 60, ["lint"])
+            events = self.import_health(tmp, legacy_refs={str(old.parent)})
+        self.assertEqual(loops.reduce([signal, dismiss] + events, CONFIG)["units"], [])
 
 
 class UnitReferenceTests(unittest.TestCase):
