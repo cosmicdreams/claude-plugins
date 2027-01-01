@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1
+
+- A nightly failure that repeats stays one finding and keeps the date it started. Dismissing it lasts until other checks fail on that branch, and a passing run closes it.
+
 ## 0.7.0
 
 - The issue and the pull request are two separate links on each item, for GitHub and Jira. Double-clicking an item, or pressing Enter on it, opens its issue; an item with none says "No issue".
