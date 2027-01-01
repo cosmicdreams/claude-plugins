@@ -477,47 +477,94 @@ def import_slack(source, since, known, runner=None):
     return events
 
 
+DDEV_SOURCE = "mac/sense-ddev"
+DDEV_TTL = 7 * 86400
 ERROR_LINE = re.compile(r"PHP (?:Fatal|Parse) error|Uncaught |\bFATAL\b|\[(?:\w+:)?(?:error|crit|alert|emerg)\]", re.IGNORECASE)
+PHP_EXCEPTION = re.compile(r"\bUncaught .*", re.IGNORECASE)
+PHP_DEPRECATED = re.compile(r"\bPHP (?:User )?Deprecated:", re.IGNORECASE)
+PHP_STARTING = re.compile(r"\b(?:supervisord started with pid|spawned: 'php-fpm' with pid) \d+$")
+PHP_READY = re.compile(r"\bNOTICE: ready to handle connections$")
 
 
 def error_text(line):
     """The error itself. PHP and the web server each log the same one, with different words around it."""
-    found = re.search(r"PHP (?:Fatal|Parse) error:.*|Uncaught .*", line, re.IGNORECASE)
-    if found:
-        return re.split(r"\\n|\s+in /", re.sub(r"\s+", " ", found.group(0)), maxsplit=1)[0]
+    exception = PHP_EXCEPTION.search(line)
+    fatal = re.search(r"PHP (?:Fatal|Parse) error:.*", line, re.IGNORECASE)
+    if exception or fatal:
+        text = "PHP Fatal error: " + exception.group(0) if exception else fatal.group(0)
+        return re.split(r"\\n|\s+in /", re.sub(r"\s+", " ", text), maxsplit=1)[0].removesuffix("...").removesuffix("…")
     return re.sub(r"^(?:\[[^\]]*\]\s*|\d\S*\s+)+", "", line).strip() or line
 
 
-def fingerprint(line):
-    line = error_text(line)
-    return hashlib.sha256(re.sub(r"\d+", "N", re.sub(r"/[\w./-]+", "/P", line)).encode()).hexdigest()[:12]
+def ddev_signature(text):
+    return re.sub(r"\d+", "N", re.sub(r"/[\w./-]+", "/P", text))
 
 
-def import_ddev(workspaces, runner=None):
-    """Error lines in the web logs of running DDEV sites inside enrolled workspaces, one signal per error a day."""
+def ddev_log_errors(log, cutoff):
+    ready = True  # A bounded tail can start well after startup.
+    for row in log.splitlines():
+        stamp, _, line = row.partition(" ")
+        line = line.strip()
+        if PHP_STARTING.search(line):
+            ready = False
+        elif PHP_READY.search(line):
+            ready = True
+        elif ready and ERROR_LINE.search(line) and not PHP_DEPRECATED.search(line):
+            when = moment({"time": stamp})
+            if when > cutoff:
+                yield when, error_text(line)[:300]
+
+
+def import_ddev(workspaces, runner=None, history=()):
+    """Read new runtime errors from running enrolled sites using the timestamps on the log lines."""
     runner = runner or (lambda argv, cwd=None: run_text(argv, cwd=cwd))
     try:
         sites = json.loads(runner(["ddev", "list", "-j"]) or "{}").get("raw") or []
     except ValueError:
         return []
-    day = dt.datetime.now(dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    cutoff = time.time() - DDEV_TTL
+    previous = {}
+    for event in history:
+        data = event.get("data") or {}
+        if event.get("source") == DDEV_SOURCE and event.get("type") == "signal.received" and data.get("log_site"):
+            key = data.get("project"), data["log_site"]
+            signals = previous.setdefault(key, {})
+            subject = event["subject"]
+            when = moment(event)
+            if subject not in signals or when > signals[subject][0]:
+                signals[subject] = (when, data["detail"])
+
     events = []
     for site in sites:
         root = site.get("approot") or ""
         owner = next((w for w in workspaces if root.startswith(w["workspace"].rstrip("/") + "/")), None)
         if site.get("status") != "running" or not owner:
             continue
-        seen = set()
-        for line in runner(["ddev", "logs", "-s", "web", "--tail", "500"], cwd=root).splitlines():
-            if not ERROR_LINE.search(line):
-                continue
-            mark = fingerprint(line)
-            if mark in seen:
-                continue
-            seen.add(mark)
-            events.append(make_event("signal.received", "ddev:%s:%s" % (site["name"], mark), owner["slug"],
-                                     {"title": "DDEV " + site["name"] + ": " + first_line(error_text(line)),
-                                      "detail": line[:300], "via": "ddev"}, "mac/sense-ddev", day))
+        name = site["name"]
+        known = previous.get((slug(owner["slug"]), name), {})
+        signatures = {ddev_signature(text): subject for subject, (_, text) in known.items()}
+        fresh = {}
+        log = runner(["ddev", "logs", "-s", "web", "--tail", "500", "--time"], cwd=root)
+        # Match the full exception before clipped copies. Keep the newest timestamp in each group.
+        for when, title in sorted(ddev_log_errors(log, cutoff), key=lambda row: -len(row[1])):
+            signature = ddev_signature(title)
+            subject = signatures.get(signature)
+            if not subject and PHP_EXCEPTION.search(title):
+                matches = {other_subject for other, other_subject in signatures.items()
+                           if other.startswith(signature) or signature.startswith(other)}
+                if len(matches) == 1:
+                    subject = matches.pop()
+            if not subject:
+                mark = hashlib.sha256(signature.encode()).hexdigest()[:12]
+                subject = "ddev:%s:%s" % (name, mark)
+                signatures[signature] = subject
+            last, description = fresh.get(subject, known.get(subject, (0, "")))
+            if when > last:
+                fresh[subject] = (when, max((description, title), key=len))
+        for subject, (when, title) in fresh.items():
+            events.append(make_event("signal.received", subject, owner["slug"],
+                                     {"title": "DDEV " + name + ": " + first_line(title),
+                                      "detail": title, "via": "ddev", "log_site": name}, DDEV_SOURCE, when))
     return events
 
 
@@ -758,6 +805,7 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
     accepted = []  # what the rings used, so Recent never disagrees with them
     dismissed = []  # the detector of each signal a diagnosis dismissed
     health_findings, health_dismissed, health_runs = {}, set(), {}
+    ddev_seen = {}
     heads = {}  # (project, branch) -> the latest head observation, by when the tree was read (Rule 2.1)
     for event in sorted(events, key=lambda e: (moment(e), e.get("id", ""))):
         etype, subject, data = event.get("type"), event.get("subject"), event.get("data") or {}
@@ -772,6 +820,10 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
             continue  # the observation for this same report replaces the legacy event
         run, raw_subject = health_runs.get((project, subject)), health_subject(project, subject)
         subject = resolve(event)
+        if etype == "signal.received" and event.get("source") == DDEV_SOURCE:
+            ddev_seen[subject] = moment(event)
+            if subject in units:
+                continue  # recurrence refreshes the finding without moving its workflow
         if etype == "signal.dismissed" and run and data.get("detail") != "you dismissed it" \
                 and (units.get(subject) or {}).get("health_ref") != run:
             continue  # Loops closed that night's finding because a newer night had the same failure
@@ -915,6 +967,10 @@ def reduce(events, config, now=None, claimed=None, unapproved=()):
     cutoff = (now or time.time()) - MERGED_DAYS * 86400
     for subject in [k for k, u in units.items()
                     if u["last"] == "pr.merged" and iso(u["since"]).timestamp() < cutoff]:
+        units.pop(subject)
+    ddev_cutoff = (now or time.time()) - DDEV_TTL
+    for subject in [k for k, u in units.items() if u["loop"] == "outer" and not u["key"]
+                    and u.get("origin_source") == DDEV_SOURCE and ddev_seen[k] <= ddev_cutoff]:
         units.pop(subject)
     outer = [s["id"] for s in config["loops"]["outer"]]
     for unit in units.values():
@@ -1561,7 +1617,7 @@ def cmd_sense(args):
     names = {p["slug"] for p in mine} | {slug(k) for k in load_json(WORKSHOP, {}).get("project_map", {})}
     jobs = [("mac/sense-slack", lambda s=s: import_slack(s, since, names)) for s in sense.get("slack") or []]
     if sense.get("ddev", True):
-        jobs.append(("mac/sense-ddev", lambda: import_ddev(mine)))
+        jobs.append((DDEV_SOURCE, lambda: import_ddev(mine, history=events)))
     if sense.get("health", True):
         jobs += [(HEALTH_SOURCE, lambda p=p: import_health(p, since, legacy_refs=legacy_refs)) for p in mine]
     if sense.get("habits", True):
